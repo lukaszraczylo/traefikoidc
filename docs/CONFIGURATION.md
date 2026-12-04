@@ -716,6 +716,8 @@ scopes:
 # Result: ["openid", "profile", "custom_scope"]
 ```
 
+In override mode the list is sent as configured: it is not filtered against the provider's `scopes_supported`, and `offline_access` is not added.
+
 ---
 
 ## Advanced Options
