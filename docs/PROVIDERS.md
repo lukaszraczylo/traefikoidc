@@ -549,6 +549,8 @@ The middleware automatically filters OAuth scopes based on the provider's declar
 3. Filters requested scopes to only include supported ones
 4. Falls back to all requested scopes if provider doesn't declare supported scopes
 
+`scopes_supported` need not list every scope a provider accepts. With `overrideScopes: true` no filtering is applied and the configured scopes are sent as-is.
+
 ### Example: Self-Hosted GitLab
 
 Self-hosted GitLab may reject `offline_access` scope:
@@ -576,7 +578,7 @@ DEBUG: ScopeFilter: Final filtered scopes: [openid profile email]
 
 ### Troubleshooting
 
-If a provider rejects scopes even after filtering:
+If a provider rejects scopes even after filtering, or a scope it accepts is filtered out because `scopes_supported` omits it:
 1. Check the provider's discovery document: `curl https://provider/.well-known/openid-configuration`
-2. Use `overrideScopes: true` with only supported scopes
+2. Use `overrideScopes: true` and list exactly the scopes to request; they bypass filtering
 3. Review middleware debug logs for filtering decisions
