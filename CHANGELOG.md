@@ -125,6 +125,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     (`token_manager.go` `stringListFromClaim`, `utilities.go`
     `claimScalarString`, R105).
 
+- **`overrideScopes: true` now also turns off `scopes_supported`
+  filtering.** With the option set and a non-empty `scopes` list, the
+  configured scopes are sent without filtering against the discovery
+  `scopes_supported`, which need not list every accepted scope (OpenID
+  Connect Discovery 1.0 §3). The last release filtered the override list
+  too and silently dropped accepted-but-unadvertised scopes, such as an API
+  scope. Possible regression: a scope dropped before is now sent, and a
+  provider that rejects unknown scopes fails the authorization request, for
+  example `offline_access` in an override list against self-hosted GitLab.
+  Remove such a scope from `scopes`. Without `overrideScopes`, filtering is
+  unchanged (`url_helpers.go`).
+
 ### Fixed
 
 - **Provider metadata now recovers without a request (#147).** A discovery

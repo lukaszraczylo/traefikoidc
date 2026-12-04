@@ -657,3 +657,43 @@ func TestBuildAuthURLGuaranteesOpenIDScope(t *testing.T) {
 		assert.Contains(t, scope, "openid")
 	})
 }
+
+// scopes_supported is a non-exhaustive list (OpenID Connect Discovery 1.0
+// §3: servers MAY choose not to advertise some supported scopes), so with
+// overrideScopes the operator's scope list is sent exactly as configured.
+func TestBuildAuthURLOverrideScopesSkipsDiscoveryFilter(t *testing.T) {
+	newMiddleware := func(override bool) *TraefikOidc {
+		m := createMinimalMiddleware()
+		m.providerURL = "https://provider.example.com"
+		m.overrideScopes = override
+		m.scopes = []string{"openid", "email", "api:read", "offline_access"}
+		m.scopesSupported = []string{"openid", "email", "profile"}
+		m.scopeFilter = NewScopeFilter(newNoOpLogger())
+		return m
+	}
+
+	t.Run("overrideScopes sends unadvertised scopes", func(t *testing.T) {
+		m := newMiddleware(true)
+
+		scope := extractScopeParam(t, m.buildAuthURL("https://app.com/callback", "state123", "nonce456", ""))
+		assert.Equal(t, "openid email api:read offline_access", scope)
+	})
+
+	t.Run("default mode still filters unadvertised scopes", func(t *testing.T) {
+		m := newMiddleware(false)
+
+		scope := extractScopeParam(t, m.buildAuthURL("https://app.com/callback", "state123", "nonce456", ""))
+		assert.Equal(t, "openid email", scope)
+	})
+
+	// Config.Validate rejects this state today. If it is ever allowed, the
+	// plugin auto-adds offline_access to the empty list, so that list is no
+	// longer operator-owned and must still be filtered.
+	t.Run("overrideScopes with empty scopes still filters auto-added offline_access", func(t *testing.T) {
+		m := newMiddleware(true)
+		m.scopes = []string{}
+
+		scope := extractScopeParam(t, m.buildAuthURL("https://app.com/callback", "state123", "nonce456", ""))
+		assert.Equal(t, "openid", scope)
+	})
+}

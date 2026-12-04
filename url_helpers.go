@@ -118,13 +118,19 @@ func (t *TraefikOidc) buildAuthURL(redirectURL, state, nonce, codeChallenge stri
 	scopes := make([]string, len(t.scopes))
 	copy(scopes, t.scopes)
 
+	// With overrideScopes the operator owns the scope list, and the plugin adds
+	// nothing to it below, so it is sent as configured. scopes_supported is not
+	// an exhaustive list (OpenID Connect Discovery 1.0 §3), so filtering would
+	// drop scopes the provider accepts.
+	filterScopes := t.scopeFilter != nil && !(t.overrideScopes && len(t.scopes) > 0)
+
 	// Apply discovery-based scope filtering if available
 	// Read scopesSupported with RLock
 	t.metadataMu.RLock()
 	scopesSupported := t.scopesSupported
 	t.metadataMu.RUnlock()
 
-	if t.scopeFilter != nil && len(scopesSupported) > 0 {
+	if filterScopes && len(scopesSupported) > 0 {
 		scopes = t.scopeFilter.FilterSupportedScopes(scopes, scopesSupported, t.providerURL)
 		t.logger.Debugf("TraefikOidc.buildAuthURL: After discovery filtering: %v", scopes)
 	}
@@ -190,7 +196,7 @@ func (t *TraefikOidc) buildAuthURL(redirectURL, state, nonce, codeChallenge stri
 	scopesSupported = t.scopesSupported
 	t.metadataMu.RUnlock()
 
-	if t.scopeFilter != nil && len(scopesSupported) > 0 {
+	if filterScopes && len(scopesSupported) > 0 {
 		scopes = t.scopeFilter.FilterSupportedScopes(scopes, scopesSupported, t.providerURL)
 		t.logger.Debugf("TraefikOidc.buildAuthURL: After final filtering: %v", scopes)
 
