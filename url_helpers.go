@@ -118,24 +118,7 @@ func (t *TraefikOidc) buildAuthURL(redirectURL, state, nonce, codeChallenge stri
 	scopes := make([]string, len(t.scopes))
 	copy(scopes, t.scopes)
 
-	// With overrideScopes the operator owns the scope list, and the plugin adds
-	// nothing to it below, so it is sent as configured. scopes_supported is not
-	// an exhaustive list (OpenID Connect Discovery 1.0 §3), so filtering would
-	// drop scopes the provider accepts.
-	filterScopes := t.scopeFilter != nil && !(t.overrideScopes && len(t.scopes) > 0)
-
-	// Apply discovery-based scope filtering if available
-	// Read scopesSupported with RLock
-	t.metadataMu.RLock()
-	scopesSupported := t.scopesSupported
-	t.metadataMu.RUnlock()
-
-	if filterScopes && len(scopesSupported) > 0 {
-		scopes = t.scopeFilter.FilterSupportedScopes(scopes, scopesSupported, t.providerURL)
-		t.logger.Debugf("TraefikOidc.buildAuthURL: After discovery filtering: %v", scopes)
-	}
-
-	// Then apply provider-specific modifications
+	// Apply provider-specific modifications
 	if t.isGoogleProvider() {
 		// Google: Remove offline_access if present, add access_type=offline
 		filteredScopes := make([]string, 0, len(scopes))
@@ -190,15 +173,24 @@ func (t *TraefikOidc) buildAuthURL(redirectURL, state, nonce, codeChallenge stri
 		}
 	}
 
-	// Final filtering pass to remove anything the provider doesn't support
+	// Filter against the provider's scopes_supported once, after the
+	// provider-specific changes above, so the auto-added offline_access is
+	// filtered along with the configured scopes.
+	//
+	// With overrideScopes the operator owns the scope list, and the plugin adds
+	// nothing to it above, so it is sent as configured. scopes_supported is not
+	// an exhaustive list (OpenID Connect Discovery 1.0 §3), so filtering would
+	// drop scopes the provider accepts.
+	filterScopes := t.scopeFilter != nil && !(t.overrideScopes && len(t.scopes) > 0)
+
 	// Read scopesSupported with RLock
 	t.metadataMu.RLock()
-	scopesSupported = t.scopesSupported
+	scopesSupported := t.scopesSupported
 	t.metadataMu.RUnlock()
 
 	if filterScopes && len(scopesSupported) > 0 {
 		scopes = t.scopeFilter.FilterSupportedScopes(scopes, scopesSupported, t.providerURL)
-		t.logger.Debugf("TraefikOidc.buildAuthURL: After final filtering: %v", scopes)
+		t.logger.Debugf("TraefikOidc.buildAuthURL: After scope filtering: %v", scopes)
 
 		// OIDC Core §3.1.2.1 requires the 'openid' scope for an authorization
 		// (ID-token) request, even when scopes_supported is optional and happens
