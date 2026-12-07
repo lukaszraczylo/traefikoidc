@@ -127,6 +127,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Custom scopes are no longer removed when discovery does not list
+  them.** Scope filtering now removes only the OpenID Connect Core scopes
+  (`openid`, `profile`, `email`, `address`, `phone`, `offline_access`) that
+  the provider does not list in `scopes_supported`. All other configured
+  scopes are sent. OpenID Connect Discovery 1.0 §3 allows a provider to
+  leave supported scopes out of that list. Microsoft Entra ID lists only
+  the four OIDC scopes, so an API scope such as
+  `api://<app-id>/access_as_user` was dropped. Entra then issued a
+  Microsoft Graph access token, which a backend cannot verify. Auth0 and
+  Okta custom API scopes were affected in the same way (`scope_filter.go`).
 - **Provider metadata now recovers without a request (#147).** A discovery
   response of `404`, `429` or `5xx` is now retried during startup. Traefik
   answers `404` while the router of an IdP behind the same Traefik is not

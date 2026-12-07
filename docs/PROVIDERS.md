@@ -136,6 +136,11 @@ spec:
       clientID: "your-azure-client-id"
       clientSecret: "your-azure-client-secret"
       audience: "api://your-azure-client-id"  # Application ID URI
+      scopes:
+        - openid
+        - profile
+        - email
+        - "api://your-azure-client-id/access_as_user"  # Delegated scope exposed by the API
       callbackURL: "/oauth2/callback"
       sessionEncryptionKey: "your-32-char-encryption-key-here"
       forceHttps: true
@@ -540,14 +545,15 @@ spec:
 
 ## Automatic Scope Filtering
 
-The middleware automatically filters OAuth scopes based on the provider's declared capabilities.
+The middleware automatically filters standard OpenID Connect scopes based on the provider's declared capabilities.
 
 ### How It Works
 
 1. Fetches provider's `.well-known/openid-configuration`
 2. Extracts `scopes_supported` field
-3. Filters requested scopes to only include supported ones
-4. Falls back to all requested scopes if provider doesn't declare supported scopes
+3. Removes the OpenID Connect Core scopes (`openid`, `profile`, `email`, `address`, `phone`, `offline_access`) that the provider does not list
+4. Keeps every other configured scope, because providers may leave supported scopes out of `scopes_supported` (OpenID Connect Discovery 1.0 §3). For example, Microsoft Entra ID lists only the OIDC scopes, not API scopes such as `api://<app-id>/access_as_user`
+5. Falls back to all requested scopes if provider doesn't declare supported scopes
 
 ### Example: Self-Hosted GitLab
 
@@ -578,5 +584,6 @@ DEBUG: ScopeFilter: Final filtered scopes: [openid profile email]
 
 If a provider rejects scopes even after filtering:
 1. Check the provider's discovery document: `curl https://provider/.well-known/openid-configuration`
-2. Use `overrideScopes: true` with only supported scopes
-3. Review middleware debug logs for filtering decisions
+2. Remove custom scopes the provider does not support; they are sent unchanged
+3. Use `overrideScopes: true` with only supported scopes
+4. Review middleware debug logs for filtering decisions

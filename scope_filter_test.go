@@ -1,6 +1,7 @@
 package traefikoidc
 
 import (
+	"net/url"
 	"reflect"
 	"testing"
 )
@@ -66,7 +67,8 @@ func TestFilterSupportedScopes_AllSupported(t *testing.T) {
 	}
 }
 
-// TestFilterSupportedScopes_SomeFiltered tests when some scopes need to be filtered
+// TestFilterSupportedScopes_SomeFiltered tests that unadvertised standard
+// scopes are filtered while unadvertised custom scopes are kept
 func TestFilterSupportedScopes_SomeFiltered(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
@@ -77,16 +79,9 @@ func TestFilterSupportedScopes_SomeFiltered(t *testing.T) {
 
 	result := filter.FilterSupportedScopes(requested, supported, providerURL)
 
-	expected := []string{"openid", "profile", "email"}
+	expected := []string{"openid", "profile", "email", "custom_scope"}
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("Expected %v, got %v", expected, result)
-	}
-
-	// Verify offline_access and custom_scope were filtered out
-	for _, scope := range result {
-		if scope == "offline_access" || scope == "custom_scope" {
-			t.Errorf("Scope '%s' should have been filtered out", scope)
-		}
 	}
 
 	// Should log info message about filtered scopes
@@ -105,7 +100,7 @@ func TestFilterSupportedScopes_AllFiltered(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
 
-	requested := []string{"custom_scope1", "custom_scope2", "unsupported"}
+	requested := []string{"address", "phone", "offline_access"}
 	supported := []string{"openid", "profile", "email"}
 	providerURL := "https://auth.example.com"
 
@@ -254,22 +249,22 @@ func TestFilterSupportedScopes_CaseSensitiveMatching(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
 
-	requested := []string{"openid", "Profile", "EMAIL"}
+	requested := []string{"openid", "Profile", "EMAIL", "phone"}
 	supported := []string{"openid", "profile", "email"}
 	providerURL := "https://auth.example.com"
 
 	result := filter.FilterSupportedScopes(requested, supported, providerURL)
 
-	// Only "openid" should match (case-sensitive)
-	// Profile and EMAIL won't match profile and email in supported list
-	expected := []string{"openid"}
+	// Scope values are case-sensitive (RFC 6749 §3.3): "Profile" and "EMAIL"
+	// are not the standard "profile" and "email" scopes, so they are kept as
+	// custom scopes. Only the unadvertised standard "phone" scope is removed.
+	expected := []string{"openid", "Profile", "EMAIL"}
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("Expected case-sensitive filtering %v, got %v", expected, result)
 	}
 
-	// Should log info about filtered scopes
 	if len(logger.infoMessages) == 0 {
-		t.Error("Expected info message about filtered scopes due to case mismatch")
+		t.Error("Expected info message about the filtered phone scope")
 	}
 }
 
@@ -574,10 +569,10 @@ func TestFilterSupportedScopes_IntegrationScenario(t *testing.T) {
 
 	providerURL := "https://gitlab.company.com"
 
-	// Filter should remove offline_access and custom_claim
+	// Filter should remove offline_access and keep the custom scope
 	result := filter.FilterSupportedScopes(requested, supported, providerURL)
 
-	expected := []string{"openid", "profile", "email"}
+	expected := []string{"openid", "profile", "email", "custom_claim"}
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("Expected %v, got %v", expected, result)
 	}
@@ -590,12 +585,70 @@ func TestFilterSupportedScopes_IntegrationScenario(t *testing.T) {
 	if len(logger.debugMessages) < 2 {
 		t.Error("Expected debug messages about supported scopes and final result")
 	}
+}
 
-	// Verify specific scopes were filtered
-	for _, scope := range result {
-		if scope == "offline_access" || scope == "custom_claim" {
-			t.Errorf("Scope '%s' should have been filtered out", scope)
-		}
+// TestFilterSupportedScopes_UnadvertisedCustomScopes is a regression test for
+// providers that leave API scopes out of scopes_supported. Microsoft Entra ID
+// advertises only the OIDC scopes; dropping its API scope made Entra issue a
+// Microsoft Graph access token instead of one for the configured API.
+func TestFilterSupportedScopes_UnadvertisedCustomScopes(t *testing.T) {
+	tests := []struct {
+		name      string
+		requested []string
+		supported []string
+	}{
+		{
+			name:      "Microsoft Entra ID API scope",
+			requested: []string{"openid", "profile", "email", "api://11111111-2222-3333-4444-555555555555/access_as_user", "offline_access"},
+			supported: []string{"openid", "profile", "email", "offline_access"},
+		},
+		{
+			name:      "Auth0 or Okta custom API scope",
+			requested: []string{"openid", "profile", "read:messages"},
+			supported: []string{"openid", "profile", "email", "offline_access"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger := &mockScopeFilterLogger{}
+			filter := NewScopeFilter(logger)
+
+			result := filter.FilterSupportedScopes(tt.requested, tt.supported, "https://idp.example.com")
+
+			if !reflect.DeepEqual(result, tt.requested) {
+				t.Errorf("Expected %v, got %v", tt.requested, result)
+			}
+			if len(logger.infoMessages) > 0 {
+				t.Error("Expected no info message when only custom scopes are unadvertised")
+			}
+		})
+	}
+}
+
+// TestBuildAuthURL_AzureKeepsCustomAPIScope checks the authorization request
+// sent to Entra ID when the configured scopes include an API scope.
+func TestBuildAuthURL_AzureKeepsCustomAPIScope(t *testing.T) {
+	logger := NewLogger("error")
+	apiScope := "api://11111111-2222-3333-4444-555555555555/access_as_user"
+	oidc := &TraefikOidc{
+		issuerURL:       "https://login.microsoftonline.com/tenant-id/v2.0",
+		authURL:         "https://login.microsoftonline.com/tenant-id/oauth2/v2.0/authorize",
+		clientID:        "11111111-2222-3333-4444-555555555555",
+		scopes:          []string{"openid", "profile", "email", apiScope},
+		scopesSupported: []string{"openid", "profile", "email", "offline_access"},
+		scopeFilter:     NewScopeFilter(logger),
+		logger:          logger,
+	}
+
+	authURL, err := url.Parse(oidc.buildAuthURL("https://app.example.com/callback", "state", "nonce", ""))
+	if err != nil {
+		t.Fatalf("Failed to parse auth URL: %v", err)
+	}
+
+	expected := "openid profile email " + apiScope + " offline_access"
+	if got := authURL.Query().Get("scope"); got != expected {
+		t.Errorf("Expected scope %q, got %q", expected, got)
 	}
 }
 
@@ -622,9 +675,15 @@ func TestFilterSupportedScopes_LoggingBehavior(t *testing.T) {
 		},
 		{
 			name:          "All filtered - info + debug",
-			requested:     []string{"custom1", "custom2"},
+			requested:     []string{"profile", "offline_access"},
 			supported:     []string{"openid"},
 			expectInfoLog: true,
+		},
+		{
+			name:            "Unadvertised custom scopes kept - debug only",
+			requested:       []string{"openid", "custom1"},
+			supported:       []string{"openid"},
+			expectDebugOnly: true,
 		},
 		{
 			name:            "No supported scopes - debug only",
