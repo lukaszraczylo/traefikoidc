@@ -16,6 +16,20 @@ type ScopeFilter struct {
 	logger ScopeFilterLogger
 }
 
+// oidcStandardScopes are the scope values defined by OpenID Connect Core 1.0.
+// OpenID Connect Discovery 1.0 §3 says a provider SHOULD list these in
+// scopes_supported when it supports them, but MAY leave out other supported
+// scopes. Only these scopes are therefore removed when a provider does not
+// advertise them.
+var oidcStandardScopes = map[string]struct{}{
+	"openid":         {},
+	"profile":        {},
+	"email":          {},
+	"address":        {},
+	"phone":          {},
+	"offline_access": {},
+}
+
 // NewScopeFilter creates a new ScopeFilter instance.
 func NewScopeFilter(logger ScopeFilterLogger) *ScopeFilter {
 	return &ScopeFilter{
@@ -23,9 +37,15 @@ func NewScopeFilter(logger ScopeFilterLogger) *ScopeFilter {
 	}
 }
 
-// FilterSupportedScopes returns the intersection of requested and supported scopes.
-// It preserves the order of requested scopes and returns all requested scopes
-// if supportedScopes is empty (fallback for providers without scopes_supported).
+// FilterSupportedScopes removes the OpenID Connect Core scopes (see
+// oidcStandardScopes) that the provider does not advertise in scopes_supported.
+// It keeps every other requested scope, even when the provider does not list
+// it. Providers often leave API scopes out of discovery, such as
+// "api://<app-id>/access_as_user" on Microsoft Entra ID or Auth0/Okta custom
+// API scopes. Removing such a scope would make the provider issue a token for
+// a different resource. The order of requested scopes is preserved, and all
+// requested scopes are returned if supportedScopes is empty (fallback for
+// providers without scopes_supported).
 //
 // Parameters:
 //   - requestedScopes: Scopes the application wants to request
@@ -53,6 +73,7 @@ func (sf *ScopeFilter) FilterSupportedScopes(requestedScopes, supportedScopes []
 	// Filter requested scopes
 	filtered := make([]string, 0, len(requestedScopes))
 	removed := make([]string, 0)
+	unadvertised := make([]string, 0)
 
 	for _, scope := range requestedScopes {
 		trimmed := strings.TrimSpace(scope)
@@ -62,18 +83,25 @@ func (sf *ScopeFilter) FilterSupportedScopes(requestedScopes, supportedScopes []
 
 		if supportedMap[trimmed] {
 			filtered = append(filtered, trimmed)
-		} else {
+		} else if _, standard := oidcStandardScopes[trimmed]; standard {
 			removed = append(removed, trimmed)
+		} else {
+			filtered = append(filtered, trimmed)
+			unadvertised = append(unadvertised, trimmed)
 		}
 	}
 
 	// Log filtering results
+	if len(unadvertised) > 0 {
+		sf.logger.Debugf("ScopeFilter: Keeping non-standard scopes not listed in scopes_supported for %s: %v",
+			providerURL, unadvertised)
+	}
 	if len(removed) > 0 {
 		sf.logger.Infof("ScopeFilter: Filtered unsupported scopes for %s: %v (not in provider's scopes_supported)",
 			providerURL, removed)
 		sf.logger.Debugf("ScopeFilter: Provider %s supported scopes: %v", providerURL, supportedScopes)
 		sf.logger.Debugf("ScopeFilter: Final filtered scopes: %v", filtered)
-	} else {
+	} else if len(unadvertised) == 0 {
 		sf.logger.Debugf("ScopeFilter: All requested scopes are supported by %s", providerURL)
 	}
 
