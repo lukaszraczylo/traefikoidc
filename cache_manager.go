@@ -1,6 +1,10 @@
 package traefikoidc
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -12,67 +16,102 @@ type CacheManager struct {
 }
 
 var (
-	globalCacheManagerInstance    *CacheManager
-	cacheManagerInitOnce          sync.Once
-	cacheManagerActiveFingerprint string
+	cacheManagerRegistryMu sync.Mutex
+	cacheManagerRegistry   = map[string]*CacheManager{}
 )
 
-// GetGlobalCacheManager returns a singleton CacheManager instance.
+// GetGlobalCacheManager returns the CacheManager for the default in-memory backend.
 //
 // Deprecated: Use GetGlobalCacheManagerWithConfig instead.
 func GetGlobalCacheManager(wg *sync.WaitGroup) *CacheManager {
 	return GetGlobalCacheManagerWithConfig(wg, nil)
 }
 
-// GetGlobalCacheManagerWithConfig returns a singleton CacheManager instance with optional Redis configuration
+// GetGlobalCacheManagerWithConfig returns the CacheManager for the backend the
+// config selects. Instances with an identical normalized Redis config share one
+// manager; a different Redis server, DB, prefix or credential gets its own so
+// routes never read or write another route's keyspace.
 func GetGlobalCacheManagerWithConfig(wg *sync.WaitGroup, config *Config) *CacheManager {
-	fp := redisFingerprint(config)
-	cacheManagerInitOnce.Do(func() {
-		cacheManagerActiveFingerprint = fp
-		var redisConfig *RedisConfig
-		var logger *Logger
+	var redisConfig *RedisConfig
+	var logger *Logger
 
-		if config != nil {
-			logger = NewLogger(config.LogLevel)
+	if config != nil {
+		logger = NewLogger(config.LogLevel)
 
-			// Initialize Redis config if not present
-			if config.Redis == nil {
-				config.Redis = &RedisConfig{}
-			}
-
-			// Apply environment variable fallbacks for fields not set in config
-			// This allows env vars to be used as optional overrides
-			config.Redis.ApplyEnvFallbacks()
-
-			// Apply defaults after env fallbacks
-			config.Redis.ApplyDefaults()
-
-			redisConfig = config.Redis
+		if config.Redis == nil {
+			config.Redis = &RedisConfig{}
 		}
 
-		globalCacheManagerInstance = &CacheManager{
-			manager: GetUniversalCacheManagerWithConfig(logger, redisConfig),
-		}
-	})
-	// Warn loudly if a later instance asks for a DIFFERENT explicit Redis
-	// backend than the one that won initialization: the cache manager is a
-	// process-global singleton shared across plugin instances (yaegi), so this
-	// instance's divergent configuration is silently ignored, which would
-	// otherwise collapse cache/state isolation between routes (rank 9).
-	if fp != "" && cacheManagerActiveFingerprint != "" && fp != cacheManagerActiveFingerprint {
-		NewLogger(config.LogLevel).Errorf("cache manager already initialized with Redis backend %q; this instance's Redis backend %q is IGNORED (process-global singleton). Use a single consistent cache configuration across all routes.", cacheManagerActiveFingerprint, fp)
+		// Env vars are optional overrides, applied before defaults.
+		config.Redis.ApplyEnvFallbacks()
+		config.Redis.ApplyDefaults()
+
+		redisConfig = config.Redis
 	}
-	return globalCacheManagerInstance
+
+	key := cacheRegistryKey(redisConfigFingerprint(redisConfig))
+
+	cacheManagerRegistryMu.Lock()
+	defer cacheManagerRegistryMu.Unlock()
+	if cm, ok := cacheManagerRegistry[key]; ok {
+		return cm
+	}
+	cm := &CacheManager{
+		manager: GetUniversalCacheManagerWithConfig(logger, redisConfig),
+	}
+	cacheManagerRegistry[key] = cm
+	return cm
 }
 
 // redisFingerprint returns a stable identifier for an explicitly-enabled Redis
-// backend (address + key prefix), or "" when Redis is not explicitly enabled.
-// Used to detect divergent cache configurations across plugin instances.
+// backend, or "" when Redis is not enabled.
 func redisFingerprint(config *Config) string {
-	if config == nil || config.Redis == nil || !config.Redis.Enabled {
+	if config == nil {
 		return ""
 	}
-	return config.Redis.Address + "|" + config.Redis.KeyPrefix
+	return redisConfigFingerprint(config.Redis)
+}
+
+// redisConfigFingerprint hashes every field that selects the server, keyspace,
+// credentials, transport or resilience behavior, so the digest never exposes the
+// password. It returns "" when Redis is nil or disabled.
+func redisConfigFingerprint(rc *RedisConfig) string {
+	if rc == nil || !rc.Enabled {
+		return ""
+	}
+	pw := sha256.Sum256([]byte(rc.Password))
+	parts := []string{
+		rc.Address,
+		strconv.Itoa(rc.DB),
+		rc.KeyPrefix,
+		hex.EncodeToString(pw[:]),
+		strconv.FormatBool(rc.EnableTLS),
+		strconv.FormatBool(rc.TLSSkipVerify),
+		rc.CacheMode,
+		strconv.Itoa(rc.PoolSize),
+		strconv.Itoa(rc.ConnectTimeout),
+		strconv.Itoa(rc.ReadTimeout),
+		strconv.Itoa(rc.WriteTimeout),
+		strconv.FormatBool(rc.EnableCircuitBreaker),
+		strconv.Itoa(rc.CircuitBreakerThreshold),
+		strconv.Itoa(rc.CircuitBreakerTimeout),
+		strconv.FormatBool(rc.EnableHealthCheck),
+		strconv.Itoa(rc.HealthCheckInterval),
+		strconv.Itoa(rc.HybridL1Size),
+		strconv.FormatInt(rc.HybridL1MemoryMB, 10),
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:])
+}
+
+// defaultCacheRegistryKey keys the shared in-memory entry.
+const defaultCacheRegistryKey = "memory"
+
+func cacheRegistryKey(fingerprint string) string {
+	if fingerprint == "" {
+		return defaultCacheRegistryKey
+	}
+	return fingerprint
 }
 
 // GetSharedTokenBlacklist returns the shared token blacklist cache
@@ -145,12 +184,17 @@ func (cm *CacheManager) Close() error {
 	return cm.manager.Close()
 }
 
-// CleanupGlobalCacheManager cleans up the global cache manager
+// CleanupGlobalCacheManager closes every registered cache manager and empties
+// the registries so later lookups build fresh ones.
 func CleanupGlobalCacheManager() error {
-	if globalCacheManagerInstance != nil {
-		return globalCacheManagerInstance.Close()
-	}
-	return nil
+	clearCacheManagerRegistry()
+	return closeAllUniversalCacheManagers()
+}
+
+func clearCacheManagerRegistry() {
+	cacheManagerRegistryMu.Lock()
+	cacheManagerRegistry = map[string]*CacheManager{}
+	cacheManagerRegistryMu.Unlock()
 }
 
 // CacheInterfaceWrapper wraps UniversalCache to implement CacheInterface

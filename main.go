@@ -226,6 +226,7 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	}
 
 	t := &TraefikOidc{
+		cacheManager: cacheManager,
 		next:         next,
 		name:         name,
 		goroutineWG:  goroutineWG,
@@ -990,8 +991,7 @@ func (t *TraefikOidc) performDynamicClientRegistration() {
 
 		// Set up storage backend for credentials persistence
 		if t.dcrConfig.PersistCredentials {
-			cacheManager := GetGlobalCacheManagerWithConfig(t.goroutineWG, nil)
-			store, err := NewDCRCredentialsStore(t.dcrConfig, cacheManager, t.logger)
+			store, err := NewDCRCredentialsStore(t.dcrConfig, t.cacheManager, t.logger)
 			if err != nil {
 				t.logger.Errorf("Failed to create DCR credentials store: %v", err)
 				// Continue without persistence - registration will still work

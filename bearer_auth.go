@@ -903,10 +903,8 @@ func (t *TraefikOidc) buildPrincipalFromOpaqueIntrospection(token string) (*prin
 	// revoked subject for as long as the IdP still reported it active —
 	// provider-side revocation is best-effort (RevokeTokenWithProvider logs
 	// and continues on failure) and is not configured for most deployments.
-	if t.tokenBlacklist != nil {
-		if b, exists := t.tokenBlacklist.Get(token); exists && b != nil {
-			return nil, newBearerError(bearerErrTokenInactive, "token has been revoked")
-		}
+	if t.isBlacklisted(token) {
+		return nil, newBearerError(bearerErrTokenInactive, "token has been revoked")
 	}
 
 	resp, err := t.introspectToken(token)
@@ -944,10 +942,8 @@ func (t *TraefikOidc) buildPrincipalFromOpaqueIntrospection(token string) (*prin
 	// response (e.g. a rotated token sharing the revoked JTI). Gated on
 	// disableReplayDetection like the JWT path, so an operator who has
 	// disabled replay/JTI tracking is not surprised by this new check.
-	if resp.Jti != "" && !t.disableReplayDetection && t.tokenBlacklist != nil {
-		if b, exists := t.tokenBlacklist.Get(resp.Jti); exists && b != nil {
-			return nil, newBearerError(bearerErrTokenInactive, "token replay detected (jti blacklisted)")
-		}
+	if resp.Jti != "" && !t.disableReplayDetection && t.isBlacklisted(resp.Jti) {
+		return nil, newBearerError(bearerErrTokenInactive, "token replay detected (jti blacklisted)")
 	}
 	clientID, _, _, audience, _ := t.clientCredentials()
 	if audience != "" && audience != clientID {

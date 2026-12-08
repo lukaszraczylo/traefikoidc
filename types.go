@@ -130,6 +130,7 @@ type TraefikOidc struct {
 	next                         http.Handler
 	tokenExchanger               TokenExchanger
 	tokenBlacklist               CacheInterface
+	cacheManager                 *CacheManager // this instance's Redis-config-keyed manager
 	tokenTypeCache               CacheInterface
 	introspectionCache           CacheInterface
 	initComplete                 chan struct{}

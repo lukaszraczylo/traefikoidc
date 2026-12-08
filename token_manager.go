@@ -68,10 +68,8 @@ func (t *TraefikOidc) verifyTokenWithOpts(token string) error {
 		return fmt.Errorf("token too short to be valid JWT")
 	}
 
-	if t.tokenBlacklist != nil {
-		if blacklisted, exists := t.tokenBlacklist.Get(token); exists && blacklisted != nil {
-			return fmt.Errorf("token is blacklisted (raw string) in cache")
-		}
+	if t.isBlacklisted(token) {
+		return fmt.Errorf("token is blacklisted (raw string) in cache")
 	}
 
 	// Hot-path fast-return: a previously-verified token has already passed
@@ -87,9 +85,9 @@ func (t *TraefikOidc) verifyTokenWithOpts(token string) error {
 			// reuse) but was revoked under a different raw value would
 			// otherwise keep returning "valid" until the cache TTL, while
 			// every cold presentation of it is rejected (R148).
-			if t.tokenBlacklist != nil && !t.disableReplayDetection {
+			if !t.disableReplayDetection {
 				if jti, ok := claims["jti"].(string); ok && jti != "" {
-					if b, exists := t.tokenBlacklist.Get(jti); exists && b != nil {
+					if t.isBlacklisted(jti) {
 						return fmt.Errorf("token replay detected (jti: %s) in cache", jti)
 					}
 				}
@@ -123,10 +121,8 @@ func (t *TraefikOidc) verifyTokenWithOpts(token string) error {
 	if jti, ok := parsedJWT.Claims["jti"].(string); ok && jti != "" {
 		// Skip JTI blacklist check if replay detection is disabled
 		if !t.disableReplayDetection {
-			if t.tokenBlacklist != nil {
-				if blacklisted, exists := t.tokenBlacklist.Get(jti); exists && blacklisted != nil {
-					return fmt.Errorf("token replay detected (jti: %s) in cache", jti)
-				}
+			if t.isBlacklisted(jti) {
+				return fmt.Errorf("token replay detected (jti: %s) in cache", jti)
 			}
 		}
 	}
@@ -184,15 +180,11 @@ func (t *TraefikOidc) cacheVerifiedToken(token string, claims map[string]interfa
 	// blacklisted this token (raw or jti) after we passed the top-of-
 	// verify blacklist check but before we cache. Do not re-populate
 	// the verified-cache with a revoked token.
-	if t.tokenBlacklist != nil {
-		if b, ok := t.tokenBlacklist.Get(token); ok && b != nil {
-			return
-		}
-		if jti, okv := claims["jti"].(string); okv && jti != "" {
-			if b, ok := t.tokenBlacklist.Get(jti); ok && b != nil {
-				return
-			}
-		}
+	if t.isBlacklisted(token) {
+		return
+	}
+	if jti, okv := claims["jti"].(string); okv && jti != "" && t.isBlacklisted(jti) {
+		return
 	}
 
 	expClaim, ok := claims["exp"].(float64)
@@ -231,7 +223,7 @@ func (t *TraefikOidc) detectTokenType(jwt *JWT, token string) bool {
 	// access token from the same issuer) would otherwise collide on the cache
 	// key and be mis-classified.
 	sum := sha256.Sum256([]byte(token))
-	cacheKey := hex.EncodeToString(sum[:])
+	cacheKey := t.instanceCacheKey(hex.EncodeToString(sum[:]))
 
 	// Snapshot clientID under metadataMu: DCR rewrites it at runtime (R137).
 	clientID, _, _, _, _ := t.clientCredentials()
@@ -738,7 +730,7 @@ func (t *TraefikOidc) lookupCachedRefreshResult(sessionID string) (*TokenRespons
 	if t.refreshResultCache == nil {
 		return nil, false
 	}
-	v, ok := t.refreshResultCache.Get(refreshResultCacheKey(sessionID))
+	v, ok := t.refreshResultCache.Get(t.instanceCacheKey(refreshResultCacheKey(sessionID)))
 	if !ok || v == nil {
 		return nil, false
 	}
@@ -785,7 +777,31 @@ func (t *TraefikOidc) cacheRefreshResult(sessionID string, resp *TokenResponse) 
 	if t.refreshResultCache == nil || resp == nil {
 		return
 	}
-	t.refreshResultCache.Set(refreshResultCacheKey(sessionID), resp, refreshResultCacheTTL)
+	t.refreshResultCache.Set(t.instanceCacheKey(refreshResultCacheKey(sessionID)), resp, refreshResultCacheTTL)
+}
+
+// instanceCacheKey scopes a key in a cache shared by every instance to this
+// instance's issuer|client|audience; an empty namespace leaves it unchanged.
+func (t *TraefikOidc) instanceCacheKey(key string) string {
+	if ns := t.tokenCache.Namespace(); ns != "" {
+		return ns + "|" + key
+	}
+	return key
+}
+
+// isBlacklisted checks the instance-scoped key and the legacy un-namespaced
+// key, so revocations written before keys were scoped stay honored.
+func (t *TraefikOidc) isBlacklisted(key string) bool {
+	if t.tokenBlacklist == nil {
+		return false
+	}
+	if scoped := t.instanceCacheKey(key); scoped != key {
+		if b, ok := t.tokenBlacklist.Get(scoped); ok && b != nil {
+			return true
+		}
+	}
+	b, ok := t.tokenBlacklist.Get(key)
+	return ok && b != nil
 }
 
 // refreshResultCacheKey namespaces refresh-result entries inside the shared
@@ -821,14 +837,14 @@ func (t *TraefikOidc) RevokeToken(token string) {
 	if jwt, err := parseJWT(token); err == nil {
 		if jti, ok := jwt.Claims["jti"].(string); ok && jti != "" {
 			if t.tokenBlacklist != nil {
-				t.tokenBlacklist.Set(jti, true, d)
+				t.tokenBlacklist.Set(t.instanceCacheKey(jti), true, d)
 				t.logger.Debugf("Locally revoked token JTI %s (added to blacklist)", jti)
 			}
 		}
 	}
 
 	if t.tokenBlacklist != nil {
-		t.tokenBlacklist.Set(token, true, d)
+		t.tokenBlacklist.Set(t.instanceCacheKey(token), true, d)
 		t.logger.Debugf("Locally revoked token (added to blacklist)")
 	}
 }
