@@ -479,6 +479,7 @@ func TestRegisterClientCredentialsPersistence(t *testing.T) {
 		dcrConfig,
 		server.URL,
 	)
+	registrar.SetIntegrityKey(dcrTestKeyA)
 
 	// First registration - should hit the server
 	ctx := context.Background()
@@ -503,6 +504,7 @@ func TestRegisterClientCredentialsPersistence(t *testing.T) {
 		dcrConfig,
 		server.URL,
 	)
+	registrar2.SetIntegrityKey(dcrTestKeyA)
 
 	// Second registration - should load from file
 	resp2, err := registrar2.RegisterClient(ctx, server.URL+"/register")

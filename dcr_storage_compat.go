@@ -192,6 +192,7 @@ func convertCredsToInternal(creds *ClientRegistrationResponse) *dcrstorage.Clien
 		RedirectURIs:            creds.RedirectURIs,
 		ClientSecretExpiresAt:   creds.ClientSecretExpiresAt,
 		ClientIDIssuedAt:        creds.ClientIDIssuedAt,
+		Integrity:               creds.Integrity,
 	}
 }
 
@@ -220,6 +221,7 @@ func convertCredsFromInternal(creds *dcrstorage.ClientRegistrationResponse) *Cli
 		RedirectURIs:            creds.RedirectURIs,
 		ClientSecretExpiresAt:   creds.ClientSecretExpiresAt,
 		ClientIDIssuedAt:        creds.ClientIDIssuedAt,
+		Integrity:               creds.Integrity,
 	}
 }
 

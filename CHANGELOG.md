@@ -127,6 +127,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Dynamic Client Registration credentials are authenticated and
+  per-instance.** The persisted record was keyed by provider URL only, so a
+  second instance with different client metadata adopted the first
+  instance's `client_id` and `client_secret`. A local user could also plant
+  a record at the default `/tmp/oidc-client-credentials*.json` path, and
+  the temporary file and the legacy file followed a pre-placed symlink. The
+  storage key now includes a hash of the registration request. Each record
+  carries an HMAC-SHA256 MAC keyed from `sessionEncryptionKey`, and the
+  middleware ignores a record with a missing or invalid MAC. Writes use a
+  random temporary file and an atomic rename. Reads refuse symlinks and
+  non-regular files. Records from older versions have no MAC, so each
+  instance registers one more client after the upgrade and overwrites its
+  record. Replicas that share a record must share `sessionEncryptionKey`
+  (`dcr_integrity.go`, `internal/dcrstorage`).
+
 - **Provider metadata now recovers without a request (#147).** A discovery
   response of `404`, `429` or `5xx` is now retried during startup. Traefik
   answers `404` while the router of an IdP behind the same Traefik is not

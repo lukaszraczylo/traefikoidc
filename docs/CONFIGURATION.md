@@ -772,6 +772,14 @@ redis:
 | `redis` | Store credentials in Redis | Multi-replica Kubernetes deployments |
 | `auto` | Use Redis if available, fallback to file | Flexible deployments (default) |
 
+**Credential integrity:**
+
+The middleware signs every persisted credentials record with HMAC-SHA256. The key derives from `sessionEncryptionKey`. The MAC covers the storage key and the record, so a record cannot move to another key. The storage key combines the provider URL with a hash of the registration request. Instances with different client metadata keep separate records.
+
+The middleware ignores a record that has no valid MAC. It logs that at Info level, registers a new client and overwrites the record. Replicas that share a record must share `sessionEncryptionKey`. Records written by older versions carry no MAC. After an upgrade, each instance registers once more and overwrites its record.
+
+File writes go through a random temporary file and an atomic rename. The middleware refuses to read a symlink or a non-regular file.
+
 ### Multi-Replica Deployment
 
 Without Redis, disable replay detection:

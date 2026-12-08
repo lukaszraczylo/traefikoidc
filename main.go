@@ -351,6 +351,7 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		securityHeadersApplier:        config.GetSecurityHeadersApplier(),
 		scopeFilter:                   NewScopeFilter(logger), // NEW - for discovery-based scope filtering
 		dcrConfig:                     config.DynamicClientRegistration,
+		dcrSessionKey:                 config.SessionEncryptionKey,
 		allowPrivateIPAddresses:       config.AllowPrivateIPAddresses,
 		allowUnauthenticatedPreflight: config.AllowUnauthenticatedPreflight,
 		streamingRefresh:              config.StreamingRefresh,
@@ -988,6 +989,7 @@ func (t *TraefikOidc) performDynamicClientRegistration() {
 		// them (buildRegistrationRequest) for IdPs that only grant
 		// registered scopes (R124).
 		t.dynamicClientRegistrar.scopes = append([]string(nil), t.scopes...)
+		t.dynamicClientRegistrar.SetIntegrityKey(t.dcrSessionKey)
 
 		// Set up storage backend for credentials persistence
 		if t.dcrConfig.PersistCredentials {
