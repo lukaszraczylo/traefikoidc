@@ -214,7 +214,13 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	tokenCfg.InsecureSkipVerify = config.InsecureSkipVerify
 	tokenHTTPClient := CreatePooledHTTPClient(tokenCfg)
 	goroutineWG := &sync.WaitGroup{}
-	cacheManager := GetGlobalCacheManagerWithConfig(goroutineWG, config)
+	cacheManager, releaseCacheManager := acquireCacheManager(config)
+	cacheManagerKept := false
+	defer func() {
+		if !cacheManagerKept {
+			releaseCacheManager()
+		}
+	}()
 
 	// Use provided context instead of creating new one
 	var pluginCtx context.Context
@@ -226,11 +232,12 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	}
 
 	t := &TraefikOidc{
-		cacheManager: cacheManager,
-		next:         next,
-		name:         name,
-		goroutineWG:  goroutineWG,
-		redirURLPath: config.CallbackURL,
+		cacheManager:        cacheManager,
+		releaseCacheManager: releaseCacheManager,
+		next:                next,
+		name:                name,
+		goroutineWG:         goroutineWG,
+		redirURLPath:        config.CallbackURL,
 		logoutURLPath: func() string {
 			if config.LogoutURL == "" {
 				return config.CallbackURL + "/logout"
@@ -591,6 +598,7 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	}
 
 	initSucceeded = true
+	cacheManagerKept = true
 	return t, nil
 }
 

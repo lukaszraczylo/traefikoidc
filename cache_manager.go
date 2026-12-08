@@ -16,9 +16,17 @@ type CacheManager struct {
 }
 
 var (
-	cacheManagerRegistryMu sync.Mutex
 	cacheManagerRegistry   = map[string]*CacheManager{}
+	cacheManagerRefs       = map[string]int{}
+	cacheManagerIdle       = map[string]*idleClose{}
+	cacheManagerRegistryMu sync.Mutex
 )
+
+// cacheManagerIdleGrace delays closing a Redis manager after its last
+// instance releases it. Traefik cancels the old instances before it builds
+// the new ones on a reload, and old handlers can still serve requests in
+// flight. Tests shorten it.
+var cacheManagerIdleGrace = 5 * time.Minute
 
 // GetGlobalCacheManager returns the CacheManager for the default in-memory backend.
 //
@@ -30,8 +38,31 @@ func GetGlobalCacheManager(wg *sync.WaitGroup) *CacheManager {
 // GetGlobalCacheManagerWithConfig returns the CacheManager for the backend the
 // config selects. Instances with an identical normalized Redis config share one
 // manager; a different Redis server, DB, prefix or credential gets its own so
-// routes never read or write another route's keyspace.
+// routes never read or write another route's keyspace. The caller holds no
+// reference, so use acquireCacheManager for a Redis manager that must stay open.
 func GetGlobalCacheManagerWithConfig(wg *sync.WaitGroup, config *Config) *CacheManager {
+	cm, _ := lookupCacheManager(config, false)
+	return cm
+}
+
+// acquireCacheManager returns the manager for config and a release func that
+// is safe to call more than once. A Redis manager closes cacheManagerIdleGrace
+// after its last release. The in-memory manager is never closed, because
+// callers outside plugin instances hold it without a reference.
+func acquireCacheManager(config *Config) (*CacheManager, func()) {
+	cm, key := lookupCacheManager(config, true)
+	if key == "" {
+		return cm, func() {}
+	}
+	var once sync.Once
+	return cm, func() {
+		once.Do(func() { releaseCacheManager(key, cm) })
+	}
+}
+
+// lookupCacheManager returns the manager for config. With retain, a Redis
+// manager gains a reference and its key is returned; otherwise the key is "".
+func lookupCacheManager(config *Config, retain bool) (*CacheManager, string) {
 	var redisConfig *RedisConfig
 	var logger *Logger
 
@@ -50,25 +81,33 @@ func GetGlobalCacheManagerWithConfig(wg *sync.WaitGroup, config *Config) *CacheM
 	}
 
 	key := cacheRegistryKey(redisConfigFingerprint(redisConfig))
+	counted := retain && key != defaultCacheRegistryKey
+	refKey := ""
+	if counted {
+		refKey = key
+	}
 
 	var built *CacheManager
 	for attempt := 0; attempt < cacheManagerPublishAttempts; attempt++ {
 		cacheManagerRegistryMu.Lock()
 		cm, ok := cacheManagerRegistry[key]
+		if ok && counted {
+			retainCacheManagerLocked(key)
+		}
 		cacheManagerRegistryMu.Unlock()
 		if ok {
-			return cm
+			return cm, refKey
 		}
 
 		// Backend construction can block on a Redis ping, so it runs outside the lock.
 		built = &CacheManager{
 			manager: GetUniversalCacheManagerWithConfig(logger, redisConfig),
 		}
-		if winner, published := publishCacheManager(key, built); published {
-			return winner
+		if winner, published := publishCacheManager(key, built, counted); published {
+			return winner, refKey
 		}
 	}
-	return built
+	return built, ""
 }
 
 // cacheManagerPublishAttempts bounds the retries when a concurrent drain
@@ -77,12 +116,16 @@ const cacheManagerPublishAttempts = 3
 
 // publishCacheManager registers built under key unless another caller won,
 // and refuses when a drain already removed built's universal manager, so the
-// registry never hands out a closed manager. Lock order matches
+// registry never hands out a closed manager. With retain, the returned
+// manager gains a reference under the same lock. Lock order matches
 // drainCacheRegistries.
-func publishCacheManager(key string, built *CacheManager) (*CacheManager, bool) {
+func publishCacheManager(key string, built *CacheManager, retain bool) (*CacheManager, bool) {
 	cacheManagerRegistryMu.Lock()
 	defer cacheManagerRegistryMu.Unlock()
 	if winner, exists := cacheManagerRegistry[key]; exists {
+		if retain {
+			retainCacheManagerLocked(key)
+		}
 		return winner, true
 	}
 	universalCacheRegistryMu.Lock()
@@ -98,7 +141,73 @@ func publishCacheManager(key string, built *CacheManager) (*CacheManager, bool) 
 		return nil, false
 	}
 	cacheManagerRegistry[key] = built
+	if retain {
+		retainCacheManagerLocked(key)
+	}
 	return built, true
+}
+
+// retainCacheManagerLocked adds a reference and cancels a pending idle close.
+// The caller holds cacheManagerRegistryMu.
+func retainCacheManagerLocked(key string) {
+	cacheManagerRefs[key]++
+	if idle := cacheManagerIdle[key]; idle != nil {
+		idle.timer.Stop()
+		delete(cacheManagerIdle, key)
+	}
+}
+
+// releaseCacheManager drops a reference and, at zero, schedules the close.
+func releaseCacheManager(key string, cm *CacheManager) {
+	cacheManagerRegistryMu.Lock()
+	defer cacheManagerRegistryMu.Unlock()
+	if cacheManagerRegistry[key] != cm {
+		return // drained or replaced since it was acquired
+	}
+	cacheManagerRefs[key]--
+	if cacheManagerRefs[key] > 0 {
+		return
+	}
+	delete(cacheManagerRefs, key)
+	if old := cacheManagerIdle[key]; old != nil {
+		old.timer.Stop()
+	}
+	idle := &idleClose{}
+	idle.timer = time.AfterFunc(cacheManagerIdleGrace, func() {
+		closeIdleCacheManager(key, cm, idle)
+	})
+	cacheManagerIdle[key] = idle
+}
+
+// idleClose identifies one pending close. The callback compares the pointer
+// only, so it never reads timer, which is set after the timer starts.
+type idleClose struct {
+	timer *time.Timer
+}
+
+// closeIdleCacheManager closes cm if idle is still its pending close and no
+// instance took a reference meanwhile.
+func closeIdleCacheManager(key string, cm *CacheManager, idle *idleClose) {
+	cacheManagerRegistryMu.Lock()
+	if cacheManagerIdle[key] != idle || cacheManagerRefs[key] > 0 || cacheManagerRegistry[key] != cm {
+		cacheManagerRegistryMu.Unlock()
+		return
+	}
+	delete(cacheManagerIdle, key)
+	delete(cacheManagerRegistry, key)
+	universalCacheRegistryMu.Lock()
+	for k, m := range universalCacheRegistry {
+		if m == cm.manager {
+			delete(universalCacheRegistry, k)
+			break
+		}
+	}
+	size := len(universalCacheRegistry)
+	universalCacheRegistryMu.Unlock()
+	cacheManagerRegistryMu.Unlock()
+
+	_ = cm.Close() // Safe to ignore: UniversalCacheManager.Close always returns nil
+	logRegistryShrink(cm.manager.logger, key, size)
 }
 
 // redisFingerprint returns a stable identifier for an explicitly-enabled Redis

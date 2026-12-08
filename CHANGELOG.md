@@ -70,12 +70,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   middleware instance. A later route with a different Redis address, DB,
   key prefix, password, TLS or pool setting silently used the first
   route's Redis. Each distinct configuration now has its own manager,
-  with its own connection pool and cleanup goroutine. A manager stays
-  until Traefik restarts, so a Redis setting changed by a config reload
-  leaves the old manager resident. The plugin logs the registry size when
-  it adds a manager and warns above 8, at the `info` log level
-  (`cache_manager.go`,
-  `universal_cache_singleton.go`).
+  with its own connection pool and cleanup goroutine. Each middleware
+  instance holds a reference to its Redis manager and drops it when
+  Traefik cancels the instance's context on a reload. A Redis manager
+  with no references closes 5 minutes later, unless a new instance takes
+  it first. So a Redis setting changed by a reload closes the old
+  manager after 5 minutes. The in-memory manager stays until Traefik
+  restarts. The plugin logs the registry size when it adds or closes a
+  manager and warns above 8 entries, at the `info` log level
+  (`cache_manager.go`, `universal_cache_singleton.go`).
 
 - **Per-instance keys for jti, token-type and refresh-result cache
   entries.** These keys now start with the instance namespace

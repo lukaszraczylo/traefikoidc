@@ -131,6 +131,7 @@ type TraefikOidc struct {
 	tokenExchanger               TokenExchanger
 	tokenBlacklist               CacheInterface
 	cacheManager                 *CacheManager // this instance's Redis-config-keyed manager
+	releaseCacheManager          func()        // drops this instance's reference to cacheManager
 	tokenTypeCache               CacheInterface
 	introspectionCache           CacheInterface
 	initComplete                 chan struct{}

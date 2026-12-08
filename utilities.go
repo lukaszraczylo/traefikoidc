@@ -533,6 +533,10 @@ func (t *TraefikOidc) Close() error {
 		// Note: Centralized pool in internal/pool is singleton-managed and doesn't require explicit cleanup
 		t.safeLogDebug("Memory pools managed by singleton pattern")
 
+		if t.releaseCacheManager != nil {
+			t.releaseCacheManager()
+		}
+
 		// Force garbage collection to help with memory cleanup after shutdown
 		runtime.GC()
 		t.safeLogDebug("Forced garbage collection after shutdown")

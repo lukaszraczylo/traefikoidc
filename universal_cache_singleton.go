@@ -101,17 +101,28 @@ func GetUniversalCacheManagerWithConfig(logger *Logger, redisConfig *RedisConfig
 // distinct Redis config is logged as a process-lifetime resource cost.
 const cacheRegistryWarnThreshold = 8
 
-// logRegistryGrowth reports a new registry entry. Managers live until restart
-// because Traefik gives no reliable Close for replaced plugin instances.
+// registryLogID shortens a registry key for logs.
+func registryLogID(key string) string {
+	if len(key) > 8 {
+		return key[:8]
+	}
+	return key
+}
+
+// logRegistryGrowth reports a new registry entry.
 func logRegistryGrowth(logger *Logger, key string, size int) {
-	id := key
-	if len(id) > 8 {
-		id = id[:8]
-	}
-	logger.Infof("Cache manager registered: fingerprint=%s registrySize=%d", id, size)
+	logger.Infof("Cache manager registered: fingerprint=%s registrySize=%d", registryLogID(key), size)
 	if size > cacheRegistryWarnThreshold {
-		logger.Warnf("Cache manager registry holds %d entries (threshold %d): each distinct Redis config keeps a connection pool and cleanup goroutine until restart", size, cacheRegistryWarnThreshold)
+		logger.Warnf("Cache manager registry holds %d entries (threshold %d): each distinct Redis config keeps a connection pool and cleanup goroutine while an instance uses it", size, cacheRegistryWarnThreshold)
 	}
+}
+
+// logRegistryShrink reports an idle manager that was closed.
+func logRegistryShrink(logger *Logger, key string, size int) {
+	if logger == nil {
+		return
+	}
+	logger.Infof("Cache manager closed after its last instance: fingerprint=%s registrySize=%d", registryLogID(key), size)
 }
 
 // closeAllUniversalCacheManagers empties both registries atomically, then
@@ -138,6 +149,11 @@ func drainCacheRegistries() []*UniversalCacheManager {
 	}
 	universalCacheRegistry = map[string]*UniversalCacheManager{}
 	cacheManagerRegistry = map[string]*CacheManager{}
+	for _, idle := range cacheManagerIdle {
+		idle.timer.Stop()
+	}
+	cacheManagerIdle = map[string]*idleClose{}
+	cacheManagerRefs = map[string]int{}
 	universalCacheRegistryMu.Unlock()
 	cacheManagerRegistryMu.Unlock()
 	return managers
