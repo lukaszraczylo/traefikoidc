@@ -99,3 +99,94 @@ func BenchmarkMarkerQuotaAdmitFull(b *testing.B) {
 		})
 	}
 }
+
+// checkQuotaInvariants verifies that held maps every key to the one source
+// that lists it and that the count buckets match the sources.
+func checkQuotaInvariants(t *testing.T, q *markerQuota) {
+	t.Helper()
+	listed := 0
+	for name, src := range q.bySrc {
+		if len(src.keys) == 0 {
+			t.Fatalf("source %q kept with no keys", name)
+		}
+		for _, k := range src.keys {
+			if q.held[k] != src {
+				t.Fatalf("held[%q] does not point at source %q", k, name)
+			}
+		}
+		listed += len(src.keys)
+	}
+	if listed != len(q.held) {
+		t.Fatalf("sources list %d keys, held has %d", listed, len(q.held))
+	}
+	inBuckets := 0
+	for count, bucket := range q.byCount {
+		for e := bucket.Front(); e != nil; e = e.Next() {
+			name, _ := e.Value.(string)
+			if got := len(q.bySrc[name].keys); got != count {
+				t.Fatalf("source %q filed under %d, holds %d", name, count, got)
+			}
+			inBuckets++
+		}
+	}
+	if inBuckets != len(q.bySrc) {
+		t.Fatalf("buckets file %d sources, want %d", inBuckets, len(q.bySrc))
+	}
+}
+
+func TestMarkerQuota_HeldIndexStaysConsistent(t *testing.T) {
+	var q markerQuota
+	const limit = 50
+	for i := 0; i < 5000; i++ {
+		src := fmt.Sprintf("s%d", (i*7)%13)
+		switch i % 5 {
+		case 3:
+			q.release(fmt.Sprintf("k%d", (i*31)%i))
+		case 4:
+			q.release("never-admitted")
+		default:
+			q.admit(src, fmt.Sprintf("k%d", i), limit)
+		}
+		if q.len() > limit {
+			t.Fatalf("step %d: held %d keys, limit %d", i, q.len(), limit)
+		}
+	}
+	checkQuotaInvariants(t, &q)
+
+	// Releasing every remaining key empties the quota.
+	keys := make([]string, 0, len(q.held))
+	for k := range q.held {
+		keys = append(keys, k)
+	}
+	for _, k := range keys {
+		q.release(k)
+		checkQuotaInvariants(t, &q)
+	}
+	if q.len() != 0 || q.sources() != 0 || len(q.byCount) != 0 {
+		t.Fatalf("after releasing all: held=%d sources=%d buckets=%d", q.len(), q.sources(), len(q.byCount))
+	}
+}
+
+func BenchmarkMarkerQuotaRelease(b *testing.B) {
+	for _, sources := range []int{1000, 1} {
+		b.Run(fmt.Sprintf("keys1000_sources%d", sources), func(b *testing.B) {
+			var q markerQuota
+			for i := 0; i < 1000; i++ {
+				q.admit(fmt.Sprintf("s%d", i%sources), fmt.Sprintf("k%d", i), 1000)
+			}
+			keys := make([]string, 500)
+			srcs := make([]string, 500)
+			for i := range keys {
+				keys[i] = fmt.Sprintf("k%d", 500+i)
+				srcs[i] = fmt.Sprintf("s%d", (500+i)%sources)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				j := i % len(keys)
+				q.release(keys[j])
+				q.admit(srcs[j], keys[j], 1000)
+			}
+		})
+	}
+}

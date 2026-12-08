@@ -66,7 +66,7 @@ const (
 // keys, so a flood only displaces its own markers. The zero value is ready
 // to use.
 type markerQuota struct {
-	held     map[string]struct{}
+	held     map[string]*quotaSource // key -> holding source
 	bySrc    map[string]*quotaSource
 	byCount  map[int]*list.List // key count -> source names, earliest arrival first
 	maxCount int
@@ -89,19 +89,19 @@ func (q *markerQuota) admit(source, key string, limit int) string {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.held == nil {
-		q.held = make(map[string]struct{})
+		q.held = make(map[string]*quotaSource)
 		q.bySrc = make(map[string]*quotaSource)
 		q.byCount = make(map[int]*list.List)
 	}
 	if _, ok := q.held[key]; ok {
 		return ""
 	}
-	q.held[key] = struct{}{}
 	src := q.bySrc[source]
 	if src == nil {
 		src = &quotaSource{name: source}
 		q.bySrc[source] = src
 	}
+	q.held[key] = src
 	src.keys = append(src.keys, key)
 	q.refile(src, len(src.keys)-1, len(src.keys))
 	if limit < 1 || len(q.held) <= limit {
@@ -129,19 +129,18 @@ func (q *markerQuota) admit(source, key string, limit int) string {
 func (q *markerQuota) release(key string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if _, ok := q.held[key]; !ok {
+	src, ok := q.held[key]
+	if !ok {
 		return
 	}
 	delete(q.held, key)
-	for _, src := range q.bySrc {
-		for i := 0; i < len(src.keys); i++ {
-			if src.keys[i] != key {
-				continue
-			}
-			src.keys = append(append([]string(nil), src.keys[:i]...), src.keys[i+1:]...)
-			q.refile(src, len(src.keys)+1, len(src.keys))
-			return
+	for i := 0; i < len(src.keys); i++ {
+		if src.keys[i] != key {
+			continue
 		}
+		src.keys = append(append([]string(nil), src.keys[:i]...), src.keys[i+1:]...)
+		q.refile(src, len(src.keys)+1, len(src.keys))
+		return
 	}
 }
 
