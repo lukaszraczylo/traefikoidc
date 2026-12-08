@@ -34,6 +34,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -146,6 +147,10 @@ func main() {
 	runCheck("streaming-refresh-revoked-grant-rejected", checkStreamingRefreshRevokedGrant)
 	runCheck("tmb-endpoints-invalid-session", checkTMBEndpointsUnderYaegi)
 	runCheck("tmb-endpoint-get-and-forced-refresh", checkTMBSuccessUnderYaegi)
+	runCheck("trusted-proxies-per-client-throttle", checkTrustedProxiesThrottleUnderYaegi)
+	runCheck("frontchannel-flood-fairness", checkFrontchannelFloodFairnessUnderYaegi)
+	runCheck("cache-registry-per-config", checkCacheRegistryPerConfigUnderYaegi)
+	runCheck("dcr-persist-authenticated", checkDCRPersistAuthenticatedUnderYaegi)
 	fmt.Println("OK: all yaegi regression checks passed")
 }
 
@@ -1477,4 +1482,340 @@ func checkSetIfAbsentUnderYaegi() (string, error) {
 		return "", fmt.Errorf("backend without SetNX: claimed=%v err=%v, want false and an error", claimed, err)
 	}
 	return "", nil
+}
+
+// newCheckHandler builds a plugin instance against idp and primes provider
+// metadata with one request from an exempt loopback peer.
+func newCheckHandler(cfg *oidc.Config, name string) (http.Handler, error) {
+	h, err := oidc.New(context.Background(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}), cfg, name)
+	if err != nil {
+		return nil, fmt.Errorf("New: %w", err)
+	}
+	return h, nil
+}
+
+func closeHandler(h http.Handler) {
+	if closer, ok := h.(interface{ Close() error }); ok {
+		_ = closer.Close()
+	}
+}
+
+// checkTrustedProxiesThrottleUnderYaegi asserts that with trustedProxies set,
+// PerSourceLoginRateLimit keys on the forwarded client, not the proxy peer: a
+// second login initiation from one client is 429, another client is still
+// redirected, an "ip:port" hop keys per client, and a malformed hop is
+// throttled under the peer rather than exempted.
+func checkTrustedProxiesThrottleUnderYaegi() (string, error) {
+	idp := servers.NewOIDCServer(servers.DefaultConfig())
+	defer idp.Close()
+
+	cfg := oidc.CreateConfig()
+	cfg.ProviderURL = idp.URL
+	cfg.ClientID = "yaegi-check-throttle-client"
+	cfg.ClientSecret = "yaegi-check-throttle-secret"
+	cfg.CallbackURL = "/oauth2/callback"
+	cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
+	cfg.TrustedProxies = []string{"127.0.0.1/32"}
+	cfg.PerSourceLoginRateLimit = 1
+
+	h, err := newCheckHandler(cfg, "yaegi-check-throttle")
+	if err != nil {
+		return "", err
+	}
+	defer closeHandler(h)
+
+	// A proxy peer with no forwarded hop is exempt; this also primes metadata.
+	prime := httptest.NewRequest("GET", "/", nil)
+	prime.RemoteAddr = "127.0.0.1:4000"
+	h.ServeHTTP(httptest.NewRecorder(), prime)
+
+	status := func(xff string) int {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "127.0.0.1:4001"
+		req.Header.Set("X-Forwarded-For", xff)
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req)
+		return rw.Code
+	}
+	type step struct {
+		label string
+		xff   string
+		want  int
+	}
+	steps := []step{
+		{"clientA#1", "203.0.113.1", http.StatusFound},
+		{"clientA#2", "203.0.113.1", http.StatusTooManyRequests},
+		{"clientB#1", "203.0.113.2", http.StatusFound},
+		{"ip:port#1", "203.0.113.9:5555", http.StatusFound},
+		{"ip:port#2", "203.0.113.9:6666", http.StatusTooManyRequests},
+		{"malformed#1", "not-an-ip", http.StatusFound},
+		{"malformed#2", "not-an-ip", http.StatusTooManyRequests},
+	}
+	for _, s := range steps {
+		if got := status(s.xff); got != s.want {
+			return "", fmt.Errorf("%s (XFF %q): status = %d, want %d", s.label, s.xff, got, s.want)
+		}
+	}
+	return fmt.Sprintf(" steps=%d", len(steps)), nil
+}
+
+// checkFrontchannelFloodFairnessUnderYaegi asserts that one source flooding
+// the unauthenticated front-channel endpoint with unique sids only evicts its
+// own markers: a victim's marker from another source survives, the flooder's
+// earliest marker is gone. Markers are read from the shared invalidation cache.
+func checkFrontchannelFloodFairnessUnderYaegi() (string, error) {
+	const (
+		clientID = "yaegi-check-fc-client"
+		path     = "/frontchannel-logout"
+		flood    = 1500
+	)
+	idp := servers.NewOIDCServer(servers.DefaultConfig())
+	defer idp.Close()
+
+	cfg := oidc.CreateConfig()
+	cfg.ProviderURL = idp.URL
+	cfg.ClientID = clientID
+	cfg.ClientSecret = "yaegi-check-fc-secret"
+	cfg.Audience = clientID
+	cfg.CallbackURL = "/oauth2/callback"
+	cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
+	cfg.EnableFrontchannelLogout = true
+	cfg.FrontchannelLogoutURL = path
+
+	h, err := newCheckHandler(cfg, "yaegi-check-fc")
+	if err != nil {
+		return "", err
+	}
+	defer closeHandler(h)
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+
+	logout := func(src, sid string) int {
+		q := url.Values{}
+		q.Set("iss", idp.Config.Issuer)
+		q.Set("sid", sid)
+		req := httptest.NewRequest("GET", path+"?"+q.Encode(), nil)
+		req.RemoteAddr = src + ":1234"
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req)
+		return rw.Code
+	}
+	if code := logout("198.51.100.1", "victim"); code != http.StatusOK {
+		return "", fmt.Errorf("victim logout: status = %d, want 200", code)
+	}
+	for i := 0; i < flood; i++ {
+		if code := logout("198.51.100.2", fmt.Sprintf("flood-%d", i)); code != http.StatusOK {
+			return "", fmt.Errorf("flood %d: status = %d, want 200", i, code)
+		}
+	}
+
+	cache := oidc.GetGlobalCacheManager(nil).GetSharedSessionInvalidationCache()
+	markerKey := func(sid string) string {
+		return "session_invalidation:" + idp.URL + "|" + clientID + "|" + clientID + "|sid:" + sid
+	}
+	if _, ok := cache.Get(markerKey("victim")); !ok {
+		return "", fmt.Errorf("victim marker evicted by another source's flood")
+	}
+	if _, ok := cache.Get(markerKey(fmt.Sprintf("flood-%d", flood-1))); !ok {
+		return "", fmt.Errorf("newest flood marker missing (key format drifted?)")
+	}
+	if _, ok := cache.Get(markerKey("flood-0")); ok {
+		return "", fmt.Errorf("flooder's earliest marker still held; quota not enforced")
+	}
+	return "", nil
+}
+
+// checkCacheRegistryPerConfigUnderYaegi asserts the cache-manager registry
+// hands out one manager per distinct Redis config, shares it for an identical
+// config, and uses the default entry for a nil config.
+func checkCacheRegistryPerConfigUnderYaegi() (string, error) {
+	redisCfg := func(addr string) *oidc.Config {
+		c := oidc.CreateConfig()
+		c.Redis = &oidc.RedisConfig{
+			Enabled:        true,
+			Address:        addr,
+			ConnectTimeout: 1,
+			ReadTimeout:    1,
+			WriteTimeout:   1,
+		}
+		return c
+	}
+	defer func() { _ = oidc.CleanupGlobalCacheManager() }()
+
+	a1 := oidc.GetGlobalCacheManagerWithConfig(nil, redisCfg("127.0.0.1:1"))
+	a2 := oidc.GetGlobalCacheManagerWithConfig(nil, redisCfg("127.0.0.1:1"))
+	b := oidc.GetGlobalCacheManagerWithConfig(nil, redisCfg("127.0.0.1:2"))
+	d1 := oidc.GetGlobalCacheManagerWithConfig(nil, nil)
+	d2 := oidc.GetGlobalCacheManager(nil)
+	plain := oidc.GetGlobalCacheManagerWithConfig(nil, oidc.CreateConfig())
+
+	if a1 == nil || b == nil || d1 == nil {
+		return "", fmt.Errorf("nil manager returned")
+	}
+	if a1 == b {
+		return "", fmt.Errorf("different Redis addresses share one manager")
+	}
+	if a1 != a2 {
+		return "", fmt.Errorf("identical Redis config built two managers")
+	}
+	if d1 != d2 || d1 != plain {
+		return "", fmt.Errorf("nil and Redis-disabled configs do not share the default manager")
+	}
+	if d1 == a1 || d1 == b {
+		return "", fmt.Errorf("default manager aliases a Redis manager")
+	}
+	return "", nil
+}
+
+// checkDCRPersistAuthenticatedUnderYaegi asserts persisted DCR credentials
+// are sealed (0600, integrity field) and adopted only by an instance holding
+// the same session key; a different key or a record without integrity is
+// rejected and re-registers.
+func checkDCRPersistAuthenticatedUnderYaegi() (string, error) {
+	var registers int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/register":
+			n := atomic.AddInt32(&registers, 1)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"client_id":     fmt.Sprintf("dcr-client-%d", n),
+				"client_secret": fmt.Sprintf("dcr-secret-%d", n),
+			})
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"issuer":                 srv.URL,
+				"authorization_endpoint": srv.URL + "/authorize",
+				"token_endpoint":         srv.URL + "/token",
+				"jwks_uri":               srv.URL + "/jwks",
+				"registration_endpoint":  srv.URL + "/register",
+			})
+		case "/jwks":
+			_, _ = w.Write([]byte(`{"keys":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	dir, err := os.MkdirTemp("", "yaegicheck-dcr-")
+	if err != nil {
+		return "", fmt.Errorf("MkdirTemp: %w", err)
+	}
+	defer os.RemoveAll(dir)
+
+	const keyA = "0123456789abcdef0123456789abcdef"
+	const keyB = "fedcba9876543210fedcba9876543210"
+
+	instance := func(sessionKey string) error {
+		cfg := oidc.CreateConfig()
+		cfg.ProviderURL = srv.URL
+		cfg.ClientSecret = ""
+		cfg.CallbackURL = "/oauth2/callback"
+		cfg.SessionEncryptionKey = sessionKey
+		cfg.DynamicClientRegistration = &oidc.DynamicClientRegistrationConfig{
+			Enabled:            true,
+			PersistCredentials: true,
+			StorageBackend:     "file",
+			CredentialsFile:    filepath.Join(dir, "creds.json"),
+			ClientMetadata: &oidc.ClientRegistrationMetadata{
+				RedirectURIs: []string{srv.URL + "/oauth2/callback"},
+			},
+		}
+		h, err := oidc.New(context.Background(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}), cfg, "yaegi-check-dcr")
+		if err != nil {
+			return fmt.Errorf("New: %w", err)
+		}
+		defer closeHandler(h)
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+		return nil
+	}
+	// Registration runs during metadata initialisation; poll until it settles.
+	waitFor := func(want int32) error {
+		deadline := time.Now().Add(3 * time.Second)
+		for atomic.LoadInt32(&registers) < want && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if got := atomic.LoadInt32(&registers); got != want {
+			return fmt.Errorf("register calls = %d, want %d", got, want)
+		}
+		return nil
+	}
+	recordFiles := func() ([]string, error) {
+		return filepath.Glob(filepath.Join(dir, "*.json"))
+	}
+
+	if err := instance(keyA); err != nil {
+		return "", err
+	}
+	if err := waitFor(1); err != nil {
+		return "", fmt.Errorf("first instance: %w", err)
+	}
+	files, err := recordFiles()
+	if err != nil {
+		return "", fmt.Errorf("glob: %w", err)
+	}
+	if len(files) != 1 {
+		return "", fmt.Errorf("record files = %v, want exactly 1", files)
+	}
+	info, err := os.Stat(files[0])
+	if err != nil {
+		return "", fmt.Errorf("stat: %w", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		return "", fmt.Errorf("record mode = %o, want 600", mode)
+	}
+	raw, err := os.ReadFile(files[0])
+	if err != nil {
+		return "", fmt.Errorf("read record: %w", err)
+	}
+	var record map[string]interface{}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return "", fmt.Errorf("record not JSON: %w", err)
+	}
+	if integrity, _ := record["integrity"].(string); integrity == "" {
+		return "", fmt.Errorf("record has no integrity field: %v", record)
+	}
+
+	if err := instance(keyA); err != nil {
+		return "", err
+	}
+	time.Sleep(200 * time.Millisecond)
+	if err := waitFor(1); err != nil {
+		return "", fmt.Errorf("same-key instance should adopt the record: %w", err)
+	}
+
+	if err := instance(keyB); err != nil {
+		return "", err
+	}
+	if err := waitFor(2); err != nil {
+		return "", fmt.Errorf("different-key instance should reject the record: %w", err)
+	}
+
+	// The keyB instance re-sealed the record; strip its integrity, then a
+	// keyB instance must not adopt the unauthenticated record.
+	raw, err = os.ReadFile(files[0])
+	if err != nil {
+		return "", fmt.Errorf("re-read record: %w", err)
+	}
+	record = map[string]interface{}{}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return "", fmt.Errorf("record not JSON: %w", err)
+	}
+	delete(record, "integrity")
+	planted, err := json.Marshal(record)
+	if err != nil {
+		return "", fmt.Errorf("marshal planted record: %w", err)
+	}
+	if err := os.WriteFile(files[0], planted, 0o600); err != nil {
+		return "", fmt.Errorf("plant record: %w", err)
+	}
+	if err := instance(keyB); err != nil {
+		return "", err
+	}
+	if err := waitFor(3); err != nil {
+		return "", fmt.Errorf("record without integrity must not be adopted: %w", err)
+	}
+	return fmt.Sprintf(" registers=%d", atomic.LoadInt32(&registers)), nil
 }
