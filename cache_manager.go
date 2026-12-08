@@ -52,15 +52,24 @@ func GetGlobalCacheManagerWithConfig(wg *sync.WaitGroup, config *Config) *CacheM
 	key := cacheRegistryKey(redisConfigFingerprint(redisConfig))
 
 	cacheManagerRegistryMu.Lock()
-	defer cacheManagerRegistryMu.Unlock()
-	if cm, ok := cacheManagerRegistry[key]; ok {
+	cm, ok := cacheManagerRegistry[key]
+	cacheManagerRegistryMu.Unlock()
+	if ok {
 		return cm
 	}
-	cm := &CacheManager{
+
+	// Backend construction can block on a Redis ping, so it runs outside the lock.
+	built := &CacheManager{
 		manager: GetUniversalCacheManagerWithConfig(logger, redisConfig),
 	}
-	cacheManagerRegistry[key] = cm
-	return cm
+
+	cacheManagerRegistryMu.Lock()
+	defer cacheManagerRegistryMu.Unlock()
+	if winner, exists := cacheManagerRegistry[key]; exists {
+		return winner
+	}
+	cacheManagerRegistry[key] = built
+	return built
 }
 
 // redisFingerprint returns a stable identifier for an explicitly-enabled Redis
@@ -187,14 +196,7 @@ func (cm *CacheManager) Close() error {
 // CleanupGlobalCacheManager closes every registered cache manager and empties
 // the registries so later lookups build fresh ones.
 func CleanupGlobalCacheManager() error {
-	clearCacheManagerRegistry()
 	return closeAllUniversalCacheManagers()
-}
-
-func clearCacheManagerRegistry() {
-	cacheManagerRegistryMu.Lock()
-	cacheManagerRegistry = map[string]*CacheManager{}
-	cacheManagerRegistryMu.Unlock()
 }
 
 // CacheInterfaceWrapper wraps UniversalCache to implement CacheInterface

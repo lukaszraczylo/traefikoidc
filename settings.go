@@ -1190,6 +1190,12 @@ func (l *Logger) Errorf(format string, args ...interface{}) {
 	l.logError.Printf(format, args...)
 }
 
+// Warnf logs a formatted warning. It shares the INFO output, so it appears
+// whenever the level is "info" or "debug".
+func (l *Logger) Warnf(format string, args ...interface{}) {
+	l.logInfo.Printf("WARN: "+format, args...)
+}
+
 // IsDebug reports whether debug-level logging is enabled.
 // Callers should use this to avoid expensive format-string expansion
 // (e.g. on hot paths under yaegi) when debug output would be discarded.

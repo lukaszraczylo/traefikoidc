@@ -68,7 +68,7 @@ func (t *TraefikOidc) verifyTokenWithOpts(token string) error {
 		return fmt.Errorf("token too short to be valid JWT")
 	}
 
-	if t.isBlacklisted(token) {
+	if t.isTokenBlacklisted(token) {
 		return fmt.Errorf("token is blacklisted (raw string) in cache")
 	}
 
@@ -87,7 +87,7 @@ func (t *TraefikOidc) verifyTokenWithOpts(token string) error {
 			// every cold presentation of it is rejected (R148).
 			if !t.disableReplayDetection {
 				if jti, ok := claims["jti"].(string); ok && jti != "" {
-					if t.isBlacklisted(jti) {
+					if t.isJTIBlacklisted(jti) {
 						return fmt.Errorf("token replay detected (jti: %s) in cache", jti)
 					}
 				}
@@ -121,7 +121,7 @@ func (t *TraefikOidc) verifyTokenWithOpts(token string) error {
 	if jti, ok := parsedJWT.Claims["jti"].(string); ok && jti != "" {
 		// Skip JTI blacklist check if replay detection is disabled
 		if !t.disableReplayDetection {
-			if t.isBlacklisted(jti) {
+			if t.isJTIBlacklisted(jti) {
 				return fmt.Errorf("token replay detected (jti: %s) in cache", jti)
 			}
 		}
@@ -180,10 +180,10 @@ func (t *TraefikOidc) cacheVerifiedToken(token string, claims map[string]interfa
 	// blacklisted this token (raw or jti) after we passed the top-of-
 	// verify blacklist check but before we cache. Do not re-populate
 	// the verified-cache with a revoked token.
-	if t.isBlacklisted(token) {
+	if t.isTokenBlacklisted(token) {
 		return
 	}
-	if jti, okv := claims["jti"].(string); okv && jti != "" && t.isBlacklisted(jti) {
+	if jti, okv := claims["jti"].(string); okv && jti != "" && t.isJTIBlacklisted(jti) {
 		return
 	}
 
@@ -789,18 +789,28 @@ func (t *TraefikOidc) instanceCacheKey(key string) string {
 	return key
 }
 
-// isBlacklisted checks the instance-scoped key and the legacy un-namespaced
-// key, so revocations written before keys were scoped stay honored.
-func (t *TraefikOidc) isBlacklisted(key string) bool {
+// isTokenBlacklisted checks the bare raw-token key. A raw token string is
+// globally unique, and replicas running an older build read only the bare key.
+func (t *TraefikOidc) isTokenBlacklisted(token string) bool {
 	if t.tokenBlacklist == nil {
 		return false
 	}
-	if scoped := t.instanceCacheKey(key); scoped != key {
+	b, ok := t.tokenBlacklist.Get(token)
+	return ok && b != nil
+}
+
+// isJTIBlacklisted checks the instance-scoped jti key, then the legacy bare
+// key, because a jti is unique only per issuer.
+func (t *TraefikOidc) isJTIBlacklisted(jti string) bool {
+	if t.tokenBlacklist == nil {
+		return false
+	}
+	if scoped := t.instanceCacheKey(jti); scoped != jti {
 		if b, ok := t.tokenBlacklist.Get(scoped); ok && b != nil {
 			return true
 		}
 	}
-	b, ok := t.tokenBlacklist.Get(key)
+	b, ok := t.tokenBlacklist.Get(jti)
 	return ok && b != nil
 }
 
@@ -844,7 +854,7 @@ func (t *TraefikOidc) RevokeToken(token string) {
 	}
 
 	if t.tokenBlacklist != nil {
-		t.tokenBlacklist.Set(t.instanceCacheKey(token), true, d)
+		t.tokenBlacklist.Set(token, true, d)
 		t.logger.Debugf("Locally revoked token (added to blacklist)")
 	}
 }

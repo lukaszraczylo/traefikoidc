@@ -2,6 +2,7 @@ package traefikoidc
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -131,6 +132,7 @@ func TestDCRStore_UsesInstanceCacheManager(t *testing.T) {
 
 	inst := &TraefikOidc{
 		logger:          GetSingletonNoOpLogger(),
+		dcrSessionKey:   strings.Repeat("k", 32),
 		httpClient:      ts.Client(),
 		ctx:             ctx,
 		providerURL:     ts.URL,
@@ -208,9 +210,9 @@ func TestSharedCaches_BlacklistNamespaceAndLegacyCompat(t *testing.T) {
 		wantLegacyK bool
 	}{
 		{
-			name:  "revocation by X is scoped to X",
+			name:  "raw-token revocation by X is written bare and honored everywhere",
 			seed:  func(_ CacheInterface, x *TraefikOidc) { x.RevokeToken(token) },
-			wantX: true, wantY: false, wantLegacyK: false,
+			wantX: true, wantY: true, wantLegacyK: true,
 		},
 		{
 			name:  "legacy un-namespaced entry still honored by every namespace",
@@ -227,8 +229,8 @@ func TestSharedCaches_BlacklistNamespaceAndLegacyCompat(t *testing.T) {
 
 			tc.seed(shared, x)
 
-			assert.Equal(t, tc.wantX, x.isBlacklisted(token), "instance X")
-			assert.Equal(t, tc.wantY, y.isBlacklisted(token), "instance Y")
+			assert.Equal(t, tc.wantX, x.isTokenBlacklisted(token), "instance X")
+			assert.Equal(t, tc.wantY, y.isTokenBlacklisted(token), "instance Y")
 			_, legacy := shared.Get(token)
 			assert.Equal(t, tc.wantLegacyK, legacy, "legacy un-namespaced key presence")
 
@@ -247,7 +249,7 @@ func TestSharedCaches_BlacklistEmptyNamespaceUsesLegacyKey(t *testing.T) {
 	t.Cleanup(shared.Close)
 	inst := newNamespacedInstance("", shared, nil, nil)
 	shared.Set("jti-1", true, time.Hour)
-	assert.True(t, inst.isBlacklisted("jti-1"))
+	assert.True(t, inst.isJTIBlacklisted("jti-1"))
 	assert.Equal(t, "jti-1", inst.instanceCacheKey("jti-1"))
 }
 
@@ -286,4 +288,51 @@ func TestRedisBackendClear_WithPrefixOnlyRemovesOwnKeys(t *testing.T) {
 	require.NoError(t, be.Clear(ctx))
 	assert.False(t, mr.Exists("mine:k"))
 	assert.True(t, mr.Exists("other-app:key"))
+}
+
+func blacklistTestJWT(t *testing.T, jti string) string {
+	t.Helper()
+	enc := func(v interface{}) string {
+		b, err := json.Marshal(v)
+		require.NoError(t, err)
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	exp := time.Now().Add(time.Hour).Unix()
+	return enc(map[string]string{"alg": "none"}) + "." + enc(map[string]interface{}{"jti": jti, "exp": exp}) + ".sig"
+}
+
+// An old replica or a rollback reads only the bare raw-token key.
+func TestRevokeToken_RawTokenKeyReadableByUnnamespacedReader(t *testing.T) {
+	shared := NewCache()
+	t.Cleanup(shared.Close)
+	x := newNamespacedInstance("issuer-x|client|", shared, nil, nil)
+	legacy := newNamespacedInstance("", shared, nil, nil)
+
+	token := blacklistTestJWT(t, "jti-raw")
+	x.RevokeToken(token)
+
+	assert.True(t, legacy.isTokenBlacklisted(token), "un-namespaced reader must honor the raw-token revocation")
+	_, bare := shared.Get(token)
+	assert.True(t, bare, "raw token must be stored under the bare key")
+}
+
+func TestRevokeToken_JTIIsScopedToNamespace(t *testing.T) {
+	shared := NewCache()
+	t.Cleanup(shared.Close)
+	x := newNamespacedInstance("issuer-x|client|", shared, nil, nil)
+	y := newNamespacedInstance("issuer-y|client|", shared, nil, nil)
+
+	x.RevokeToken(blacklistTestJWT(t, "jti-shared"))
+
+	assert.True(t, x.isJTIBlacklisted("jti-shared"))
+	assert.False(t, y.isJTIBlacklisted("jti-shared"), "jti revoked by X must not be visible to Y")
+}
+
+func TestBlacklist_LegacyBareJTIStillHonored(t *testing.T) {
+	shared := NewCache()
+	t.Cleanup(shared.Close)
+	x := newNamespacedInstance("issuer-x|client|", shared, nil, nil)
+	shared.Set("jti-legacy", true, time.Hour)
+
+	assert.True(t, x.isJTIBlacklisted("jti-legacy"))
 }

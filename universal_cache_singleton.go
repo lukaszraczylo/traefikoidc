@@ -55,14 +55,16 @@ func GetUniversalCacheManagerWithConfig(logger *Logger, redisConfig *RedisConfig
 	key := cacheRegistryKey(redisConfigFingerprint(normalized))
 
 	universalCacheRegistryMu.Lock()
-	defer universalCacheRegistryMu.Unlock()
-	if m, ok := universalCacheRegistry[key]; ok {
-		return m
+	existing, ok := universalCacheRegistry[key]
+	universalCacheRegistryMu.Unlock()
+	if ok {
+		return existing
 	}
 
 	if logger == nil {
 		logger = GetSingletonNoOpLogger()
 	}
+	// Backend construction can block on a Redis ping, so it runs outside the lock.
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &UniversalCacheManager{
 		logger: logger,
@@ -80,20 +82,42 @@ func GetUniversalCacheManagerWithConfig(logger *Logger, redisConfig *RedisConfig
 
 	// One consolidated cleanup goroutine per manager instead of one per cache.
 	m.startConsolidatedCleanup()
+
+	universalCacheRegistryMu.Lock()
+	if winner, exists := universalCacheRegistry[key]; exists {
+		universalCacheRegistryMu.Unlock()
+		_ = m.Close() // Safe to ignore: discarding the losing duplicate
+		return winner
+	}
 	universalCacheRegistry[key] = m
+	size := len(universalCacheRegistry)
+	universalCacheRegistryMu.Unlock()
+
+	logRegistryGrowth(logger, key, size)
 	return m
 }
 
-// closeAllUniversalCacheManagers closes and forgets every registered manager.
-func closeAllUniversalCacheManagers() error {
-	universalCacheRegistryMu.Lock()
-	managers := make([]*UniversalCacheManager, 0, len(universalCacheRegistry))
-	for _, m := range universalCacheRegistry {
-		managers = append(managers, m)
-	}
-	universalCacheRegistry = map[string]*UniversalCacheManager{}
-	universalCacheRegistryMu.Unlock()
+// cacheRegistryWarnThreshold is the registry size above which each further
+// distinct Redis config is logged as a process-lifetime resource cost.
+const cacheRegistryWarnThreshold = 8
 
+// logRegistryGrowth reports a new registry entry. Managers live until restart
+// because Traefik gives no reliable Close for replaced plugin instances.
+func logRegistryGrowth(logger *Logger, key string, size int) {
+	id := key
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	logger.Infof("Cache manager registered: fingerprint=%s registrySize=%d", id, size)
+	if size > cacheRegistryWarnThreshold {
+		logger.Warnf("Cache manager registry holds %d entries (threshold %d): each distinct Redis config keeps a connection pool and cleanup goroutine until restart", size, cacheRegistryWarnThreshold)
+	}
+}
+
+// closeAllUniversalCacheManagers empties both registries atomically, then
+// closes every manager outside the locks.
+func closeAllUniversalCacheManagers() error {
+	managers := drainCacheRegistries()
 	var firstErr error
 	for i := 0; i < len(managers); i++ {
 		if err := managers[i].Close(); err != nil && firstErr == nil {
@@ -101,6 +125,22 @@ func closeAllUniversalCacheManagers() error {
 		}
 	}
 	return firstErr
+}
+
+// drainCacheRegistries snapshots and clears both registries under both locks
+// (cacheManagerRegistryMu first) so no lookup observes a cleared-but-open manager.
+func drainCacheRegistries() []*UniversalCacheManager {
+	cacheManagerRegistryMu.Lock()
+	universalCacheRegistryMu.Lock()
+	managers := make([]*UniversalCacheManager, 0, len(universalCacheRegistry))
+	for _, m := range universalCacheRegistry {
+		managers = append(managers, m)
+	}
+	universalCacheRegistry = map[string]*UniversalCacheManager{}
+	cacheManagerRegistry = map[string]*CacheManager{}
+	universalCacheRegistryMu.Unlock()
+	cacheManagerRegistryMu.Unlock()
+	return managers
 }
 
 // newBlacklistCacheConfig returns the UniversalCacheConfig used for the
@@ -615,6 +655,5 @@ func (m *UniversalCacheManager) Close() error {
 // ResetUniversalCacheManagerForTesting closes and clears every registered cache
 // manager. Test code only.
 func ResetUniversalCacheManagerForTesting() {
-	clearCacheManagerRegistry()
 	_ = closeAllUniversalCacheManagers() // Safe to ignore: test cleanup best effort
 }
