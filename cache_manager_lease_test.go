@@ -182,3 +182,26 @@ func TestUniversalCacheManagerClose_KeepsSharedRedisData(t *testing.T) {
 	require.NoError(t, m.Close())
 	assert.ElementsMatch(t, before, mr.Keys(), "Close deleted shared Redis keys")
 }
+
+// A request still running on an old handler after the idle close must not
+// panic; its reads miss, and the data stays in Redis for the new manager.
+func TestCacheManagerLease_UseAfterIdleCloseIsSafe(t *testing.T) {
+	isolateCacheLeases(t)
+	mr := startIsolationRedis(t)
+
+	old, release := acquireCacheManager(newIsolationRedisConfig(mr.Addr()))
+	old.GetSharedTokenBlacklist().Set("revoked-token", true, time.Hour)
+	release()
+	require.Eventually(t, func() bool { return managerClosed(old) }, 5*time.Second, 10*time.Millisecond)
+
+	require.NotPanics(t, func() {
+		old.GetSharedTokenBlacklist().Set("late-write", true, time.Hour)
+		_, _ = old.GetSharedTokenBlacklist().Get("revoked-token")
+		old.GetSharedSessionInvalidationCache().Delete("sid:any")
+	})
+
+	fresh, releaseFresh := acquireCacheManager(newIsolationRedisConfig(mr.Addr()))
+	t.Cleanup(releaseFresh)
+	_, found := fresh.GetSharedTokenBlacklist().Get("revoked-token")
+	assert.True(t, found, "the revocation must survive the close for the next manager")
+}

@@ -151,6 +151,7 @@ func main() {
 	runCheck("frontchannel-flood-fairness", checkFrontchannelFloodFairnessUnderYaegi)
 	runCheck("cache-registry-per-config", checkCacheRegistryPerConfigUnderYaegi)
 	runCheck("dcr-persist-authenticated", checkDCRPersistAuthenticatedUnderYaegi)
+	runCheck("dcr-flight-one-client-per-process", checkDCRFlightUnderYaegi)
 	fmt.Println("OK: all yaegi regression checks passed")
 }
 
@@ -1821,6 +1822,94 @@ func checkDCRPersistAuthenticatedUnderYaegi() (string, error) {
 	}
 	if err := waitFor(3); err != nil {
 		return "", fmt.Errorf("record without integrity must not be adopted: %w", err)
+	}
+	return fmt.Sprintf(" registers=%d", atomic.LoadInt32(&registers)), nil
+}
+
+// checkDCRFlightUnderYaegi asserts that several instances with the same DCR
+// identity and persistence off, the default, register one client between
+// them, and that an instance built later (a reload) reuses it.
+func checkDCRFlightUnderYaegi() (string, error) {
+	var registers int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/register":
+			n := atomic.AddInt32(&registers, 1)
+			time.Sleep(50 * time.Millisecond) // keep the first registration in flight
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"client_id":     fmt.Sprintf("flight-client-%d", n),
+				"client_secret": fmt.Sprintf("flight-secret-%d", n),
+			})
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"issuer":                 srv.URL,
+				"authorization_endpoint": srv.URL + "/authorize",
+				"token_endpoint":         srv.URL + "/token",
+				"jwks_uri":               srv.URL + "/jwks",
+				"registration_endpoint":  srv.URL + "/register",
+			})
+		case "/jwks":
+			_, _ = w.Write([]byte(`{"keys":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	build := func() (http.Handler, error) {
+		cfg := oidc.CreateConfig()
+		cfg.ProviderURL = srv.URL
+		cfg.ClientSecret = ""
+		cfg.CallbackURL = "/oauth2/callback"
+		cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
+		cfg.DynamicClientRegistration = &oidc.DynamicClientRegistrationConfig{
+			Enabled: true,
+			ClientMetadata: &oidc.ClientRegistrationMetadata{
+				RedirectURIs: []string{srv.URL + "/oauth2/flight"},
+			},
+		}
+		h, err := oidc.New(context.Background(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}), cfg, "yaegi-check-dcr-flight")
+		if err != nil {
+			return nil, fmt.Errorf("New: %w", err)
+		}
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+		return h, nil
+	}
+	settle := func() int32 {
+		deadline := time.Now().Add(3 * time.Second)
+		for atomic.LoadInt32(&registers) == 0 && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		time.Sleep(500 * time.Millisecond) // let any duplicate registration land
+		return atomic.LoadInt32(&registers)
+	}
+
+	var handlers []http.Handler
+	defer func() {
+		for i := 0; i < len(handlers); i++ {
+			closeHandler(handlers[i])
+		}
+	}()
+	for i := 0; i < 3; i++ {
+		h, err := build()
+		if err != nil {
+			return "", err
+		}
+		handlers = append(handlers, h)
+	}
+	if got := settle(); got != 1 {
+		return "", fmt.Errorf("three routes registered %d clients, want 1", got)
+	}
+	reloaded, err := build()
+	if err != nil {
+		return "", err
+	}
+	handlers = append(handlers, reloaded)
+	if got := settle(); got != 1 {
+		return "", fmt.Errorf("a reloaded instance registered again: %d clients, want 1", got)
 	}
 	return fmt.Sprintf(" registers=%d", atomic.LoadInt32(&registers)), nil
 }

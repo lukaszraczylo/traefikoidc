@@ -277,8 +277,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   start together on an empty store can each register a client, as in the
   last release.
 - **Behaviour that changes with no config edit.** A Redis cache manager
-  whose configuration no route uses any more closes 5 minutes after a
-  reload. Front-channel logout markers from IPv6 clients are grouped per
+  closes 5 minutes after its last instance releases it, unless a new
+  instance takes it first. Closing it never deletes data in Redis. Front-channel logout markers from IPv6 clients are grouped per
   /48 instead of per /64, and the /48 is fixed. With DCR, instances in
   one Traefik process that send the same registration request share one
   IdP client, also across reloads, so a reload no longer registers a new

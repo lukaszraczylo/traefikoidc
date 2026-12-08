@@ -27,7 +27,8 @@ var (
 // cacheManagerIdleGrace delays closing a Redis manager after its last
 // instance releases it. Traefik cancels the old instances before it builds
 // the new ones on a reload, and old handlers can still serve requests in
-// flight. Tests shorten it.
+// flight. A request that reaches a closed manager does not panic, but its
+// cache reads miss. Tests shorten it.
 var cacheManagerIdleGrace = 5 * time.Minute
 
 // GetGlobalCacheManager returns the CacheManager for the default in-memory backend.
@@ -112,7 +113,7 @@ func lookupCacheManager(config *Config, retain bool) (*CacheManager, string) {
 		}
 	}
 	if logger != nil {
-		logger.Infof("Cache manager not published after %d attempts: this instance uses an unshared manager that closes only at restart", cacheManagerPublishAttempts)
+		logger.Warnf("Cache manager not published after %d attempts: this instance uses an unshared manager that closes only at restart", cacheManagerPublishAttempts)
 	}
 	return built, ""
 }
