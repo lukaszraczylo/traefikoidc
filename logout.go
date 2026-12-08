@@ -58,34 +58,71 @@ const (
 	maxFrontchannelMarkers = 1000
 )
 
-// markerQuota is a FIFO of cache keys written on behalf of one untrusted
-// source. The zero value is ready to use.
+// markerQuota tracks cache keys written on behalf of untrusted sources and
+// bounds their total. On overflow it evicts from the source holding the most
+// keys, so a flood only displaces its own markers. The zero value is ready
+// to use.
 type markerQuota struct {
-	set  map[string]struct{}
-	keys []string
-	mu   sync.Mutex
+	held  map[string]struct{}
+	bySrc map[string][]string
+	mu    sync.Mutex
 }
 
-// admit records key and returns the oldest key to drop once more than limit
-// keys are held, or "" when none must go. Re-admitting a held key is a no-op.
-func (q *markerQuota) admit(key string, limit int) string {
+// admit records key under source and returns the key to drop once more than
+// limit keys are held, or "" when none must go. Re-admitting a held key is a
+// no-op. Ties go to the admitting source so a newcomer never displaces an
+// equally large neighbor.
+func (q *markerQuota) admit(source, key string, limit int) string {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.set == nil {
-		q.set = make(map[string]struct{})
+	if q.held == nil {
+		q.held = make(map[string]struct{})
+		q.bySrc = make(map[string][]string)
 	}
-	if _, ok := q.set[key]; ok {
+	if _, ok := q.held[key]; ok {
 		return ""
 	}
-	q.set[key] = struct{}{}
-	q.keys = append(q.keys, key)
-	if len(q.keys) <= limit {
+	q.held[key] = struct{}{}
+	q.bySrc[source] = append(q.bySrc[source], key)
+	if len(q.held) <= limit {
 		return ""
 	}
-	oldest := q.keys[0]
-	q.keys = q.keys[1:]
-	delete(q.set, oldest)
-	return oldest
+
+	victim, most, found := "", 0, false
+	for src, keys := range q.bySrc {
+		n := len(keys)
+		if src == source && n < 2 {
+			continue // its only key is the one just admitted
+		}
+		better := n > most
+		if n == most && found && src != victim && victim != source {
+			better = src == source || src < victim
+		}
+		if !found || better {
+			victim, most, found = src, n, true
+		}
+	}
+	keys := q.bySrc[victim]
+	evicted := keys[0]
+	if len(keys) == 1 {
+		delete(q.bySrc, victim)
+	} else {
+		q.bySrc[victim] = keys[1:]
+	}
+	delete(q.held, evicted)
+	return evicted
+}
+
+func (q *markerQuota) len() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.held)
+}
+
+func (q *markerQuota) sources() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.bySrc)
 }
 
 // LogoutTokenClaims represents the claims in an OIDC logout token
@@ -226,7 +263,8 @@ func (t *TraefikOidc) handleFrontchannelLogout(rw http.ResponseWriter, req *http
 		return
 	}
 
-	if evicted := t.frontchannelMarkers.admit(t.buildSessionInvalidationKey("sid", sid), maxFrontchannelMarkers); evicted != "" {
+	clientIP, _ := resolveClientSource(req, t.trustedProxies)
+	if evicted := t.frontchannelMarkers.admit(limiterKey(clientIP), t.buildSessionInvalidationKey("sid", sid), maxFrontchannelMarkers); evicted != "" {
 		t.sessionInvalidationCache.Delete(evicted)
 	}
 

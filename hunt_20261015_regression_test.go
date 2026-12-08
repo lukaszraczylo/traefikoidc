@@ -147,22 +147,6 @@ func TestFrontchannelLogout_FloodCannotEvictSignedMarkers(t *testing.T) {
 	}
 }
 
-func TestMarkerQuota_Admit(t *testing.T) {
-	var q markerQuota
-	if got := q.admit("a", 2); got != "" {
-		t.Errorf("admit a = %q, want none", got)
-	}
-	if got := q.admit("a", 2); got != "" {
-		t.Errorf("re-admit a = %q, want none", got)
-	}
-	if got := q.admit("b", 2); got != "" {
-		t.Errorf("admit b = %q, want none", got)
-	}
-	if got := q.admit("c", 2); got != "a" {
-		t.Errorf("admit c evicted %q, want a", got)
-	}
-}
-
 func TestServeHTTP_InitWaitQueueFullFailsFast(t *testing.T) {
 	oidc := &TraefikOidc{
 		logger:                       NewLogger("error"),
