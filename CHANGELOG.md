@@ -85,6 +85,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   unique. The plugin still reads unscoped jti entries that older versions
   wrote (`token_manager.go`).
 
+- **Instances in one Traefik process share one DCR client.** Traefik builds
+  one middleware instance per route and rebuilds every instance on each
+  config reload. Each instance used to register its own client at the IdP,
+  and with `persistCredentials: false`, the default, every reload
+  registered a new client per route. Instances that have the same provider,
+  client metadata, registration endpoint, initial access token and
+  `sessionEncryptionKey` now register once and share the result. An
+  instance that already holds the shared client and asks again, for
+  example after its secret expired, still gets a new client. Replicas in
+  separate processes still register separately unless they share a store
+  (`dcr_flight.go`).
+
 - The Redis backend's `Clear` returns `ErrClearWithoutPrefix` when the key
   prefix is empty. It used to run `FLUSHDB` on the whole database. The
   plugin always sets the prefix `traefikoidc:` when none is configured, so

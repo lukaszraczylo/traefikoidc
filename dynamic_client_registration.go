@@ -150,6 +150,44 @@ func (r *DynamicClientRegistrar) RegisterClient(ctx context.Context, registratio
 		return nil, fmt.Errorf("dynamic client registration is not enabled")
 	}
 
+	endpoint := registrationEndpoint
+	if r.config.RegistrationEndpoint != "" {
+		endpoint = r.config.RegistrationEndpoint
+	}
+	storageKey, err := r.dcrStorageKey()
+	if err != nil {
+		return nil, fmt.Errorf("failed to build registration request: %w", err)
+	}
+	r.mu.RLock()
+	integrityKey := r.integrityKey
+	held := r.registrationResponse
+	r.mu.RUnlock()
+	flight := dcrFlightFor(dcrFlightKey(storageKey, endpoint, r.config.InitialAccessToken, integrityKey))
+	flight.mu.Lock()
+	defer flight.mu.Unlock()
+
+	// A caller that already holds the shared client asks for a replacement.
+	if r.areCredentialsValid(flight.resp) && !sameDCRClient(held, flight.resp) {
+		shared := *flight.resp
+		r.logger.Info("Reusing client credentials registered by another instance in this process")
+		r.mu.Lock()
+		r.registrationResponse = &shared
+		r.mu.Unlock()
+		return &shared, nil
+	}
+
+	resp, err := r.loadOrRegister(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	kept := *resp
+	flight.resp = &kept
+	return resp, nil
+}
+
+// loadOrRegister returns valid persisted credentials or registers a new
+// client at endpoint. The caller holds the flight lock.
+func (r *DynamicClientRegistrar) loadOrRegister(ctx context.Context, endpoint string) (*ClientRegistrationResponse, error) {
 	// Try to load existing credentials if persistence is enabled
 	if r.config.PersistCredentials {
 		resp, err := r.loadCredentialsFromStore(ctx)
@@ -166,12 +204,6 @@ func (r *DynamicClientRegistrar) RegisterClient(ctx context.Context, registratio
 			}
 			r.logger.Info("Existing credentials expired or invalid, registering new client")
 		}
-	}
-
-	// Determine registration endpoint
-	endpoint := registrationEndpoint
-	if r.config.RegistrationEndpoint != "" {
-		endpoint = r.config.RegistrationEndpoint
 	}
 
 	if endpoint == "" {
