@@ -195,7 +195,8 @@ clientSecret: your-client-secret
 | `clientAssertionKeyID` | string | none | `kid` header for `private_key_jwt` assertions. Required when `clientAuthMethod: private_key_jwt`. |
 | `clientAssertionAlg` | string | `RS256` | Signing algorithm for `private_key_jwt`. One of `RS256/384/512`, `PS256/384/512`, `ES256/384/512`. |
 | `extraAuthParams` | map | none | Extra query parameters appended to the authorization request (e.g. re-selective prompt). |
-| `perSourceLoginRateLimit` | int | `0` (off) | Throttle OIDC auth events (callback, login initiation and forced refreshes at the `tmbSessionURL` endpoint) per external client source, in auth events per minute. Keys and classifies the source by RemoteAddr only, never `X-Forwarded-For`, so a client cannot spoof it. Internal/loopback sources are never throttled. RemoteAddr is the TCP peer. Behind a load balancer or CDN, the limiter keys on the proxy address: a private address is never throttled, and a public address puts every client in one shared bucket. |
+| `perSourceLoginRateLimit` | int | `0` (off) | Throttle OIDC auth events (callback, login initiation and forced refreshes at the `tmbSessionURL` endpoint) per external client source, in auth events per minute. Keys and classifies the source by RemoteAddr only, never `X-Forwarded-For`, unless `trustedProxies` is set, so a client cannot spoof it. Internal/loopback sources are never throttled. RemoteAddr is the TCP peer. Behind a load balancer or CDN, the limiter keys on the proxy address: a private address is never throttled, and a public address puts every client in one shared bucket. |
+| `trustedProxies` | []string | `[]` | Reverse proxies in front of Traefik, as IPs or CIDRs. For requests from a trusted peer, the per-source login limiter, the bearer failure throttle and the front-channel logout marker quota use the rightmost `X-Forwarded-For` hop that is not trusted as the client source, and internal sources are no longer exempt from the login limiter. Empty keeps RemoteAddr-only keying. |
 | `stripAuthCookies` | bool | `false` | Strip OIDC session cookies from the hop to the backend (mitigates HTTP 431). |
 | `enableBackchannelLogout` | bool | `false` | Enable OIDC back-channel logout (IdP-initiated, server-to-server). |
 | `backchannelLogoutURL` | string | derived | Back-channel logout endpoint path. |
@@ -384,7 +385,7 @@ guidance.
 | `maxIdentifierLength` | int | `256` | Length cap on the sanitised principal identifier. |
 | `bearerFailureThreshold` | int | `20` | Consecutive 401s from one source IP that trip the throttle. |
 | `bearerFailureWindowSeconds` | int | `60` | Rolling window for counting 401s. |
-| `bearerFailurePenaltySeconds` | int | `60` | 429 + `Retry-After` duration after the threshold trips. |
+| `bearerFailurePenaltySeconds` | int | `60` | 429 + `Retry-After` duration after the threshold trips. A source in the 429 penalty box still passes with a bearer token that already has a cached positive verdict. Those requests never count as failures and never extend the penalty. Unknown tokens get 429 without verification. |
 
 ---
 
