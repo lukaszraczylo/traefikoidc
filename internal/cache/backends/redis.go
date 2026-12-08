@@ -407,17 +407,17 @@ func (r *RedisBackend) Clear(ctx context.Context) error {
 		return ErrBackendClosed
 	}
 
+	// An empty prefix would match every key in the DB, including data other
+	// applications own, so refuse instead of flushing it.
+	if r.config.RedisPrefix == "" {
+		return ErrClearWithoutPrefix
+	}
+
 	conn, err := r.pool.Get(ctx)
 	if err != nil {
 		return err
 	}
 	defer r.pool.Put(conn)
-
-	// Use FLUSHDB if no prefix (clear entire DB)
-	if r.config.RedisPrefix == "" {
-		_, err := conn.Do("FLUSHDB")
-		return err
-	}
 
 	// With prefix, we need to scan and delete keys
 	// For simplicity in this implementation, we'll use KEYS pattern (not recommended for production at scale)

@@ -64,13 +64,11 @@ func (t *TraefikOidc) validateTokenExpiryRS(rs *requestState, token string) (boo
 	// Every current caller has already passed the blacklist check via
 	// verifyToken, but guard independently so a revoked-but-still-cached
 	// token can never be served authenticated if the call order changes.
-	if t.tokenBlacklist != nil {
-		if b, ok := t.tokenBlacklist.Get(token); ok && b != nil {
-			if rs.refreshToken != "" {
-				return false, true, false
-			}
-			return false, false, true
+	if t.isBlacklisted(token) {
+		if rs.refreshToken != "" {
+			return false, true, false
 		}
+		return false, false, true
 	}
 
 	cachedClaims, found := t.tokenCache.Get(token)
@@ -390,13 +388,11 @@ func (t *TraefikOidc) validateAzureTokensRS(rs *requestState) (bool, bool, bool)
 					// Defense-in-depth (mirrors validateTokenExpiryRS): a
 					// revoked-but-still-cached token must not authenticate
 					// through this unverifiable branch either (R147).
-					if t.tokenBlacklist != nil {
-						if b, ok := t.tokenBlacklist.Get(rs.accessToken); ok && b != nil {
-							if rs.refreshToken != "" {
-								return false, true, false
-							}
-							return false, false, true
+					if t.isBlacklisted(rs.accessToken) {
+						if rs.refreshToken != "" {
+							return false, true, false
 						}
+						return false, false, true
 					}
 					// exp must be present and numeric to establish the token
 					// is current; an unverifiable token with no (or
