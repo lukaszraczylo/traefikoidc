@@ -214,11 +214,11 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	tokenCfg.InsecureSkipVerify = config.InsecureSkipVerify
 	tokenHTTPClient := CreatePooledHTTPClient(tokenCfg)
 	goroutineWG := &sync.WaitGroup{}
-	cacheManager, releaseCacheManager := acquireCacheManager(config)
+	cacheManager, releaseCache := acquireCacheManager(config)
 	cacheManagerKept := false
 	defer func() {
 		if !cacheManagerKept {
-			releaseCacheManager()
+			releaseCache()
 		}
 	}()
 
@@ -233,7 +233,7 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 
 	t := &TraefikOidc{
 		cacheManager:        cacheManager,
-		releaseCacheManager: releaseCacheManager,
+		releaseCacheManager: releaseCache,
 		next:                next,
 		name:                name,
 		goroutineWG:         goroutineWG,

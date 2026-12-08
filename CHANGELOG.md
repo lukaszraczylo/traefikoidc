@@ -62,8 +62,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   from one source removes only its own markers. When several sources hold
   the most, it evicts from the one that reached that count first. An IPv4
   source is one address. An IPv6 source is one /48, so a site that holds
-  many /64s counts as one source. The quota is per Traefik process, so
-  the total across replicas is 1000 times the replica count (`logout.go`).
+  many /64s counts as one source. The cost is that clients inside one /48
+  share a source, so a busy or hostile client there evicts its
+  neighbours' markers first. This raises the cost of the attack but does
+  not remove it: an attacker with about 1000 IPv4 addresses or IPv6 /48s
+  can still evict other sources' markers and make a logged-out session
+  valid again. The quota is per Traefik process, so the total across
+  replicas is 1000 times the replica count (`logout.go`).
 
 - **Each distinct Redis configuration gets its own cache manager.** The
   last release built one process-wide cache manager from the first
@@ -75,8 +80,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Traefik cancels the instance's context on a reload. A Redis manager
   with no references closes 5 minutes later, unless a new instance takes
   it first. So a Redis setting changed by a reload closes the old
-  manager after 5 minutes. The in-memory manager stays until Traefik
-  restarts. The plugin logs the registry size when it adds or closes a
+  manager after 5 minutes. Closing a manager never deletes data in
+  Redis. The in-memory manager stays until Traefik restarts. The plugin logs the registry size when it adds or closes a
   manager and warns above 8 entries, at the `info` log level
   (`cache_manager.go`, `universal_cache_singleton.go`).
 
@@ -96,8 +101,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   client metadata, registration endpoint, initial access token and
   `sessionEncryptionKey` now register once and share the result. An
   instance that already holds the shared client and asks again, for
-  example after its secret expired, still gets a new client. Replicas in
-  separate processes still register separately unless they share a store
+  example after its secret expired, still gets a new client. Routes whose
+  registration requests are identical now share one client, as they
+  already did with `persistCredentials: true`. To keep two routes apart,
+  give each its own `clientMetadata.client_name` or redirect URI. Replicas in separate
+  processes still register separately unless they share a store
   (`dcr_flight.go`).
 
 - The Redis backend's `Clear` returns `ErrClearWithoutPrefix` when the key
@@ -268,6 +276,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Traefik process share one client. Replicas in separate processes that
   start together on an empty store can each register a client, as in the
   last release.
+- **Behaviour that changes with no config edit.** A Redis cache manager
+  whose configuration no route uses any more closes 5 minutes after a
+  reload. Front-channel logout markers from IPv6 clients are grouped per
+  /48 instead of per /64, and the /48 is fixed. With DCR, instances in
+  one Traefik process that send the same registration request share one
+  IdP client, also across reloads, so a reload no longer registers a new
+  client per route.
 - **Rollback.** An older release does not read the new DCR records, so it
   registers again or uses its own old record. It does not read the scoped
   jti replay markers or token-type entries, and old and new replicas do not

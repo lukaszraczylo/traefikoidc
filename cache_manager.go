@@ -15,6 +15,8 @@ type CacheManager struct {
 	mu      sync.RWMutex
 }
 
+// Lock order: cacheManagerRegistryMu, then universalCacheRegistryMu. Never
+// call a manager's Close while holding either.
 var (
 	cacheManagerRegistry   = map[string]*CacheManager{}
 	cacheManagerRefs       = map[string]int{}
@@ -61,7 +63,9 @@ func acquireCacheManager(config *Config) (*CacheManager, func()) {
 }
 
 // lookupCacheManager returns the manager for config. With retain, a Redis
-// manager gains a reference and its key is returned; otherwise the key is "".
+// manager gains a reference and its key is returned. The key is "" when
+// nothing was retained: retain is false, the manager is the in-memory one,
+// or concurrent drains kept it from being published.
 func lookupCacheManager(config *Config, retain bool) (*CacheManager, string) {
 	var redisConfig *RedisConfig
 	var logger *Logger
@@ -107,6 +111,9 @@ func lookupCacheManager(config *Config, retain bool) (*CacheManager, string) {
 			return winner, refKey
 		}
 	}
+	if logger != nil {
+		logger.Infof("Cache manager not published after %d attempts: this instance uses an unshared manager that closes only at restart", cacheManagerPublishAttempts)
+	}
 	return built, ""
 }
 
@@ -129,13 +136,7 @@ func publishCacheManager(key string, built *CacheManager, retain bool) (*CacheMa
 		return winner, true
 	}
 	universalCacheRegistryMu.Lock()
-	live := false
-	for _, m := range universalCacheRegistry {
-		if m == built.manager {
-			live = true
-			break
-		}
-	}
+	_, live := universalRegistryKeyLocked(built.manager)
 	universalCacheRegistryMu.Unlock()
 	if !live {
 		return nil, false
@@ -179,6 +180,17 @@ func releaseCacheManager(key string, cm *CacheManager) {
 	cacheManagerIdle[key] = idle
 }
 
+// universalRegistryKeyLocked finds m in the universal registry by identity.
+// The caller holds universalCacheRegistryMu.
+func universalRegistryKeyLocked(m *UniversalCacheManager) (string, bool) {
+	for k, v := range universalCacheRegistry {
+		if v == m {
+			return k, true
+		}
+	}
+	return "", false
+}
+
 // idleClose identifies one pending close. The callback compares the pointer
 // only, so it never reads timer, which is set after the timer starts.
 type idleClose struct {
@@ -196,11 +208,8 @@ func closeIdleCacheManager(key string, cm *CacheManager, idle *idleClose) {
 	delete(cacheManagerIdle, key)
 	delete(cacheManagerRegistry, key)
 	universalCacheRegistryMu.Lock()
-	for k, m := range universalCacheRegistry {
-		if m == cm.manager {
-			delete(universalCacheRegistry, k)
-			break
-		}
+	if k, ok := universalRegistryKeyLocked(cm.manager); ok {
+		delete(universalCacheRegistry, k)
 	}
 	size := len(universalCacheRegistry)
 	universalCacheRegistryMu.Unlock()
