@@ -1,6 +1,7 @@
 package traefikoidc
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
@@ -12,9 +13,22 @@ import (
 // last valid response. Traefik builds one instance per route and rebuilds
 // them on every reload, so without it each instance registers its own client.
 type dcrFlight struct {
-	resp *ClientRegistrationResponse
-	mu   sync.Mutex
+	resp *ClientRegistrationResponse // guarded by holding turn
+	turn chan struct{}               // capacity 1: a send takes the turn, a receive gives it back
 }
+
+// acquire waits for the flight's turn or for ctx to end, so a waiter is not
+// stuck behind a slow registration past its own deadline.
+func (f *dcrFlight) acquire(ctx context.Context) error {
+	select {
+	case f.turn <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (f *dcrFlight) release() { <-f.turn }
 
 var (
 	dcrFlights   = map[string]*dcrFlight{}
@@ -27,7 +41,7 @@ func dcrFlightFor(key string) *dcrFlight {
 	defer dcrFlightsMu.Unlock()
 	f := dcrFlights[key]
 	if f == nil {
-		f = &dcrFlight{}
+		f = &dcrFlight{turn: make(chan struct{}, 1)}
 		dcrFlights[key] = f
 	}
 	return f

@@ -3,6 +3,7 @@ package traefikoidc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -188,5 +189,49 @@ func TestSameDCRClient(t *testing.T) {
 				t.Fatalf("sameDCRClient = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDCRFlight_WaiterHonoursContext(t *testing.T) {
+	isolateDCRFlights(t)
+	entered := make(chan struct{})
+	unblock := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-unblock
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"client_id": "slow", "client_secret": "s"})
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() {
+		select {
+		case <-unblock:
+		default:
+			close(unblock)
+		}
+	})
+
+	holderDone := make(chan error, 1)
+	go func() {
+		_, err := newEphemeralDCRRegistrar(srv, "https://a.example.com/cb", dcrTestKeyA, "").RegisterClient(context.Background(), srv.URL)
+		holderDone <- err
+	}()
+	<-entered
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := newEphemeralDCRRegistrar(srv, "https://a.example.com/cb", dcrTestKeyA, "").RegisterClient(ctx, srv.URL)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiter err = %v, want context.DeadlineExceeded", err)
+	}
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Fatalf("waiter blocked %v behind the holder", waited)
+	}
+
+	close(unblock)
+	if err := <-holderDone; err != nil {
+		t.Fatalf("holder: %v", err)
 	}
 }

@@ -1708,7 +1708,9 @@ func checkDCRPersistAuthenticatedUnderYaegi() (string, error) {
 	const keyA = "0123456789abcdef0123456789abcdef"
 	const keyB = "fedcba9876543210fedcba9876543210"
 
-	instance := func(sessionKey string) error {
+	// iat changes only the in-process sharing key, not the storage key or
+	// the integrity key, so an instance can still be made to read the store.
+	instance := func(sessionKey, iat string) error {
 		cfg := oidc.CreateConfig()
 		cfg.ProviderURL = srv.URL
 		cfg.ClientSecret = ""
@@ -1716,6 +1718,7 @@ func checkDCRPersistAuthenticatedUnderYaegi() (string, error) {
 		cfg.SessionEncryptionKey = sessionKey
 		cfg.DynamicClientRegistration = &oidc.DynamicClientRegistrationConfig{
 			Enabled:            true,
+			InitialAccessToken: iat,
 			PersistCredentials: true,
 			StorageBackend:     "file",
 			CredentialsFile:    filepath.Join(dir, "creds.json"),
@@ -1746,7 +1749,7 @@ func checkDCRPersistAuthenticatedUnderYaegi() (string, error) {
 		return filepath.Glob(filepath.Join(dir, "*.json"))
 	}
 
-	if err := instance(keyA); err != nil {
+	if err := instance(keyA, ""); err != nil {
 		return "", err
 	}
 	if err := waitFor(1); err != nil {
@@ -1778,7 +1781,7 @@ func checkDCRPersistAuthenticatedUnderYaegi() (string, error) {
 		return "", fmt.Errorf("record has no integrity field: %v", record)
 	}
 
-	if err := instance(keyA); err != nil {
+	if err := instance(keyA, ""); err != nil {
 		return "", err
 	}
 	time.Sleep(200 * time.Millisecond)
@@ -1786,7 +1789,7 @@ func checkDCRPersistAuthenticatedUnderYaegi() (string, error) {
 		return "", fmt.Errorf("same-key instance should adopt the record: %w", err)
 	}
 
-	if err := instance(keyB); err != nil {
+	if err := instance(keyB, ""); err != nil {
 		return "", err
 	}
 	if err := waitFor(2); err != nil {
@@ -1811,7 +1814,9 @@ func checkDCRPersistAuthenticatedUnderYaegi() (string, error) {
 	if err := os.WriteFile(files[0], planted, 0o600); err != nil {
 		return "", fmt.Errorf("plant record: %w", err)
 	}
-	if err := instance(keyB); err != nil {
+	// A keyB instance in this process would reuse its own registered client
+	// without reading the store, so this one differs in iat only.
+	if err := instance(keyB, "iat-store-read"); err != nil {
 		return "", err
 	}
 	if err := waitFor(3); err != nil {

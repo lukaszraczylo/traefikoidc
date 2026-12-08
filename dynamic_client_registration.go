@@ -163,10 +163,14 @@ func (r *DynamicClientRegistrar) RegisterClient(ctx context.Context, registratio
 	held := r.registrationResponse
 	r.mu.RUnlock()
 	flight := dcrFlightFor(dcrFlightKey(storageKey, endpoint, r.config.InitialAccessToken, integrityKey))
-	flight.mu.Lock()
-	defer flight.mu.Unlock()
+	if err := flight.acquire(ctx); err != nil {
+		return nil, fmt.Errorf("waiting for another instance's registration: %w", err)
+	}
+	defer flight.release()
 
-	// A caller that already holds the shared client asks for a replacement.
+	// Reuse the shared client unless this registrar already holds it. A
+	// holder calls again only to replace it, for example after its secret
+	// expired (dcrRegistrationNeeded), so it must register a new one.
 	if r.areCredentialsValid(flight.resp) && !sameDCRClient(held, flight.resp) {
 		shared := *flight.resp
 		r.logger.Info("Reusing client credentials registered by another instance in this process")
