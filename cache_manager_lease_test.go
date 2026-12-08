@@ -140,3 +140,45 @@ func TestCacheManagerLease_InstanceCloseReleases(t *testing.T) {
 	require.Eventually(t, func() bool { return managerClosed(cm) }, 5*time.Second, 10*time.Millisecond,
 		"the manager must close once the instance's context is canceled and the grace period passes")
 }
+
+// Closing a manager must never delete data in a shared Redis: replicas and
+// other managers on the same prefix still read it.
+func TestCacheManagerClose_KeepsSharedRedisData(t *testing.T) {
+	isolateCacheLeases(t)
+	mr := startIsolationRedis(t)
+
+	cfg := newIsolationRedisConfig(mr.Addr())
+	a, releaseA := acquireCacheManager(cfg)
+	a.GetSharedTokenBlacklist().Set("revoked-token", true, time.Hour)
+	a.GetSharedSessionInvalidationCache().Set("sid:logged-out", true, time.Hour)
+	before := mr.Keys()
+	require.NotEmpty(t, before, "the writes must reach Redis")
+
+	// A reload changes a pool setting: same server and prefix, new manager.
+	tuned := newIsolationRedisConfig(mr.Addr())
+	tuned.Redis.PoolSize = cfg.Redis.PoolSize + 3
+	b, releaseB := acquireCacheManager(tuned)
+	t.Cleanup(releaseB)
+	require.NotSame(t, a, b)
+
+	releaseA()
+	require.Eventually(t, func() bool { return managerClosed(a) }, 5*time.Second, 10*time.Millisecond)
+	assert.ElementsMatch(t, before, mr.Keys(), "closing the old manager deleted shared Redis keys")
+
+	_, found := b.GetSharedTokenBlacklist().Get("revoked-token")
+	assert.True(t, found, "the new manager must still see the revocation")
+}
+
+func TestUniversalCacheManagerClose_KeepsSharedRedisData(t *testing.T) {
+	isolateCacheLeases(t)
+	mr := startIsolationRedis(t)
+
+	m := GetUniversalCacheManagerWithConfig(nil, newIsolationRedisConfig(mr.Addr()).Redis)
+	require.NoError(t, m.GetBlacklistCache().Set("revoked-token", true, time.Hour))
+	before := mr.Keys()
+	require.NotEmpty(t, before)
+
+	// The losing duplicate of a concurrent creation is closed this way.
+	require.NoError(t, m.Close())
+	assert.ElementsMatch(t, before, mr.Keys(), "Close deleted shared Redis keys")
+}
