@@ -564,6 +564,16 @@ func clientIPForBearer(req *http.Request) string {
 	return limiterKey(host)
 }
 
+// bearerSourceKey returns the failure-tracker key. Without TrustedProxies it
+// is clientIPForBearer; with them it is the resolved client's bucket.
+func (t *TraefikOidc) bearerSourceKey(req *http.Request) string {
+	if t.trustedProxies == nil {
+		return clientIPForBearer(req)
+	}
+	ip, _ := resolveClientSource(req, t.trustedProxies)
+	return limiterKey(ip)
+}
+
 // --- Bearer auth entrypoint ---
 
 // detectBearerToken returns (token, true) when the request carries a usable
@@ -668,7 +678,7 @@ func (t *TraefikOidc) writeBearerError(rw http.ResponseWriter, req *http.Request
 // header, and the (configurable) cookie-precedence rule allows the bearer
 // path to run.
 func (t *TraefikOidc) handleBearerRequest(rw http.ResponseWriter, req *http.Request) {
-	ip := clientIPForBearer(req)
+	ip := t.bearerSourceKey(req)
 
 	if blocked, retryAfter := t.bearerFailureTracker.blocked(ip); blocked {
 		// Carry the actual remaining penalty (diverges from the configured

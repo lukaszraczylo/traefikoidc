@@ -25,6 +25,7 @@ type perSourceAuthEntry struct {
 // roughly generating many authorize callbacks or login initiations can't
 // degrade the shared token-origin token bucket for every user (R185).
 type perSourceAuthLimiter struct {
+	proxies   *trustedProxySet
 	mu        sync.Mutex
 	limit     rate.Limit
 	burst     int
@@ -44,16 +45,30 @@ func newPerSourceAuthLimiter(perMinute int) *perSourceAuthLimiter {
 	}
 }
 
+// withTrustedProxies sets the proxies whose X-Forwarded-For is honored. A
+// nil limiter stays nil (disabled).
+func (l *perSourceAuthLimiter) withTrustedProxies(proxies *trustedProxySet) *perSourceAuthLimiter {
+	if l != nil {
+		l.proxies = proxies
+	}
+	return l
+}
+
 // allow reports whether the request's source may proceed (true = allowed).
 func (l *perSourceAuthLimiter) allow(req *http.Request) bool {
-	ip := sourceIP(req)
+	ip, isProxy := resolveClientSource(req, l.proxies)
 	if ip == "" {
 		return true // cannot determine source; do not block
 	}
-	if isInternalSource(ip) {
-		// Trusted source (loopback / RFC 1918 / ULA / link-local /
-		// unspecified): a reverse proxy or in-cluster caller, never
-		// throttled.
+	if l.proxies == nil && isInternalSource(ip) {
+		// Without configured proxies an internal source (loopback / RFC
+		// 1918 / ULA / link-local / unspecified) is assumed to be a reverse
+		// proxy or in-cluster caller and is never throttled.
+		return true
+	}
+	if isProxy {
+		// A trusted proxy that forwarded no client hop speaks for itself
+		// (health checks); throttling it would throttle every client.
 		return true
 	}
 	now := time.Now()

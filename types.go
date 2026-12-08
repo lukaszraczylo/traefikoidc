@@ -135,6 +135,7 @@ type TraefikOidc struct {
 	initComplete                 chan struct{}
 	limiter                      *rate.Limiter
 	perSourceLimiter             *perSourceAuthLimiter // optional per-external-source auth throttle (R185), nil when disabled
+	trustedProxies               *trustedProxySet      // nil: client source is RemoteAddr only
 	headerTemplates              map[string]*template.Template
 	sessionManager               *SessionManager
 	tokenCleanupStopChan         chan struct{}

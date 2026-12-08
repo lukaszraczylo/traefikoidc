@@ -190,6 +190,8 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		logger.Errorf("traefikoidc: invalid configuration, middleware not built: %v", err)
 		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
+	// Validate already rejected a malformed list, so the error is nil here.
+	trustedProxies, _ := parseTrustedProxies(config.TrustedProxies)
 	// Setup HTTP client
 	caPool, err := config.loadCACertPool()
 	if err != nil {
@@ -316,7 +318,8 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 			return deduplicateScopes(mergeScopes(defaultSystemScopes, userProvidedScopes))
 		}(),
 		limiter:               rate.NewLimiter(rate.Limit(config.RateLimit), config.RateLimit),
-		perSourceLimiter:      newPerSourceAuthLimiter(config.PerSourceLoginRateLimit),
+		perSourceLimiter:      newPerSourceAuthLimiter(config.PerSourceLoginRateLimit).withTrustedProxies(trustedProxies),
+		trustedProxies:        trustedProxies,
 		tokenCache:            cacheManager.GetSharedTokenCache(),
 		httpClient:            httpClient,
 		tokenHTTPClient:       tokenHTTPClient,

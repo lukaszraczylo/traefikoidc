@@ -97,15 +97,22 @@ type Config struct {
 	// link-local sources (reverse proxies, in-cluster callers) are trusted
 	// and never throttled. Value = max auth events per minute per external
 	// source; 0 disables. See per_source_ratelimit.go (R185).
-	PerSourceLoginRateLimit   int  `json:"perSourceLoginRateLimit,omitempty"`
-	OverrideScopes            bool `json:"overrideScopes"`
-	DisableReplayDetection    bool `json:"disableReplayDetection,omitempty"`
-	RequireTokenIntrospection bool `json:"requireTokenIntrospection,omitempty"`
-	AllowOpaqueTokens         bool `json:"allowOpaqueTokens,omitempty"`
-	StrictAudienceValidation  bool `json:"strictAudienceValidation,omitempty"`
-	EnablePKCE                bool `json:"enablePKCE"`
-	ForceHTTPS                bool `json:"forceHTTPS"`
-	AllowPrivateIPAddresses   bool `json:"allowPrivateIPAddresses,omitempty"`
+	PerSourceLoginRateLimit int `json:"perSourceLoginRateLimit,omitempty"`
+	// TrustedProxies lists the CIDRs or IPs of reverse proxies in front of
+	// Traefik. When set, the per-source login limiter, the bearer failure
+	// throttle and the front-channel logout quota take the client address
+	// from X-Forwarded-For (right to left, skipping trusted hops) for
+	// requests whose RemoteAddr is a trusted proxy, and they no longer
+	// exempt internal sources. Empty keeps RemoteAddr-only keying.
+	TrustedProxies            []string `json:"trustedProxies,omitempty"`
+	OverrideScopes            bool     `json:"overrideScopes"`
+	DisableReplayDetection    bool     `json:"disableReplayDetection,omitempty"`
+	RequireTokenIntrospection bool     `json:"requireTokenIntrospection,omitempty"`
+	AllowOpaqueTokens         bool     `json:"allowOpaqueTokens,omitempty"`
+	StrictAudienceValidation  bool     `json:"strictAudienceValidation,omitempty"`
+	EnablePKCE                bool     `json:"enablePKCE"`
+	ForceHTTPS                bool     `json:"forceHTTPS"`
+	AllowPrivateIPAddresses   bool     `json:"allowPrivateIPAddresses,omitempty"`
 	// AllowUnauthenticatedPreflight restores the pre-FIX-02 CORS preflight
 	// bypass: when true, a genuine preflight (OPTIONS carrying both Origin
 	// and Access-Control-Request-Method) is forwarded to the backend without
@@ -489,6 +496,9 @@ func (c *Config) Validate() error {
 	// required" / "clientID is required" guards would fire and reject a
 	// valid env-supplied configuration (R180).
 	c.ApplyEnvFallbacks()
+	if _, err := parseTrustedProxies(c.TrustedProxies); err != nil {
+		return err
+	}
 	// Validate provider URL
 	if c.ProviderURL == "" {
 		return fmt.Errorf("providerURL is required")
