@@ -50,6 +50,22 @@ func TestMarkerQuota_FairEviction(t *testing.T) {
 		}
 	})
 
+	t.Run("all single-marker sources: earliest source loses, not lowest name", func(t *testing.T) {
+		var q markerQuota
+		q.admit("z", "z1", 3)
+		q.admit("a", "a1", 3)
+		q.admit("m", "m1", 3)
+		if got := q.admit("b", "b1", 3); got != "z1" {
+			t.Fatalf("evicted %q, want z1 (earliest source)", got)
+		}
+		if got := q.admit("c", "c1", 3); got != "a1" {
+			t.Fatalf("evicted %q, want a1", got)
+		}
+		if q.len() != 3 || q.sources() != 3 {
+			t.Fatalf("len=%d sources=%d, want 3/3", q.len(), q.sources())
+		}
+	})
+
 	t.Run("limit respected and memory bounded", func(t *testing.T) {
 		var q markerQuota
 		for i := 0; i < 500; i++ {
@@ -62,4 +78,24 @@ func TestMarkerQuota_FairEviction(t *testing.T) {
 			t.Fatalf("sources = %d, want <= 7", q.sources())
 		}
 	})
+}
+
+func BenchmarkMarkerQuotaAdmitFull(b *testing.B) {
+	for _, sources := range []int{1000, 1} {
+		b.Run(fmt.Sprintf("keys1000_sources%d", sources), func(b *testing.B) {
+			var q markerQuota
+			for i := 0; i < 1000; i++ {
+				q.admit(fmt.Sprintf("s%d", i%sources), fmt.Sprintf("seed%d", i), 1000)
+			}
+			keys := make([]string, b.N)
+			for i := range keys {
+				keys[i] = fmt.Sprintf("k%d", i)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				q.admit(fmt.Sprintf("s%d", i%sources), keys[i], 1000)
+			}
+		})
+	}
 }

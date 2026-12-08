@@ -68,7 +68,15 @@ func TestResolveClientSource(t *testing.T) {
 		{name: "multiple headers concatenate", proxies: proxies, remote: "10.1.1.1:443", xff: []string{"1.2.3.4", "203.0.113.9"}, wantIP: "203.0.113.9"},
 		{name: "proxy with no hops is proxy", proxies: proxies, remote: "10.1.1.1:443", wantIP: "10.1.1.1", wantProxy: true},
 		{name: "all hops trusted returns leftmost proxy", proxies: proxies, remote: "10.1.1.1:443", xff: []string{"10.3.3.3"}, wantIP: "10.3.3.3", wantProxy: true},
-		{name: "garbage hop stops at last trusted", proxies: proxies, remote: "10.1.1.1:443", xff: []string{"203.0.113.9, not-an-ip"}, wantIP: "10.1.1.1", wantProxy: true},
+		{name: "garbage hop fails closed", proxies: proxies, remote: "10.1.1.1:443", xff: []string{"203.0.113.9, not-an-ip"}, wantIP: "10.1.1.1"},
+		{name: "ip:port hop", proxies: proxies, remote: "10.1.1.1:443", xff: []string{"203.0.113.9:5678"}, wantIP: "203.0.113.9"},
+		{name: "bracketed v6:port hop", proxies: proxies, remote: "10.1.1.1:443", xff: []string{"[2001:db8:1::5]:443"}, wantIP: "2001:db8:1::5"},
+		{name: "bare v6 hop", proxies: proxies, remote: "10.1.1.1:443", xff: []string{"2001:db8:1::5"}, wantIP: "2001:db8:1::5"},
+		{name: "garbage only hop", proxies: proxies, remote: "10.1.1.1:443", xff: []string{"garbage"}, wantIP: "10.1.1.1"},
+		{name: "empty header value is no hops", proxies: proxies, remote: "10.1.1.1:443", xff: []string{""}, wantIP: "10.1.1.1", wantProxy: true},
+		{name: "garbage after good trusted hop", proxies: proxies, remote: "10.1.1.1:443", xff: []string{"203.0.113.9, 10.3.3.3, garbage"}, wantIP: "10.1.1.1"},
+		{name: "garbage left of real client is ignored", proxies: proxies, remote: "10.1.1.1:443", xff: []string{"garbage, 203.0.113.9"}, wantIP: "203.0.113.9"},
+		{name: "trusted ip:port hops are proxies", proxies: proxies, remote: "10.1.1.1:443", xff: []string{"10.3.3.3:80"}, wantIP: "10.3.3.3", wantProxy: true},
 		{name: "ipv6 trusted peer", proxies: proxies, remote: "[2001:db8:ffff::1]:443", xff: []string{"2001:db8:1::5"}, wantIP: "2001:db8:1::5"},
 		{name: "unparseable remote", proxies: proxies, remote: "nonsense", wantIP: ""},
 	}
@@ -113,6 +121,53 @@ func TestPerSourceLimiterTrustedProxiesThrottlesRealClient(t *testing.T) {
 	}
 	if !l.allow(newSourceReq("10.1.1.1:443", "198.51.100.7")) {
 		t.Fatal("a different forwarded client shared the attacker's bucket")
+	}
+}
+
+// A proxy that appends the client port (Azure Application Gateway) must not
+// exempt its clients, and a malformed hop must throttle rather than exempt.
+func TestPerSourceLimiterPortForwardingProxyThrottlesPerClient(t *testing.T) {
+	for _, hop := range []string{"203.0.113.9:5678", "[2001:db8:1::5]:443", "not-an-ip"} {
+		l := newPerSourceAuthLimiter(2).withTrustedProxies(mustTrustedProxies(t, "10.0.0.0/8"))
+		req := newSourceReq("10.1.1.1:443", hop)
+		for i := 0; i < 2; i++ {
+			if !l.allow(req) {
+				t.Fatalf("hop %q: request %d throttled early", hop, i)
+			}
+		}
+		if l.allow(req) {
+			t.Fatalf("hop %q: third request was not throttled", hop)
+		}
+	}
+	l := newPerSourceAuthLimiter(1).withTrustedProxies(mustTrustedProxies(t, "10.0.0.0/8"))
+	if !l.allow(newSourceReq("10.1.1.1:1", "203.0.113.9:1")) || !l.allow(newSourceReq("10.1.1.1:1", "198.51.100.7:1")) {
+		t.Fatal("distinct port-forwarded clients shared a bucket")
+	}
+}
+
+// With no trusted proxies the resolver must reproduce the legacy RemoteAddr
+// derivation exactly.
+func TestResolveClientSourceNilProxiesMatchesLegacy(t *testing.T) {
+	remotes := []string{
+		"203.0.113.9", "203.0.113.9:443", "10.1.2.3:80", "127.0.0.1:1",
+		"[2001:db8::1]:443", "[2001:db8:0:1::1]:1", "[2001:db8:0:1:ffff::2]:2", "2001:db8::1",
+		"[fe80::1]:1", "0.0.0.0:1", "[::1]:1", "garbage", "", "999.1.1.1:1", "host:port",
+	}
+	for _, remote := range remotes {
+		req := newSourceReq(remote, "198.51.100.1", "127.0.0.1")
+		ip, isProxy := resolveClientSource(req, nil)
+		if isProxy {
+			t.Fatalf("%q: isProxy true with nil proxies", remote)
+		}
+		if ip != sourceIP(req) {
+			t.Fatalf("%q: ip %q != sourceIP %q", remote, ip, sourceIP(req))
+		}
+		if got, want := limiterKey(ip), clientIPForBearer(req); sourceIP(req) != "" && got != want {
+			t.Fatalf("%q: key %q != clientIPForBearer %q", remote, got, want)
+		}
+		if isInternalSource(ip) != isInternalSource(sourceIP(req)) {
+			t.Fatalf("%q: internal classification differs", remote)
+		}
 	}
 }
 
