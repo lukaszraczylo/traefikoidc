@@ -85,6 +85,15 @@ func TestFrontchannelLogout_FloodCannotResurrectVictimSession(t *testing.T) {
 			},
 		},
 		{
+			name: "many IPv6 /64s in one /48",
+			victim: func(o *TraefikOidc) {
+				frontchannelGET(t, o, "victim", "[2001:db8:1::1]:1000", "")
+			},
+			flood: func(o *TraefikOidc, i int) {
+				frontchannelGET(t, o, fmt.Sprintf("flood-%d", i), fmt.Sprintf("[2001:db8:2:%x::1]:4000", i+1), "")
+			},
+		},
+		{
 			name:    "flooding client behind a trusted proxy",
 			proxies: []string{"10.0.0.0/8"},
 			victim: func(o *TraefikOidc) {
@@ -128,5 +137,30 @@ func TestFrontchannelLogout_ProxiedClientsAreDistinctSources(t *testing.T) {
 	}
 	if !oidc.isSessionInvalidated("victim", "", time.Now().Add(-time.Hour)) {
 		t.Fatal("victim behind the same trusted proxy lost its tombstone")
+	}
+}
+
+func TestPrefixKey(t *testing.T) {
+	cases := []struct {
+		name, ip string
+		bits     int
+		want     string
+	}{
+		{"ipv4 keeps the address", "198.51.100.7", markerIPv6PrefixBits, "198.51.100.7"},
+		{"ipv4-mapped ipv6 is ipv4", "::ffff:198.51.100.7", markerIPv6PrefixBits, "198.51.100.7"},
+		{"ipv6 by /48", "2001:db8:1:abcd::1", markerIPv6PrefixBits, "2001:db8:1::/48"},
+		{"ipv6 by /64", "2001:db8:1:abcd::1", ipv6PrefixBits, "2001:db8:1:abcd::/64"},
+		{"unparsable is its own key", "not-an-ip", markerIPv6PrefixBits, "not-an-ip"},
+		{"empty", "", markerIPv6PrefixBits, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := prefixKey(tc.ip, tc.bits); got != tc.want {
+				t.Fatalf("prefixKey(%q, %d) = %q, want %q", tc.ip, tc.bits, got, tc.want)
+			}
+		})
+	}
+	if limiterKey("2001:db8:1:abcd::1") != "2001:db8:1:abcd::/64" {
+		t.Fatal("limiterKey must keep the /64 bucket")
 	}
 }

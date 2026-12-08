@@ -60,10 +60,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the marker from the quota, so a flood can no longer delete it. On overflow the plugin evicts the oldest marker of the
   source that holds the most markers, so a flood of random `sid` values
   from one source removes only its own markers. When several sources hold
-  the most, it evicts from the one that reached that count first. The
-  quota is per Traefik
-  process, so the total across replicas is 1000 times the replica count
-  (`logout.go`).
+  the most, it evicts from the one that reached that count first. An IPv4
+  source is one address. An IPv6 source is one /48, so a site that holds
+  many /64s counts as one source. The quota is per Traefik process, so
+  the total across replicas is 1000 times the replica count (`logout.go`).
 
 - **Each distinct Redis configuration gets its own cache manager.** The
   last release built one process-wide cache manager from the first
@@ -264,9 +264,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   registers once after the upgrade, because old records have no MAC. A
   change of `sessionEncryptionKey` also makes each instance register again.
   The plugin does not delete the superseded clients at the IdP, and it does
-  not delete the old records. Delete both by hand. Replicas that start
-  together on an empty store can each register a client, as in the last
-  release.
+  not delete the old records. Delete both by hand. Instances in one
+  Traefik process share one client. Replicas in separate processes that
+  start together on an empty store can each register a client, as in the
+  last release.
 - **Rollback.** An older release does not read the new DCR records, so it
   registers again or uses its own old record. It does not read the scoped
   jti replay markers or token-type entries, and old and new replicas do not

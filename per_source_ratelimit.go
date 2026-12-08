@@ -138,6 +138,12 @@ const ipv6PrefixBits = 64
 
 // limiterKey maps a source IP to its bucket key (IPv6 collapses to its /64).
 func limiterKey(ip string) string {
+	return prefixKey(ip, ipv6PrefixBits)
+}
+
+// prefixKey keys an IPv4 address by itself and an IPv6 address by its
+// v6Bits prefix. A value that does not parse is its own key.
+func prefixKey(ip string, v6Bits int) string {
 	p := net.ParseIP(ip)
 	if p == nil {
 		return ip
@@ -145,5 +151,6 @@ func limiterKey(ip string) string {
 	if p.To4() != nil {
 		return p.String()
 	}
-	return (&net.IPNet{IP: p.Mask(net.CIDRMask(ipv6PrefixBits, 128)), Mask: net.CIDRMask(ipv6PrefixBits, 128)}).String()
+	mask := net.CIDRMask(v6Bits, 128)
+	return (&net.IPNet{IP: p.Mask(mask), Mask: mask}).String()
 }

@@ -56,9 +56,13 @@ const (
 	// maxFrontchannelMarkers caps the sid markers the unauthenticated
 	// front-channel endpoint may keep in the shared invalidation cache, so
 	// a flood cannot LRU-evict signed backchannel and jti replay markers.
-	// Residual risk: an attacker with many IPv6 /64s or a /48 can still hold
-	// many single-marker sources and displace other sources' markers.
+	// Residual risk: an attacker with 1000 IPv4 addresses or IPv6 /48s can
+	// still hold many single-marker sources and displace other markers.
 	maxFrontchannelMarkers = 1000
+
+	// markerIPv6PrefixBits groups IPv6 marker sources by /48, a common
+	// single-site allocation, so one site's many /64s count as one source.
+	markerIPv6PrefixBits = 48
 )
 
 // markerQuota tracks cache keys written on behalf of untrusted sources and
@@ -328,7 +332,7 @@ func (t *TraefikOidc) handleFrontchannelLogout(rw http.ResponseWriter, req *http
 	}
 
 	clientIP, _ := resolveClientSource(req, t.trustedProxies)
-	if evicted := t.frontchannelMarkers.admit(limiterKey(clientIP), t.buildSessionInvalidationKey("sid", sid), maxFrontchannelMarkers); evicted != "" {
+	if evicted := t.frontchannelMarkers.admit(prefixKey(clientIP, markerIPv6PrefixBits), t.buildSessionInvalidationKey("sid", sid), maxFrontchannelMarkers); evicted != "" {
 		t.sessionInvalidationCache.Delete(evicted)
 	}
 
