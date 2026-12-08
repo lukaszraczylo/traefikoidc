@@ -792,6 +792,12 @@ func (c *UniversalCache) Clear() {
 		}
 	}
 
+	c.clearLocal()
+	c.logger.Debugf("UniversalCache[%s]: Cleared all items", c.config.Type)
+}
+
+// clearLocal drops the in-process items only. The backend keeps its data.
+func (c *UniversalCache) clearLocal() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -800,8 +806,6 @@ func (c *UniversalCache) Clear() {
 	c.lruList.Init()
 	c.currentSize = 0
 	c.currentMemory = 0
-
-	c.logger.Debugf("UniversalCache[%s]: Cleared all items", c.config.Type)
 }
 
 // Size returns the number of items in the cache
@@ -872,8 +876,9 @@ func (c *UniversalCache) Close() error {
 		c.logger.Debug("UniversalCache[%s]: Timeout waiting for cleanup routine", c.config.Type)
 	}
 
-	// Clear all items
-	c.Clear()
+	// Drop local items only. A shared backend such as Redis holds other
+	// managers' and replicas' data, so closing must never delete it.
+	c.clearLocal()
 
 	// Close backend only if this cache owns it (not shared)
 	if c.backend != nil && c.ownsBackend {

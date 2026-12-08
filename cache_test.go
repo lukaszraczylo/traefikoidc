@@ -122,14 +122,11 @@ func TestCacheManager_Close(t *testing.T) {
 }
 
 func TestCleanupGlobalCacheManager(t *testing.T) {
-	originalInstance := globalCacheManagerInstance
-	globalCacheManagerInstance = nil
+	ResetUniversalCacheManagerForTesting()
 	err := CleanupGlobalCacheManager()
 	if err != nil {
-		t.Errorf("Unexpected error during cleanup of nil instance: %v", err)
+		t.Errorf("Unexpected error during cleanup of empty registry: %v", err)
 	}
-
-	globalCacheManagerInstance = originalInstance
 }
 
 func TestCacheInterfaceWrapper_Delete(t *testing.T) {

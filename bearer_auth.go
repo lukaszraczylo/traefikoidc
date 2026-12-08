@@ -564,6 +564,16 @@ func clientIPForBearer(req *http.Request) string {
 	return limiterKey(host)
 }
 
+// bearerSourceKey returns the failure-tracker key. Without TrustedProxies it
+// is clientIPForBearer; with them it is the resolved client's bucket.
+func (t *TraefikOidc) bearerSourceKey(req *http.Request) string {
+	if t.trustedProxies == nil {
+		return clientIPForBearer(req)
+	}
+	ip, _ := resolveClientSource(req, t.trustedProxies)
+	return limiterKey(ip)
+}
+
 // --- Bearer auth entrypoint ---
 
 // detectBearerToken returns (token, true) when the request carries a usable
@@ -663,31 +673,68 @@ func (t *TraefikOidc) writeBearerError(rw http.ResponseWriter, req *http.Request
 	}
 }
 
+// bearerHasCachedVerdict reports whether the request's bearer token already
+// holds a positive verification verdict. It only gates entry to the normal
+// flow: blacklist, expiry, audience and logout checks still run there.
+func (t *TraefikOidc) bearerHasCachedVerdict(req *http.Request) bool {
+	if t.tokenCache == nil {
+		return false
+	}
+	token, ok := detectBearerToken(req)
+	if !ok || len(token) > AccessTokenConfig.MaxLength {
+		return false
+	}
+	claims, hit := t.tokenCache.Get(token)
+	return hit && len(claims) > 0
+}
+
+// bearerRecordFailure counts a failure unless the request was admitted past
+// the penalty box, where a failure must not extend the penalty.
+func (t *TraefikOidc) bearerRecordFailure(ip string, admitted bool) {
+	if !admitted {
+		t.bearerFailureTracker.recordFailure(ip)
+	}
+}
+
+func (t *TraefikOidc) bearerRecordSuccess(ip string, admitted bool) {
+	if !admitted {
+		t.bearerFailureTracker.recordSuccess(ip)
+	}
+}
+
 // handleBearerRequest is the entry point invoked by ServeHTTP when the
 // EnableBearerAuth flag is set, the request carries an Authorization: Bearer
 // header, and the (configurable) cookie-precedence rule allows the bearer
 // path to run.
 func (t *TraefikOidc) handleBearerRequest(rw http.ResponseWriter, req *http.Request) {
-	ip := clientIPForBearer(req)
+	ip := t.bearerSourceKey(req)
 
+	// A boxed source only gets through with a token that already holds a
+	// cached positive verdict. Forged tokens flooding from a shared address
+	// (NAT, LB, one IPv6 /64) then cannot lock out its legitimate clients,
+	// while unknown tokens still skip verification and introspection.
+	admitted := false
 	if blocked, retryAfter := t.bearerFailureTracker.blocked(ip); blocked {
-		// Carry the actual remaining penalty (diverges from the configured
-		// default on clock-skew, partial-window expiry) so writeBearerError
-		// emits the true Retry-After rather than the full penalty.
-		throttled := newBearerError(bearerErrThrottled, "ip in penalty box")
-		throttled.retryAfter = retryAfter
-		t.writeBearerError(rw, req, throttled)
-		return
+		if !t.bearerHasCachedVerdict(req) {
+			// Carry the actual remaining penalty (diverges from the configured
+			// default on clock-skew, partial-window expiry) so writeBearerError
+			// emits the true Retry-After rather than the full penalty.
+			throttled := newBearerError(bearerErrThrottled, "ip in penalty box")
+			throttled.retryAfter = retryAfter
+			t.writeBearerError(rw, req, throttled)
+			return
+		}
+		admitted = true
 	}
 
 	token, ok := detectBearerToken(req)
 	if !ok {
-		t.bearerFailureTracker.recordFailure(ip)
+		t.bearerRecordFailure(ip, admitted)
 		t.writeBearerError(rw, req, newBearerError(bearerErrInvalidRequest, "missing or empty bearer token"))
 		return
 	}
 	if len(token) > AccessTokenConfig.MaxLength {
-		t.bearerFailureTracker.recordFailure(ip)
+		t.bearerRecordFailure(ip, admitted)
 		t.writeBearerError(rw, req, newBearerError(bearerErrInvalidToken, "token exceeds max length"))
 		return
 	}
@@ -713,12 +760,12 @@ func (t *TraefikOidc) handleBearerRequest(rw http.ResponseWriter, req *http.Requ
 			p, bErr := t.buildPrincipalFromOpaqueIntrospection(token)
 			if bErr != nil {
 				if bErr.kind != bearerErrIntrospectionUnavailable {
-					t.bearerFailureTracker.recordFailure(ip)
+					t.bearerRecordFailure(ip, admitted)
 				}
 				t.writeBearerError(rw, req, bErr)
 				return
 			}
-			t.bearerFailureTracker.recordSuccess(ip)
+			t.bearerRecordSuccess(ip, admitted)
 			if t.logger != nil {
 				t.logger.Debugf("bearer auth success (introspected opaque): identifier_hash=%s path=%s",
 					hashIdentifierForLog(p.Identifier), req.URL.Path)
@@ -726,7 +773,7 @@ func (t *TraefikOidc) handleBearerRequest(rw http.ResponseWriter, req *http.Requ
 			t.forwardAuthorized(rw, req, p)
 			return
 		}
-		t.bearerFailureTracker.recordFailure(ip)
+		t.bearerRecordFailure(ip, admitted)
 		t.writeBearerError(rw, req, newBearerError(bearerErrInvalidToken, "token is not a valid JWT"))
 		return
 	}
@@ -737,7 +784,7 @@ func (t *TraefikOidc) handleBearerRequest(rw http.ResponseWriter, req *http.Requ
 	// oversized-kid token that had been cached as verified would sail
 	// through without re-checking.
 	if bErr := parseBearerJOSEHeader(token); bErr != nil {
-		t.bearerFailureTracker.recordFailure(ip)
+		t.bearerRecordFailure(ip, admitted)
 		t.writeBearerError(rw, req, bErr)
 		return
 	}
@@ -749,13 +796,13 @@ func (t *TraefikOidc) handleBearerRequest(rw http.ResponseWriter, req *http.Requ
 		// client failure; recording it would trip a 429 penalty that a
 		// single success can't clear even after the endpoint recovers.
 		if bErr.kind != bearerErrIntrospectionUnavailable {
-			t.bearerFailureTracker.recordFailure(ip)
+			t.bearerRecordFailure(ip, admitted)
 		}
 		t.writeBearerError(rw, req, bErr)
 		return
 	}
 
-	t.bearerFailureTracker.recordSuccess(ip)
+	t.bearerRecordSuccess(ip, admitted)
 	if t.logger != nil {
 		t.logger.Debugf("bearer auth success: identifier_hash=%s path=%s",
 			hashIdentifierForLog(p.Identifier), req.URL.Path)
@@ -893,10 +940,8 @@ func (t *TraefikOidc) buildPrincipalFromOpaqueIntrospection(token string) (*prin
 	// revoked subject for as long as the IdP still reported it active —
 	// provider-side revocation is best-effort (RevokeTokenWithProvider logs
 	// and continues on failure) and is not configured for most deployments.
-	if t.tokenBlacklist != nil {
-		if b, exists := t.tokenBlacklist.Get(token); exists && b != nil {
-			return nil, newBearerError(bearerErrTokenInactive, "token has been revoked")
-		}
+	if t.isTokenBlacklisted(token) {
+		return nil, newBearerError(bearerErrTokenInactive, "token has been revoked")
 	}
 
 	resp, err := t.introspectToken(token)
@@ -934,10 +979,8 @@ func (t *TraefikOidc) buildPrincipalFromOpaqueIntrospection(token string) (*prin
 	// response (e.g. a rotated token sharing the revoked JTI). Gated on
 	// disableReplayDetection like the JWT path, so an operator who has
 	// disabled replay/JTI tracking is not surprised by this new check.
-	if resp.Jti != "" && !t.disableReplayDetection && t.tokenBlacklist != nil {
-		if b, exists := t.tokenBlacklist.Get(resp.Jti); exists && b != nil {
-			return nil, newBearerError(bearerErrTokenInactive, "token replay detected (jti blacklisted)")
-		}
+	if resp.Jti != "" && !t.disableReplayDetection && t.isJTIBlacklisted(resp.Jti) {
+		return nil, newBearerError(bearerErrTokenInactive, "token replay detected (jti blacklisted)")
 	}
 	clientID, _, _, audience, _ := t.clientCredentials()
 	if audience != "" && audience != clientID {

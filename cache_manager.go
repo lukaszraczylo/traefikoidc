@@ -1,6 +1,10 @@
 package traefikoidc
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -11,68 +15,262 @@ type CacheManager struct {
 	mu      sync.RWMutex
 }
 
+// Lock order: cacheManagerRegistryMu, then universalCacheRegistryMu. Never
+// call a manager's Close while holding either.
 var (
-	globalCacheManagerInstance    *CacheManager
-	cacheManagerInitOnce          sync.Once
-	cacheManagerActiveFingerprint string
+	cacheManagerRegistry   = map[string]*CacheManager{}
+	cacheManagerRefs       = map[string]int{}
+	cacheManagerIdle       = map[string]*idleClose{}
+	cacheManagerRegistryMu sync.Mutex
 )
 
-// GetGlobalCacheManager returns a singleton CacheManager instance.
+// cacheManagerIdleGrace delays closing a Redis manager after its last
+// instance releases it. Traefik cancels the old instances before it builds
+// the new ones on a reload, and old handlers can still serve requests in
+// flight. A request that reaches a closed manager does not panic, but its
+// cache reads miss. Tests shorten it.
+var cacheManagerIdleGrace = 5 * time.Minute
+
+// GetGlobalCacheManager returns the CacheManager for the default in-memory backend.
 //
 // Deprecated: Use GetGlobalCacheManagerWithConfig instead.
 func GetGlobalCacheManager(wg *sync.WaitGroup) *CacheManager {
 	return GetGlobalCacheManagerWithConfig(wg, nil)
 }
 
-// GetGlobalCacheManagerWithConfig returns a singleton CacheManager instance with optional Redis configuration
+// GetGlobalCacheManagerWithConfig returns the CacheManager for the backend the
+// config selects. Instances with an identical normalized Redis config share one
+// manager; a different Redis server, DB, prefix or credential gets its own so
+// routes never read or write another route's keyspace. The caller holds no
+// reference, so use acquireCacheManager for a Redis manager that must stay open.
 func GetGlobalCacheManagerWithConfig(wg *sync.WaitGroup, config *Config) *CacheManager {
-	fp := redisFingerprint(config)
-	cacheManagerInitOnce.Do(func() {
-		cacheManagerActiveFingerprint = fp
-		var redisConfig *RedisConfig
-		var logger *Logger
+	cm, _ := lookupCacheManager(config, false)
+	return cm
+}
 
-		if config != nil {
-			logger = NewLogger(config.LogLevel)
+// acquireCacheManager returns the manager for config and a release func that
+// is safe to call more than once. A Redis manager closes cacheManagerIdleGrace
+// after its last release. The in-memory manager is never closed, because
+// callers outside plugin instances hold it without a reference.
+func acquireCacheManager(config *Config) (*CacheManager, func()) {
+	cm, key := lookupCacheManager(config, true)
+	if key == "" {
+		return cm, func() {}
+	}
+	var once sync.Once
+	return cm, func() {
+		once.Do(func() { releaseCacheManager(key, cm) })
+	}
+}
 
-			// Initialize Redis config if not present
-			if config.Redis == nil {
-				config.Redis = &RedisConfig{}
-			}
+// lookupCacheManager returns the manager for config. With retain, a Redis
+// manager gains a reference and its key is returned. The key is "" when
+// nothing was retained: retain is false, the manager is the in-memory one,
+// or concurrent drains kept it from being published.
+func lookupCacheManager(config *Config, retain bool) (*CacheManager, string) {
+	var redisConfig *RedisConfig
+	var logger *Logger
 
-			// Apply environment variable fallbacks for fields not set in config
-			// This allows env vars to be used as optional overrides
-			config.Redis.ApplyEnvFallbacks()
+	if config != nil {
+		logger = NewLogger(config.LogLevel)
 
-			// Apply defaults after env fallbacks
-			config.Redis.ApplyDefaults()
-
-			redisConfig = config.Redis
+		if config.Redis == nil {
+			config.Redis = &RedisConfig{}
 		}
 
-		globalCacheManagerInstance = &CacheManager{
+		// Env vars are optional overrides, applied before defaults.
+		config.Redis.ApplyEnvFallbacks()
+		config.Redis.ApplyDefaults()
+
+		redisConfig = config.Redis
+	}
+
+	key := cacheRegistryKey(redisConfigFingerprint(redisConfig))
+	counted := retain && key != defaultCacheRegistryKey
+	refKey := ""
+	if counted {
+		refKey = key
+	}
+
+	var built *CacheManager
+	for attempt := 0; attempt < cacheManagerPublishAttempts; attempt++ {
+		cacheManagerRegistryMu.Lock()
+		cm, ok := cacheManagerRegistry[key]
+		if ok && counted {
+			retainCacheManagerLocked(key)
+		}
+		cacheManagerRegistryMu.Unlock()
+		if ok {
+			return cm, refKey
+		}
+
+		// Backend construction can block on a Redis ping, so it runs outside the lock.
+		built = &CacheManager{
 			manager: GetUniversalCacheManagerWithConfig(logger, redisConfig),
 		}
-	})
-	// Warn loudly if a later instance asks for a DIFFERENT explicit Redis
-	// backend than the one that won initialization: the cache manager is a
-	// process-global singleton shared across plugin instances (yaegi), so this
-	// instance's divergent configuration is silently ignored, which would
-	// otherwise collapse cache/state isolation between routes (rank 9).
-	if fp != "" && cacheManagerActiveFingerprint != "" && fp != cacheManagerActiveFingerprint {
-		NewLogger(config.LogLevel).Errorf("cache manager already initialized with Redis backend %q; this instance's Redis backend %q is IGNORED (process-global singleton). Use a single consistent cache configuration across all routes.", cacheManagerActiveFingerprint, fp)
+		if winner, published := publishCacheManager(key, built, counted); published {
+			return winner, refKey
+		}
 	}
-	return globalCacheManagerInstance
+	if logger != nil {
+		logger.Warnf("Cache manager not published after %d attempts: this instance uses an unshared manager that closes only at restart", cacheManagerPublishAttempts)
+	}
+	return built, ""
+}
+
+// cacheManagerPublishAttempts bounds the retries when a concurrent drain
+// closes the universal manager between its creation and publication.
+const cacheManagerPublishAttempts = 3
+
+// publishCacheManager registers built under key unless another caller won,
+// and refuses when a drain already removed built's universal manager, so the
+// registry never hands out a closed manager. With retain, the returned
+// manager gains a reference under the same lock. Lock order matches
+// drainCacheRegistries.
+func publishCacheManager(key string, built *CacheManager, retain bool) (*CacheManager, bool) {
+	cacheManagerRegistryMu.Lock()
+	defer cacheManagerRegistryMu.Unlock()
+	if winner, exists := cacheManagerRegistry[key]; exists {
+		if retain {
+			retainCacheManagerLocked(key)
+		}
+		return winner, true
+	}
+	universalCacheRegistryMu.Lock()
+	_, live := universalRegistryKeyLocked(built.manager)
+	universalCacheRegistryMu.Unlock()
+	if !live {
+		return nil, false
+	}
+	cacheManagerRegistry[key] = built
+	if retain {
+		retainCacheManagerLocked(key)
+	}
+	return built, true
+}
+
+// retainCacheManagerLocked adds a reference and cancels a pending idle close.
+// The caller holds cacheManagerRegistryMu.
+func retainCacheManagerLocked(key string) {
+	cacheManagerRefs[key]++
+	if idle := cacheManagerIdle[key]; idle != nil {
+		idle.timer.Stop()
+		delete(cacheManagerIdle, key)
+	}
+}
+
+// releaseCacheManager drops a reference and, at zero, schedules the close.
+func releaseCacheManager(key string, cm *CacheManager) {
+	cacheManagerRegistryMu.Lock()
+	defer cacheManagerRegistryMu.Unlock()
+	if cacheManagerRegistry[key] != cm {
+		return // drained or replaced since it was acquired
+	}
+	cacheManagerRefs[key]--
+	if cacheManagerRefs[key] > 0 {
+		return
+	}
+	delete(cacheManagerRefs, key)
+	if old := cacheManagerIdle[key]; old != nil {
+		old.timer.Stop()
+	}
+	idle := &idleClose{}
+	idle.timer = time.AfterFunc(cacheManagerIdleGrace, func() {
+		closeIdleCacheManager(key, cm, idle)
+	})
+	cacheManagerIdle[key] = idle
+}
+
+// universalRegistryKeyLocked finds m in the universal registry by identity.
+// The caller holds universalCacheRegistryMu.
+func universalRegistryKeyLocked(m *UniversalCacheManager) (string, bool) {
+	for k, v := range universalCacheRegistry {
+		if v == m {
+			return k, true
+		}
+	}
+	return "", false
+}
+
+// idleClose identifies one pending close. The callback compares the pointer
+// only, so it never reads timer, which is set after the timer starts.
+type idleClose struct {
+	timer *time.Timer
+}
+
+// closeIdleCacheManager closes cm if idle is still its pending close and no
+// instance took a reference meanwhile.
+func closeIdleCacheManager(key string, cm *CacheManager, idle *idleClose) {
+	cacheManagerRegistryMu.Lock()
+	if cacheManagerIdle[key] != idle || cacheManagerRefs[key] > 0 || cacheManagerRegistry[key] != cm {
+		cacheManagerRegistryMu.Unlock()
+		return
+	}
+	delete(cacheManagerIdle, key)
+	delete(cacheManagerRegistry, key)
+	universalCacheRegistryMu.Lock()
+	if k, ok := universalRegistryKeyLocked(cm.manager); ok {
+		delete(universalCacheRegistry, k)
+	}
+	size := len(universalCacheRegistry)
+	universalCacheRegistryMu.Unlock()
+	cacheManagerRegistryMu.Unlock()
+
+	_ = cm.Close() // Safe to ignore: UniversalCacheManager.Close always returns nil
+	logRegistryShrink(cm.manager.logger, key, size)
 }
 
 // redisFingerprint returns a stable identifier for an explicitly-enabled Redis
-// backend (address + key prefix), or "" when Redis is not explicitly enabled.
-// Used to detect divergent cache configurations across plugin instances.
+// backend, or "" when Redis is not enabled.
 func redisFingerprint(config *Config) string {
-	if config == nil || config.Redis == nil || !config.Redis.Enabled {
+	if config == nil {
 		return ""
 	}
-	return config.Redis.Address + "|" + config.Redis.KeyPrefix
+	return redisConfigFingerprint(config.Redis)
+}
+
+// redisConfigFingerprint hashes every field that selects the server, keyspace,
+// credentials, transport or resilience behavior, so the digest never exposes the
+// password. It returns "" when Redis is nil or disabled.
+func redisConfigFingerprint(rc *RedisConfig) string {
+	if rc == nil || !rc.Enabled {
+		return ""
+	}
+	pw := sha256.Sum256([]byte(rc.Password))
+	parts := []string{
+		rc.Address,
+		strconv.Itoa(rc.DB),
+		rc.KeyPrefix,
+		hex.EncodeToString(pw[:]),
+		strconv.FormatBool(rc.EnableTLS),
+		strconv.FormatBool(rc.TLSSkipVerify),
+		rc.CacheMode,
+		strconv.Itoa(rc.PoolSize),
+		strconv.Itoa(rc.ConnectTimeout),
+		strconv.Itoa(rc.ReadTimeout),
+		strconv.Itoa(rc.WriteTimeout),
+		strconv.FormatBool(rc.EnableCircuitBreaker),
+		strconv.Itoa(rc.CircuitBreakerThreshold),
+		strconv.Itoa(rc.CircuitBreakerTimeout),
+		strconv.FormatBool(rc.EnableHealthCheck),
+		strconv.Itoa(rc.HealthCheckInterval),
+		strconv.Itoa(rc.HybridL1Size),
+		strconv.FormatInt(rc.HybridL1MemoryMB, 10),
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:])
+}
+
+// defaultCacheRegistryKey keys the shared in-memory entry.
+const defaultCacheRegistryKey = "memory"
+
+// cacheRegistryKey keys both registries, so a CacheManager and the
+// UniversalCacheManager it wraps always share one entry per Redis config.
+func cacheRegistryKey(fingerprint string) string {
+	if fingerprint == "" {
+		return defaultCacheRegistryKey
+	}
+	return fingerprint
 }
 
 // GetSharedTokenBlacklist returns the shared token blacklist cache
@@ -145,12 +343,10 @@ func (cm *CacheManager) Close() error {
 	return cm.manager.Close()
 }
 
-// CleanupGlobalCacheManager cleans up the global cache manager
+// CleanupGlobalCacheManager closes every registered cache manager and empties
+// the registries so later lookups build fresh ones.
 func CleanupGlobalCacheManager() error {
-	if globalCacheManagerInstance != nil {
-		return globalCacheManagerInstance.Close()
-	}
-	return nil
+	return closeAllUniversalCacheManagers()
 }
 
 // CacheInterfaceWrapper wraps UniversalCache to implement CacheInterface

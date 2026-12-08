@@ -130,11 +130,14 @@ type TraefikOidc struct {
 	next                         http.Handler
 	tokenExchanger               TokenExchanger
 	tokenBlacklist               CacheInterface
+	cacheManager                 *CacheManager // this instance's Redis-config-keyed manager
+	releaseCacheManager          func()        // drops this instance's reference to cacheManager
 	tokenTypeCache               CacheInterface
 	introspectionCache           CacheInterface
 	initComplete                 chan struct{}
 	limiter                      *rate.Limiter
 	perSourceLimiter             *perSourceAuthLimiter // optional per-external-source auth throttle (R185), nil when disabled
+	trustedProxies               *trustedProxySet      // nil: client source is RemoteAddr only
 	headerTemplates              map[string]*template.Template
 	sessionManager               *SessionManager
 	tokenCleanupStopChan         chan struct{}
@@ -157,6 +160,7 @@ type TraefikOidc struct {
 	goroutineWG                  *sync.WaitGroup
 	dcrConfig                    *DynamicClientRegistrationConfig
 	dynamicClientRegistrar       *DynamicClientRegistrar
+	dcrSessionKey                string
 	scopeFilter                  *ScopeFilter
 	securityHeadersApplier       func(http.ResponseWriter, *http.Request)
 	userIdentifierClaim          string
@@ -258,7 +262,7 @@ type TraefikOidc struct {
 
 	// Bearer-auth runtime state (populated only when EnableBearerAuth=true).
 	bearerIdentifierClaim     string
-	bearerFailureTracker      *bearerFailureTracker
+	bearerFailureTracker      *bearerFailureTracker // record through bearerRecordFailure/Success so penalty-box admissions stay uncounted
 	maxTokenAge               time.Duration
 	maxIdentifierLength       int
 	bearerFailureThreshold    int

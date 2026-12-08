@@ -581,13 +581,10 @@ func TestDynamicClientRegistrar_CredentialsFromStore(t *testing.T) {
 		ClientSecret:          "pre-saved-secret",
 		ClientSecretExpiresAt: time.Now().Add(24 * time.Hour).Unix(),
 	}
-	if err := store.Save(ctx, providerURL, testCreds); err != nil {
-		t.Fatalf("Failed to pre-save credentials: %v", err)
-	}
-
 	config := &DynamicClientRegistrationConfig{
 		Enabled:            true,
 		PersistCredentials: true,
+		ClientMetadata:     &ClientRegistrationMetadata{RedirectURIs: []string{"https://app.example.com/cb"}},
 	}
 
 	registrar := NewDynamicClientRegistrarWithStore(
@@ -597,6 +594,10 @@ func TestDynamicClientRegistrar_CredentialsFromStore(t *testing.T) {
 		providerURL,
 		store,
 	)
+	registrar.SetIntegrityKey(dcrTestKeyA)
+	if err := registrar.saveCredentialsToStore(ctx, testCreds); err != nil {
+		t.Fatalf("Failed to pre-save credentials: %v", err)
+	}
 
 	// Test loading via the internal method
 	loaded, err := registrar.loadCredentialsFromStore(ctx)

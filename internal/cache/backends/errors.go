@@ -6,6 +6,10 @@ var (
 	// ErrBackendClosed is returned when operating on a closed backend
 	ErrBackendClosed = errors.New("cache backend is closed")
 
+	// ErrClearWithoutPrefix is returned by Clear when no key prefix is configured,
+	// because clearing would otherwise have to delete the whole database
+	ErrClearWithoutPrefix = errors.New("refusing to clear redis backend without a key prefix: it would delete keys the cache does not own")
+
 	// ErrKeyNotFound is returned when a key doesn't exist
 	ErrKeyNotFound = errors.New("key not found")
 

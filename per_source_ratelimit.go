@@ -25,6 +25,7 @@ type perSourceAuthEntry struct {
 // roughly generating many authorize callbacks or login initiations can't
 // degrade the shared token-origin token bucket for every user (R185).
 type perSourceAuthLimiter struct {
+	proxies   *trustedProxySet
 	mu        sync.Mutex
 	limit     rate.Limit
 	burst     int
@@ -44,16 +45,30 @@ func newPerSourceAuthLimiter(perMinute int) *perSourceAuthLimiter {
 	}
 }
 
+// withTrustedProxies sets the proxies whose X-Forwarded-For is honored. A
+// nil limiter stays nil (disabled).
+func (l *perSourceAuthLimiter) withTrustedProxies(proxies *trustedProxySet) *perSourceAuthLimiter {
+	if l != nil {
+		l.proxies = proxies
+	}
+	return l
+}
+
 // allow reports whether the request's source may proceed (true = allowed).
 func (l *perSourceAuthLimiter) allow(req *http.Request) bool {
-	ip := sourceIP(req)
+	ip, isProxy := resolveClientSource(req, l.proxies)
 	if ip == "" {
 		return true // cannot determine source; do not block
 	}
-	if isInternalSource(ip) {
-		// Trusted source (loopback / RFC 1918 / ULA / link-local /
-		// unspecified): a reverse proxy or in-cluster caller, never
-		// throttled.
+	if l.proxies == nil && isInternalSource(ip) {
+		// Without configured proxies an internal source (loopback / RFC
+		// 1918 / ULA / link-local / unspecified) is assumed to be a reverse
+		// proxy or in-cluster caller and is never throttled.
+		return true
+	}
+	if isProxy {
+		// A trusted proxy that forwarded no client hop speaks for itself
+		// (health checks); throttling it would throttle every client.
 		return true
 	}
 	now := time.Now()
@@ -123,6 +138,12 @@ const ipv6PrefixBits = 64
 
 // limiterKey maps a source IP to its bucket key (IPv6 collapses to its /64).
 func limiterKey(ip string) string {
+	return prefixKey(ip, ipv6PrefixBits)
+}
+
+// prefixKey keys an IPv4 address by itself and an IPv6 address by its
+// v6Bits prefix. A value that does not parse is its own key.
+func prefixKey(ip string, v6Bits int) string {
 	p := net.ParseIP(ip)
 	if p == nil {
 		return ip
@@ -130,5 +151,6 @@ func limiterKey(ip string) string {
 	if p.To4() != nil {
 		return p.String()
 	}
-	return (&net.IPNet{IP: p.Mask(net.CIDRMask(ipv6PrefixBits, 128)), Mask: net.CIDRMask(ipv6PrefixBits, 128)}).String()
+	mask := net.CIDRMask(v6Bits, 128)
+	return (&net.IPNet{IP: p.Mask(mask), Mask: mask}).String()
 }

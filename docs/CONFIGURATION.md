@@ -195,7 +195,8 @@ clientSecret: your-client-secret
 | `clientAssertionKeyID` | string | none | `kid` header for `private_key_jwt` assertions. Required when `clientAuthMethod: private_key_jwt`. |
 | `clientAssertionAlg` | string | `RS256` | Signing algorithm for `private_key_jwt`. One of `RS256/384/512`, `PS256/384/512`, `ES256/384/512`. |
 | `extraAuthParams` | map | none | Extra query parameters appended to the authorization request (e.g. re-selective prompt). |
-| `perSourceLoginRateLimit` | int | `0` (off) | Throttle OIDC auth events (callback, login initiation and forced refreshes at the `tmbSessionURL` endpoint) per external client source, in auth events per minute. Keys and classifies the source by RemoteAddr only, never `X-Forwarded-For`, so a client cannot spoof it. Internal/loopback sources are never throttled. RemoteAddr is the TCP peer. Behind a load balancer or CDN, the limiter keys on the proxy address: a private address is never throttled, and a public address puts every client in one shared bucket. |
+| `perSourceLoginRateLimit` | int | `0` (off) | Throttle OIDC auth events (callback, login initiation and forced refreshes at the `tmbSessionURL` endpoint) per external client source, in auth events per minute. Keys and classifies the source by RemoteAddr only, never `X-Forwarded-For`, unless `trustedProxies` is set, so a client cannot spoof it. Without `trustedProxies`, internal/loopback sources are never throttled. RemoteAddr is the TCP peer. Behind a load balancer or CDN, the limiter keys on the proxy address: a private address is never throttled, and a public address puts every client in one shared bucket. |
+| `trustedProxies` | []string | `[]` | Reverse proxies in front of Traefik, as IPs or CIDRs. For requests from a trusted peer, the per-source login limiter, the bearer failure throttle and the front-channel logout marker quota use the rightmost `X-Forwarded-For` hop that is not trusted as the client source, and internal sources are no longer exempt from the login limiter. A hop with a port counts as its address. A hop that does not parse ends the walk, and the last parsed address is throttled, not exempt. List only proxies that always append `X-Forwarded-For`: a request from a trusted proxy without the header counts as the proxy itself and is exempt from the login limiter. Empty keeps RemoteAddr-only keying. Behind a load balancer or NAT, set this option: without it, all clients share one source for these three controls. |
 | `stripAuthCookies` | bool | `false` | Strip OIDC session cookies from the hop to the backend (mitigates HTTP 431). |
 | `enableBackchannelLogout` | bool | `false` | Enable OIDC back-channel logout (IdP-initiated, server-to-server). |
 | `backchannelLogoutURL` | string | derived | Back-channel logout endpoint path. |
@@ -384,7 +385,7 @@ guidance.
 | `maxIdentifierLength` | int | `256` | Length cap on the sanitised principal identifier. |
 | `bearerFailureThreshold` | int | `20` | Consecutive 401s from one source IP that trip the throttle. |
 | `bearerFailureWindowSeconds` | int | `60` | Rolling window for counting 401s. |
-| `bearerFailurePenaltySeconds` | int | `60` | 429 + `Retry-After` duration after the threshold trips. |
+| `bearerFailurePenaltySeconds` | int | `60` | 429 + `Retry-After` duration after the threshold trips. A source in the 429 penalty box still passes with a bearer token that already has a cached positive verdict. Those requests never count as failures and never extend the penalty. Unknown tokens get 429 without verification. |
 
 ---
 
@@ -770,6 +771,14 @@ redis:
 | `file` | Store credentials in local file | Single instance deployments |
 | `redis` | Store credentials in Redis | Multi-replica Kubernetes deployments |
 | `auto` | Use Redis if available, fallback to file | Flexible deployments (default) |
+
+**Credential integrity:**
+
+The middleware signs every persisted credentials record with HMAC-SHA256. The key derives from `sessionEncryptionKey`. The MAC covers the storage key and the record, so a record cannot move to another key. The storage key combines the provider URL with a hash of the registration request. Instances with different client metadata keep separate records.
+
+The middleware ignores a record that has no valid MAC. It logs that at Info level, registers a new client and overwrites the record. Replicas that share a record must share `sessionEncryptionKey`. Records written by older versions carry no MAC. After an upgrade, each instance registers once more and overwrites its record.
+
+File writes go through a random temporary file and an atomic rename. The middleware refuses to read a symlink or a non-regular file.
 
 ### Multi-Replica Deployment
 

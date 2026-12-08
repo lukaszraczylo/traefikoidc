@@ -33,65 +33,130 @@ type UniversalCacheManager struct {
 }
 
 var (
-	universalCacheManager     *UniversalCacheManager
-	universalCacheManagerOnce sync.Once
+	universalCacheRegistryMu sync.Mutex
+	universalCacheRegistry   = map[string]*UniversalCacheManager{}
 )
 
-// GetUniversalCacheManager returns the singleton universal cache manager
+// GetUniversalCacheManager returns the shared in-memory universal cache manager.
 func GetUniversalCacheManager(logger *Logger) *UniversalCacheManager {
-	universalCacheManagerOnce.Do(func() {
-		if logger == nil {
-			logger = GetSingletonNoOpLogger()
-		}
-
-		ctx, cancel := context.WithCancel(context.Background())
-
-		universalCacheManager = &UniversalCacheManager{
-			logger: logger,
-			ctx:    ctx,
-			cancel: cancel,
-		}
-
-		// Initialize with default in-memory backends
-		initializeDefaultCaches(universalCacheManager, logger)
-
-		// Start single consolidated cleanup goroutine for all caches
-		// This replaces 7 individual cleanup goroutines with 1
-		universalCacheManager.startConsolidatedCleanup()
-	})
-
-	return universalCacheManager
+	return GetUniversalCacheManagerWithConfig(logger, nil)
 }
 
-// GetUniversalCacheManagerWithConfig returns the singleton universal cache manager with Redis configuration
+// GetUniversalCacheManagerWithConfig returns the universal cache manager for the
+// given Redis config. Equal normalized configs share one manager; nil or
+// disabled Redis shares the default in-memory one.
 func GetUniversalCacheManagerWithConfig(logger *Logger, redisConfig *RedisConfig) *UniversalCacheManager {
-	universalCacheManagerOnce.Do(func() {
-		if logger == nil {
-			logger = GetSingletonNoOpLogger()
+	var normalized *RedisConfig
+	if redisConfig != nil {
+		cp := *redisConfig
+		cp.ApplyDefaults()
+		normalized = &cp
+	}
+	key := cacheRegistryKey(redisConfigFingerprint(normalized))
+
+	universalCacheRegistryMu.Lock()
+	existing, ok := universalCacheRegistry[key]
+	universalCacheRegistryMu.Unlock()
+	if ok {
+		return existing
+	}
+
+	if logger == nil {
+		logger = GetSingletonNoOpLogger()
+	}
+	// Backend construction can block on a Redis ping, so it runs outside the lock.
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &UniversalCacheManager{
+		logger: logger,
+		ctx:    ctx,
+		cancel: cancel,
+	}
+
+	if normalized != nil && normalized.Enabled {
+		logger.Infof("Initializing cache manager with Redis backend: %s", normalized.Address)
+		initializeCachesWithRedis(m, logger, normalized)
+	} else {
+		logger.Info("Initializing cache manager with memory-only backend")
+		initializeDefaultCaches(m, logger)
+	}
+
+	// One consolidated cleanup goroutine per manager instead of one per cache.
+	m.startConsolidatedCleanup()
+
+	universalCacheRegistryMu.Lock()
+	if winner, exists := universalCacheRegistry[key]; exists {
+		universalCacheRegistryMu.Unlock()
+		_ = m.Close() // Safe to ignore: discarding the losing duplicate
+		return winner
+	}
+	universalCacheRegistry[key] = m
+	size := len(universalCacheRegistry)
+	universalCacheRegistryMu.Unlock()
+
+	logRegistryGrowth(logger, key, size)
+	return m
+}
+
+// cacheRegistryWarnThreshold is the registry size above which each further
+// distinct Redis config is logged as a process-lifetime resource cost.
+const cacheRegistryWarnThreshold = 8
+
+// registryLogID shortens a registry key for logs.
+func registryLogID(key string) string {
+	if len(key) > 8 {
+		return key[:8]
+	}
+	return key
+}
+
+// logRegistryGrowth reports a new registry entry.
+func logRegistryGrowth(logger *Logger, key string, size int) {
+	logger.Infof("Cache manager registered: fingerprint=%s registrySize=%d", registryLogID(key), size)
+	if size > cacheRegistryWarnThreshold {
+		logger.Warnf("Cache manager registry holds %d entries (threshold %d): each distinct Redis config keeps a connection pool and cleanup goroutine while an instance uses it", size, cacheRegistryWarnThreshold)
+	}
+}
+
+// logRegistryShrink reports an idle manager that was closed.
+func logRegistryShrink(logger *Logger, key string, size int) {
+	if logger == nil {
+		return
+	}
+	logger.Infof("Cache manager closed after its last instance: fingerprint=%s registrySize=%d", registryLogID(key), size)
+}
+
+// closeAllUniversalCacheManagers empties both registries atomically, then
+// closes every manager outside the locks.
+func closeAllUniversalCacheManagers() error {
+	managers := drainCacheRegistries()
+	var firstErr error
+	for i := 0; i < len(managers); i++ {
+		if err := managers[i].Close(); err != nil && firstErr == nil {
+			firstErr = err
 		}
+	}
+	return firstErr
+}
 
-		ctx, cancel := context.WithCancel(context.Background())
-
-		universalCacheManager = &UniversalCacheManager{
-			logger: logger,
-			ctx:    ctx,
-			cancel: cancel,
-		}
-
-		if redisConfig != nil && redisConfig.Enabled {
-			logger.Infof("Initializing cache manager with Redis backend: %s", redisConfig.Address)
-			initializeCachesWithRedis(universalCacheManager, logger, redisConfig)
-		} else {
-			logger.Info("Initializing cache manager with memory-only backend")
-			initializeDefaultCaches(universalCacheManager, logger)
-		}
-
-		// Start single consolidated cleanup goroutine for all caches
-		// This replaces 7 individual cleanup goroutines with 1
-		universalCacheManager.startConsolidatedCleanup()
-	})
-
-	return universalCacheManager
+// drainCacheRegistries snapshots and clears both registries under both locks
+// (cacheManagerRegistryMu first) so no lookup observes a cleared-but-open manager.
+func drainCacheRegistries() []*UniversalCacheManager {
+	cacheManagerRegistryMu.Lock()
+	universalCacheRegistryMu.Lock()
+	managers := make([]*UniversalCacheManager, 0, len(universalCacheRegistry))
+	for _, m := range universalCacheRegistry {
+		managers = append(managers, m)
+	}
+	universalCacheRegistry = map[string]*UniversalCacheManager{}
+	cacheManagerRegistry = map[string]*CacheManager{}
+	for _, idle := range cacheManagerIdle {
+		idle.timer.Stop()
+	}
+	cacheManagerIdle = map[string]*idleClose{}
+	cacheManagerRefs = map[string]int{}
+	universalCacheRegistryMu.Unlock()
+	cacheManagerRegistryMu.Unlock()
+	return managers
 }
 
 // newBlacklistCacheConfig returns the UniversalCacheConfig used for the
@@ -603,12 +668,8 @@ func (m *UniversalCacheManager) Close() error {
 	return nil
 }
 
-// ResetUniversalCacheManagerForTesting resets the singleton for testing purposes only
-// This should only be called in test code to ensure proper cleanup between tests
+// ResetUniversalCacheManagerForTesting closes and clears every registered cache
+// manager. Test code only.
 func ResetUniversalCacheManagerForTesting() {
-	if universalCacheManager != nil {
-		_ = universalCacheManager.Close() // Safe to ignore: test cleanup best effort
-	}
-	universalCacheManagerOnce = sync.Once{}
-	universalCacheManager = nil
+	_ = closeAllUniversalCacheManagers() // Safe to ignore: test cleanup best effort
 }

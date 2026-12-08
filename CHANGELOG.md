@@ -31,7 +31,88 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   request is forwarded as before. The request waits for the full refresh, so
   a rotated refresh token is never lost (`middleware.go`).
 
+- **`trustedProxies` (default empty).** A list of CIDRs or IPs of the
+  reverse proxies in front of Traefik. When the peer address is in the
+  list, the per-source login limiter, the bearer failure throttle and the
+  front-channel logout quota take the client address from
+  `X-Forwarded-For`. The walk goes right to left and skips trusted hops. A
+  hop with a port (`1.2.3.4:5678`) counts as its address. A hop that does
+  not parse ends the walk, and the last parsed address is throttled, not
+  exempt. If the first hop does not parse, that address is the proxy's
+  own. List only proxies that always append `X-Forwarded-For`: a request
+  from a trusted proxy without the header counts as the proxy itself and
+  is exempt from the login limiter. With the option set, the login limiter
+  no longer exempts internal
+  sources. With the option empty, every key is the `RemoteAddr`, as in the
+  last release (`client_source.go`).
+
 ### Changed
+
+- **A boxed bearer source still passes with a known-good token.** When a
+  source address is in the bearer failure penalty box, a request whose
+  token already has a cached positive verdict enters the normal validation
+  path. Blacklist, expiry, audience and logout checks still run. Unknown
+  tokens from that source still get `429` before any verification. Such a
+  request neither clears nor extends the penalty (`bearer_auth.go`).
+
+- **Front-channel logout markers are counted per source.** The quota stays
+  at 1000 markers. A signed back-channel logout for the same `sid` removes
+  the marker from the quota, so a flood can no longer delete it. On overflow the plugin evicts the oldest marker of the
+  source that holds the most markers, so a flood of random `sid` values
+  from one source removes only its own markers. When several sources hold
+  the most, it evicts from the one that reached that count first. An IPv4
+  source is one address. An IPv6 source is one /48, so a site that holds
+  many /64s counts as one source. The cost is that clients inside one /48
+  share a source, so a busy or hostile client there evicts its
+  neighbours' markers first. This raises the cost of the attack but does
+  not remove it: an attacker with about 1000 IPv4 addresses or IPv6 /48s
+  can still evict other sources' markers and make a logged-out session
+  valid again. The quota is per Traefik process, so the total across
+  replicas is 1000 times the replica count (`logout.go`).
+
+- **Each distinct Redis configuration gets its own cache manager.** The
+  last release built one process-wide cache manager from the first
+  middleware instance. A later route with a different Redis address, DB,
+  key prefix, password, TLS or pool setting silently used the first
+  route's Redis. Each distinct configuration now has its own manager,
+  with its own connection pool and cleanup goroutine. Each middleware
+  instance holds a reference to its Redis manager and drops it when
+  Traefik cancels the instance's context on a reload. A Redis manager
+  with no references closes 5 minutes later, unless a new instance takes
+  it first. So a Redis setting changed by a reload closes the old
+  manager after 5 minutes. Closing a manager never deletes data in
+  Redis. The in-memory manager stays until Traefik restarts. The plugin logs the registry size when it adds or closes a
+  manager and warns above 8 entries, at the `info` log level
+  (`cache_manager.go`, `universal_cache_singleton.go`).
+
+- **Per-instance keys for jti, token-type and refresh-result cache
+  entries.** These keys now start with the instance namespace
+  (`issuer|clientID|audience`). jti values are unique only per issuer, so
+  a shared Redis let one route's logout block another route's tokens.
+  Raw-token blacklist keys keep their old form, because a raw token is
+  unique. The plugin still reads unscoped jti entries that older versions
+  wrote (`token_manager.go`).
+
+- **Instances in one Traefik process share one DCR client.** Traefik builds
+  one middleware instance per route and rebuilds every instance on each
+  config reload. Each instance used to register its own client at the IdP,
+  and with `persistCredentials: false`, the default, every reload
+  registered a new client per route. Instances that have the same provider,
+  client metadata, registration endpoint, initial access token and
+  `sessionEncryptionKey` now register once and share the result. An
+  instance that already holds the shared client and asks again, for
+  example after its secret expired, still gets a new client. Routes whose
+  registration requests are identical now share one client, as they
+  already did with `persistCredentials: true`. To keep two routes apart,
+  give each its own `clientMetadata.client_name` or redirect URI. Replicas in separate
+  processes still register separately unless they share a store
+  (`dcr_flight.go`).
+
+- The Redis backend's `Clear` returns `ErrClearWithoutPrefix` when the key
+  prefix is empty. It used to run `FLUSHDB` on the whole database. The
+  plugin always sets the prefix `traefikoidc:` when none is configured, so
+  only a caller that builds its own backend can see the error
+  (`internal/cache/backends/redis.go`).
 
 - **Opaque bearer tokens when all three bearer flags are set.** A deployment
   that sets `enableBearerAuth`, `requireTokenIntrospection` and
@@ -127,6 +208,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Dynamic Client Registration credentials are authenticated and
+  per-instance.** The persisted record was keyed by provider URL only, so a
+  second instance with different client metadata adopted the first
+  instance's `client_id` and `client_secret`. A local user could also plant
+  a record at the default `/tmp/oidc-client-credentials*.json` path, and
+  the temporary file and the legacy file followed a pre-placed symlink. The
+  storage key now includes a hash of the registration request. Each record
+  carries an HMAC-SHA256 MAC keyed from `sessionEncryptionKey`, and the
+  middleware ignores a record with a missing or invalid MAC. Writes use a
+  random temporary file and an atomic rename. Reads refuse symlinks and
+  non-regular files. Records from older versions have no MAC, so each
+  instance registers one more client after the upgrade and overwrites its
+  record. Replicas that share a record must share `sessionEncryptionKey`
+  and the same client metadata (`dcr_integrity.go`, `internal/dcrstorage`).
+
 - **Provider metadata now recovers without a request (#147).** A discovery
   response of `404`, `429` or `5xx` is now retried during startup. Traefik
   answers `404` while the router of an IdP behind the same Traefik is not
@@ -163,3 +259,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A dropped `http://` revocation, end-session or introspection endpoint logs
   the `SECURITY:` line when its override (`revocationURL`, `oidcEndSessionURL`
   or `introspectionURL`) is not configured (`main.go`).
+
+### Upgrade and rollback notes
+
+- **Findings 8, 10 and 11 of the December 2026 security review stay open
+  by default behind a proxy.** Without `trustedProxies`, every client
+  behind one load balancer or NAT shares one source address. The login
+  limiter then exempts that address when it is internal, and the bearer
+  penalty box and the front-channel quota treat all those clients as one
+  source. Set `trustedProxies` to fix this.
+- **Dynamic Client Registration creates new IdP clients.** Each instance
+  registers once after the upgrade, because old records have no MAC. A
+  change of `sessionEncryptionKey` also makes each instance register again.
+  The plugin does not delete the superseded clients at the IdP, and it does
+  not delete the old records. Delete both by hand. Instances in one
+  Traefik process share one client. Replicas in separate processes that
+  start together on an empty store can each register a client, as in the
+  last release.
+- **Behaviour that changes with no config edit.** A Redis cache manager
+  closes 5 minutes after its last instance releases it, unless a new
+  instance takes it first. Closing it never deletes data in Redis. Front-channel logout markers from IPv6 clients are grouped per
+  /48 instead of per /64, and the /48 is fixed. With DCR, instances in
+  one Traefik process that send the same registration request share one
+  IdP client, also across reloads, so a reload no longer registers a new
+  client per route.
+- **Rollback.** An older release does not read the new DCR records, so it
+  registers again or uses its own old record. It does not read the scoped
+  jti replay markers or token-type entries, and old and new replicas do not
+  share refresh-result entries for up to 5 seconds during a rolling
+  upgrade. Raw-token revocations stay visible to the previous release.

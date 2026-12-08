@@ -190,6 +190,8 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		logger.Errorf("traefikoidc: invalid configuration, middleware not built: %v", err)
 		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
+	// Validate already rejected a malformed list, so the error is nil here.
+	trustedProxies, _ := parseTrustedProxies(config.TrustedProxies)
 	// Setup HTTP client
 	caPool, err := config.loadCACertPool()
 	if err != nil {
@@ -212,7 +214,13 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	tokenCfg.InsecureSkipVerify = config.InsecureSkipVerify
 	tokenHTTPClient := CreatePooledHTTPClient(tokenCfg)
 	goroutineWG := &sync.WaitGroup{}
-	cacheManager := GetGlobalCacheManagerWithConfig(goroutineWG, config)
+	cacheManager, releaseCache := acquireCacheManager(config)
+	cacheManagerKept := false
+	defer func() {
+		if !cacheManagerKept {
+			releaseCache()
+		}
+	}()
 
 	// Use provided context instead of creating new one
 	var pluginCtx context.Context
@@ -224,10 +232,12 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	}
 
 	t := &TraefikOidc{
-		next:         next,
-		name:         name,
-		goroutineWG:  goroutineWG,
-		redirURLPath: config.CallbackURL,
+		cacheManager:        cacheManager,
+		releaseCacheManager: releaseCache,
+		next:                next,
+		name:                name,
+		goroutineWG:         goroutineWG,
+		redirURLPath:        config.CallbackURL,
 		logoutURLPath: func() string {
 			if config.LogoutURL == "" {
 				return config.CallbackURL + "/logout"
@@ -316,7 +326,8 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 			return deduplicateScopes(mergeScopes(defaultSystemScopes, userProvidedScopes))
 		}(),
 		limiter:               rate.NewLimiter(rate.Limit(config.RateLimit), config.RateLimit),
-		perSourceLimiter:      newPerSourceAuthLimiter(config.PerSourceLoginRateLimit),
+		perSourceLimiter:      newPerSourceAuthLimiter(config.PerSourceLoginRateLimit).withTrustedProxies(trustedProxies),
+		trustedProxies:        trustedProxies,
 		tokenCache:            cacheManager.GetSharedTokenCache(),
 		httpClient:            httpClient,
 		tokenHTTPClient:       tokenHTTPClient,
@@ -347,6 +358,7 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		securityHeadersApplier:        config.GetSecurityHeadersApplier(),
 		scopeFilter:                   NewScopeFilter(logger), // NEW - for discovery-based scope filtering
 		dcrConfig:                     config.DynamicClientRegistration,
+		dcrSessionKey:                 config.SessionEncryptionKey,
 		allowPrivateIPAddresses:       config.AllowPrivateIPAddresses,
 		allowUnauthenticatedPreflight: config.AllowUnauthenticatedPreflight,
 		streamingRefresh:              config.StreamingRefresh,
@@ -586,6 +598,7 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	}
 
 	initSucceeded = true
+	cacheManagerKept = true
 	return t, nil
 }
 
@@ -984,11 +997,11 @@ func (t *TraefikOidc) performDynamicClientRegistration() {
 		// them (buildRegistrationRequest) for IdPs that only grant
 		// registered scopes (R124).
 		t.dynamicClientRegistrar.scopes = append([]string(nil), t.scopes...)
+		t.dynamicClientRegistrar.SetIntegrityKey(t.dcrSessionKey)
 
 		// Set up storage backend for credentials persistence
 		if t.dcrConfig.PersistCredentials {
-			cacheManager := GetGlobalCacheManagerWithConfig(t.goroutineWG, nil)
-			store, err := NewDCRCredentialsStore(t.dcrConfig, cacheManager, t.logger)
+			store, err := NewDCRCredentialsStore(t.dcrConfig, t.cacheManager, t.logger)
 			if err != nil {
 				t.logger.Errorf("Failed to create DCR credentials store: %v", err)
 				// Continue without persistence - registration will still work

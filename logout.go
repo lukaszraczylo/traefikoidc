@@ -4,6 +4,7 @@
 package traefikoidc
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -55,37 +56,138 @@ const (
 	// maxFrontchannelMarkers caps the sid markers the unauthenticated
 	// front-channel endpoint may keep in the shared invalidation cache, so
 	// a flood cannot LRU-evict signed backchannel and jti replay markers.
+	// Residual risk: an attacker with 1000 IPv4 addresses or IPv6 /48s can
+	// still hold many single-marker sources and displace other markers.
 	maxFrontchannelMarkers = 1000
+
+	// markerIPv6PrefixBits groups IPv6 marker sources by /48, a common
+	// single-site allocation, so one site's many /64s count as one source.
+	markerIPv6PrefixBits = 48
 )
 
-// markerQuota is a FIFO of cache keys written on behalf of one untrusted
-// source. The zero value is ready to use.
+// markerQuota tracks cache keys written on behalf of untrusted sources and
+// bounds their total. On overflow it evicts from the source holding the most
+// keys, so a flood only displaces its own markers. The zero value is ready
+// to use.
 type markerQuota struct {
-	set  map[string]struct{}
-	keys []string
-	mu   sync.Mutex
+	held     map[string]*quotaSource // key -> holding source
+	bySrc    map[string]*quotaSource
+	byCount  map[int]*list.List // key count -> source names, earliest arrival first
+	maxCount int
+	mu       sync.Mutex
 }
 
-// admit records key and returns the oldest key to drop once more than limit
-// keys are held, or "" when none must go. Re-admitting a held key is a no-op.
-func (q *markerQuota) admit(key string, limit int) string {
+type quotaSource struct {
+	name string
+	keys []string // FIFO, oldest first
+	elem *list.Element
+}
+
+// admit records key under source and returns the key to drop once more than
+// limit keys are held, or "" when none must go. Re-admitting a held key is a
+// no-op. The victim is the admitting source's oldest key when it already
+// holds the most keys, else the oldest key of the source that reached the
+// top count first. Arrival order, never map order or source names, breaks
+// ties, so a client cannot steer which neighbor loses a marker.
+func (q *markerQuota) admit(source, key string, limit int) string {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.set == nil {
-		q.set = make(map[string]struct{})
+	if q.held == nil {
+		q.held = make(map[string]*quotaSource)
+		q.bySrc = make(map[string]*quotaSource)
+		q.byCount = make(map[int]*list.List)
 	}
-	if _, ok := q.set[key]; ok {
+	if _, ok := q.held[key]; ok {
 		return ""
 	}
-	q.set[key] = struct{}{}
-	q.keys = append(q.keys, key)
-	if len(q.keys) <= limit {
+	src := q.bySrc[source]
+	if src == nil {
+		src = &quotaSource{name: source}
+		q.bySrc[source] = src
+	}
+	q.held[key] = src
+	src.keys = append(src.keys, key)
+	q.refile(src, len(src.keys)-1, len(src.keys))
+	if limit < 1 || len(q.held) <= limit {
 		return ""
 	}
-	oldest := q.keys[0]
-	q.keys = q.keys[1:]
-	delete(q.set, oldest)
-	return oldest
+
+	// Overflow implies at least two held keys, and refile keeps maxCount on
+	// a non-empty bucket. A source holding one key is never its own victim,
+	// so the front of the top bucket is another source in that case.
+	victim := src
+	if len(src.keys) < 2 || len(src.keys) < q.maxCount {
+		name, _ := q.byCount[q.maxCount].Front().Value.(string)
+		victim = q.bySrc[name]
+	}
+	evicted := victim.keys[0]
+	victim.keys = victim.keys[1:]
+	delete(q.held, evicted)
+	q.refile(victim, len(victim.keys)+1, len(victim.keys))
+	return evicted
+}
+
+// release stops tracking key without deleting it from the cache, so a
+// marker that a signed back-channel logout rewrote is never evicted on behalf
+// of the unauthenticated front-channel endpoint.
+func (q *markerQuota) release(key string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	src, ok := q.held[key]
+	if !ok {
+		return
+	}
+	delete(q.held, key)
+	for i := 0; i < len(src.keys); i++ {
+		if src.keys[i] != key {
+			continue
+		}
+		src.keys = append(append([]string(nil), src.keys[:i]...), src.keys[i+1:]...)
+		q.refile(src, len(src.keys)+1, len(src.keys))
+		return
+	}
+}
+
+// refile moves src from the oldCount bucket to the newCount bucket (0 means
+// gone) and keeps maxCount at the highest non-empty bucket. oldCount is read
+// only when src is already filed.
+func (q *markerQuota) refile(src *quotaSource, oldCount, newCount int) {
+	if src.elem != nil {
+		bucket := q.byCount[oldCount]
+		bucket.Remove(src.elem)
+		if bucket.Len() == 0 {
+			delete(q.byCount, oldCount)
+		}
+		src.elem = nil
+	}
+	if newCount == 0 {
+		delete(q.bySrc, src.name)
+	} else {
+		bucket := q.byCount[newCount]
+		if bucket == nil {
+			bucket = list.New()
+			q.byCount[newCount] = bucket
+		}
+		src.elem = bucket.PushBack(src.name)
+	}
+	if newCount > q.maxCount {
+		q.maxCount = newCount
+	}
+	for q.maxCount > 0 && q.byCount[q.maxCount] == nil {
+		q.maxCount--
+	}
+}
+
+func (q *markerQuota) len() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.held)
+}
+
+func (q *markerQuota) sources() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.bySrc)
 }
 
 // LogoutTokenClaims represents the claims in an OIDC logout token
@@ -161,6 +263,9 @@ func (t *TraefikOidc) handleBackchannelLogout(rw http.ResponseWriter, req *http.
 		http.Error(rw, "Failed to invalidate session", http.StatusInternalServerError)
 		return
 	}
+	if claims.SessionID != "" {
+		t.frontchannelMarkers.release(t.buildSessionInvalidationKey("sid", claims.SessionID))
+	}
 
 	t.logger.Infof("Backchannel logout: successfully invalidated session (sid=%s, sub=%s)",
 		claims.SessionID, claims.Subject)
@@ -226,7 +331,8 @@ func (t *TraefikOidc) handleFrontchannelLogout(rw http.ResponseWriter, req *http
 		return
 	}
 
-	if evicted := t.frontchannelMarkers.admit(t.buildSessionInvalidationKey("sid", sid), maxFrontchannelMarkers); evicted != "" {
+	clientIP, _ := resolveClientSource(req, t.trustedProxies)
+	if evicted := t.frontchannelMarkers.admit(prefixKey(clientIP, markerIPv6PrefixBits), t.buildSessionInvalidationKey("sid", sid), maxFrontchannelMarkers); evicted != "" {
 		t.sessionInvalidationCache.Delete(evicted)
 	}
 
