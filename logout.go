@@ -4,6 +4,7 @@
 package traefikoidc
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -55,6 +56,8 @@ const (
 	// maxFrontchannelMarkers caps the sid markers the unauthenticated
 	// front-channel endpoint may keep in the shared invalidation cache, so
 	// a flood cannot LRU-evict signed backchannel and jti replay markers.
+	// Residual risk: an attacker with many IPv6 /64s or a /48 can still hold
+	// many single-marker sources and displace other sources' markers.
 	maxFrontchannelMarkers = 1000
 )
 
@@ -63,54 +66,87 @@ const (
 // keys, so a flood only displaces its own markers. The zero value is ready
 // to use.
 type markerQuota struct {
-	held  map[string]struct{}
-	bySrc map[string][]string
-	mu    sync.Mutex
+	held     map[string]struct{}
+	bySrc    map[string]*quotaSource
+	byCount  map[int]*list.List // key count -> source names, earliest arrival first
+	maxCount int
+	mu       sync.Mutex
+}
+
+type quotaSource struct {
+	name string
+	keys []string // FIFO, oldest first
+	elem *list.Element
 }
 
 // admit records key under source and returns the key to drop once more than
 // limit keys are held, or "" when none must go. Re-admitting a held key is a
-// no-op. Ties go to the admitting source so a newcomer never displaces an
-// equally large neighbor.
+// no-op. The victim is the admitting source's oldest key when it already
+// holds the most keys, else the oldest key of the source that reached the
+// top count first. Arrival order, never map order or source names, breaks
+// ties, so a client cannot steer which neighbor loses a marker.
 func (q *markerQuota) admit(source, key string, limit int) string {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.held == nil {
 		q.held = make(map[string]struct{})
-		q.bySrc = make(map[string][]string)
+		q.bySrc = make(map[string]*quotaSource)
+		q.byCount = make(map[int]*list.List)
 	}
 	if _, ok := q.held[key]; ok {
 		return ""
 	}
 	q.held[key] = struct{}{}
-	q.bySrc[source] = append(q.bySrc[source], key)
+	src := q.bySrc[source]
+	if src == nil {
+		src = &quotaSource{name: source}
+		q.bySrc[source] = src
+	}
+	src.keys = append(src.keys, key)
+	q.refile(src, len(src.keys)-1, len(src.keys))
 	if len(q.held) <= limit {
 		return ""
 	}
 
-	victim, most, found := "", 0, false
-	for src, keys := range q.bySrc {
-		n := len(keys)
-		if src == source && n < 2 {
-			continue // its only key is the one just admitted
-		}
-		better := n > most
-		if n == most && found && src != victim && victim != source {
-			better = src == source || src < victim
-		}
-		if !found || better {
-			victim, most, found = src, n, true
-		}
+	victim := src
+	if len(src.keys) < 2 || len(src.keys) < q.maxCount {
+		name, _ := q.byCount[q.maxCount].Front().Value.(string)
+		victim = q.bySrc[name]
 	}
-	keys := q.bySrc[victim]
-	evicted := keys[0]
-	if len(keys) == 1 {
-		delete(q.bySrc, victim)
-	} else {
-		q.bySrc[victim] = keys[1:]
-	}
+	evicted := victim.keys[0]
+	victim.keys = victim.keys[1:]
 	delete(q.held, evicted)
+	q.refile(victim, len(victim.keys)+1, len(victim.keys))
 	return evicted
+}
+
+// refile moves src from the oldCount bucket to the newCount bucket (0 means
+// gone) and keeps maxCount at the highest non-empty bucket.
+func (q *markerQuota) refile(src *quotaSource, oldCount, newCount int) {
+	if src.elem != nil {
+		bucket := q.byCount[oldCount]
+		bucket.Remove(src.elem)
+		if bucket.Len() == 0 {
+			delete(q.byCount, oldCount)
+		}
+		src.elem = nil
+	}
+	if newCount == 0 {
+		delete(q.bySrc, src.name)
+	} else {
+		bucket := q.byCount[newCount]
+		if bucket == nil {
+			bucket = list.New()
+			q.byCount[newCount] = bucket
+		}
+		src.elem = bucket.PushBack(src.name)
+	}
+	if newCount > q.maxCount {
+		q.maxCount = newCount
+	}
+	for q.maxCount > 0 && q.byCount[q.maxCount] == nil {
+		q.maxCount--
+	}
 }
 
 func (q *markerQuota) len() int {

@@ -67,7 +67,9 @@ func (s *trustedProxySet) contains(ip net.IP) bool {
 // trusted proxy. With no trusted proxies it returns RemoteAddr. With trusted
 // proxies it walks X-Forwarded-For right to left from a trusted peer and
 // returns the first hop that is not a trusted proxy. A malformed hop stops
-// the walk at the last trusted address, so garbage cannot pick the key.
+// the walk at the last parsed address and reports it as a non-proxy, so the
+// request is keyed and throttled rather than exempted; isProxy is true only
+// when no hop was forwarded or every examined hop is a trusted proxy.
 func resolveClientSource(req *http.Request, proxies *trustedProxySet) (string, bool) {
 	if req == nil {
 		return "", false
@@ -82,9 +84,9 @@ func resolveClientSource(req *http.Request, proxies *trustedProxySet) (string, b
 	hops := forwardedHops(req)
 	current := peer
 	for i := len(hops) - 1; i >= 0; i-- {
-		ip := net.ParseIP(hops[i])
+		ip := parseForwardedHop(hops[i])
 		if ip == nil {
-			break
+			return current.String(), false
 		}
 		current = ip
 		if !proxies.contains(ip) {
@@ -110,6 +112,21 @@ func forwardedHops(req *http.Request) []string {
 		hops = hops[len(hops)-maxForwardedHops:]
 	}
 	return hops
+}
+
+// parseForwardedHop parses a hop as a bare IP, "ip:port" or "[ipv6]:port".
+// Some proxies (Azure Application Gateway) append the client port.
+func parseForwardedHop(hop string) net.IP {
+	if ip := net.ParseIP(hop); ip != nil {
+		return ip
+	}
+	if host, _, err := net.SplitHostPort(hop); err == nil {
+		return net.ParseIP(host)
+	}
+	if len(hop) > 2 && hop[0] == '[' && hop[len(hop)-1] == ']' {
+		return net.ParseIP(hop[1 : len(hop)-1])
+	}
+	return nil
 }
 
 // parseHostIP parses an "ip:port" or bare IP address.
