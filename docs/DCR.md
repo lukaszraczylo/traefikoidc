@@ -55,8 +55,6 @@ spec:
 | `persistCredentials` | `false` | Save returned credentials for reuse across restarts. |
 | `storageBackend` | `auto` | `file`, `redis`, or `auto` (Redis if available, else file). |
 | `credentialsFile` | `/tmp/oidc-client-credentials.json` | Path for file-backed storage. Mode `0600`. |
-
-Persisted records carry an HMAC-SHA256 MAC. The key derives from `sessionEncryptionKey`. The storage key combines the provider URL with a hash of the registration request, so instances with different client metadata keep separate records. The middleware ignores a record without a valid MAC and registers a new client. Records written by older versions have no MAC, so each instance registers once more after an upgrade.
 | `redisKeyPrefix` | (none — set explicitly) | Key prefix for Redis-backed storage. The code does not inject a default; if unset, keys have no prefix. `dcr:creds:` is a sensible convention. |
 | `registrationEndpoint` | discovered | Override the discovered endpoint. |
 | `initialAccessToken` | none | Bearer token for protected registration endpoints. |
@@ -72,6 +70,10 @@ Persisted records carry an HMAC-SHA256 MAC. The key derives from `sessionEncrypt
 | `clientMetadata.client_uri` | none | Client homepage URL. |
 | `clientMetadata.policy_uri` | none | Privacy policy URL. |
 | `clientMetadata.tos_uri` | none | Terms of service URL. |
+
+Persisted records carry an HMAC-SHA256 MAC. The key derives from `sessionEncryptionKey`. The storage key combines the provider URL with a hash of the registration request, so instances with different client metadata keep separate records. The middleware ignores a record without a valid MAC and registers a new client. Records written by older versions have no MAC, so each instance registers once more after an upgrade.
+
+The middleware does not delete superseded clients at the IdP or old records in the store. An upgrade or a change of `sessionEncryptionKey` creates one new IdP client per instance, so delete the old clients and records by hand. Replicas that share a store must use the same `sessionEncryptionKey` and the same client metadata. Otherwise each replica rejects the others' record and registers its own client.
 
 ## Provider support
 

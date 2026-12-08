@@ -51,25 +51,54 @@ func GetGlobalCacheManagerWithConfig(wg *sync.WaitGroup, config *Config) *CacheM
 
 	key := cacheRegistryKey(redisConfigFingerprint(redisConfig))
 
-	cacheManagerRegistryMu.Lock()
-	cm, ok := cacheManagerRegistry[key]
-	cacheManagerRegistryMu.Unlock()
-	if ok {
-		return cm
-	}
+	var built *CacheManager
+	for attempt := 0; attempt < cacheManagerPublishAttempts; attempt++ {
+		cacheManagerRegistryMu.Lock()
+		cm, ok := cacheManagerRegistry[key]
+		cacheManagerRegistryMu.Unlock()
+		if ok {
+			return cm
+		}
 
-	// Backend construction can block on a Redis ping, so it runs outside the lock.
-	built := &CacheManager{
-		manager: GetUniversalCacheManagerWithConfig(logger, redisConfig),
+		// Backend construction can block on a Redis ping, so it runs outside the lock.
+		built = &CacheManager{
+			manager: GetUniversalCacheManagerWithConfig(logger, redisConfig),
+		}
+		if winner, published := publishCacheManager(key, built); published {
+			return winner
+		}
 	}
+	return built
+}
 
+// cacheManagerPublishAttempts bounds the retries when a concurrent drain
+// closes the universal manager between its creation and publication.
+const cacheManagerPublishAttempts = 3
+
+// publishCacheManager registers built under key unless another caller won,
+// and refuses when a drain already removed built's universal manager, so the
+// registry never hands out a closed manager. Lock order matches
+// drainCacheRegistries.
+func publishCacheManager(key string, built *CacheManager) (*CacheManager, bool) {
 	cacheManagerRegistryMu.Lock()
 	defer cacheManagerRegistryMu.Unlock()
 	if winner, exists := cacheManagerRegistry[key]; exists {
-		return winner
+		return winner, true
+	}
+	universalCacheRegistryMu.Lock()
+	live := false
+	for _, m := range universalCacheRegistry {
+		if m == built.manager {
+			live = true
+			break
+		}
+	}
+	universalCacheRegistryMu.Unlock()
+	if !live {
+		return nil, false
 	}
 	cacheManagerRegistry[key] = built
-	return built
+	return built, true
 }
 
 // redisFingerprint returns a stable identifier for an explicitly-enabled Redis
@@ -116,6 +145,8 @@ func redisConfigFingerprint(rc *RedisConfig) string {
 // defaultCacheRegistryKey keys the shared in-memory entry.
 const defaultCacheRegistryKey = "memory"
 
+// cacheRegistryKey keys both registries, so a CacheManager and the
+// UniversalCacheManager it wraps always share one entry per Redis config.
 func cacheRegistryKey(fingerprint string) string {
 	if fingerprint == "" {
 		return defaultCacheRegistryKey

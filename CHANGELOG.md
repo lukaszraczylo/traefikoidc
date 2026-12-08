@@ -38,7 +38,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `X-Forwarded-For`. The walk goes right to left and skips trusted hops. A
   hop with a port (`1.2.3.4:5678`) counts as its address. A hop that does
   not parse ends the walk, and the last parsed address is throttled, not
-  exempt. With the option set, the login limiter no longer exempts internal
+  exempt. If the first hop does not parse, that address is the proxy's
+  own. List only proxies that always append `X-Forwarded-For`: a request
+  from a trusted proxy without the header counts as the proxy itself and
+  is exempt from the login limiter. With the option set, the login limiter
+  no longer exempts internal
   sources. With the option empty, every key is the `RemoteAddr`, as in the
   last release (`client_source.go`).
 
@@ -52,7 +56,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   request neither clears nor extends the penalty (`bearer_auth.go`).
 
 - **Front-channel logout markers are counted per source.** The quota stays
-  at 1000 markers. On overflow the plugin evicts the oldest marker of the
+  at 1000 markers. A signed back-channel logout for the same `sid` removes
+  the marker from the quota, so a flood can no longer delete it. On overflow the plugin evicts the oldest marker of the
   source that holds the most markers, so a flood of random `sid` values
   from one source removes only its own markers. When several sources hold
   the most, it evicts from the one that reached that count first. The
@@ -68,7 +73,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   with its own connection pool and cleanup goroutine. A manager stays
   until Traefik restarts, so a Redis setting changed by a config reload
   leaves the old manager resident. The plugin logs the registry size when
-  it adds a manager and warns above 8 (`cache_manager.go`,
+  it adds a manager and warns above 8, at the `info` log level
+  (`cache_manager.go`,
   `universal_cache_singleton.go`).
 
 - **Per-instance keys for jti, token-type and refresh-result cache
@@ -248,6 +254,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   release.
 - **Rollback.** An older release does not read the new DCR records, so it
   registers again or uses its own old record. It does not read the scoped
-  jti replay markers, and old and new replicas do not share refresh-result
-  entries for up to 5 seconds during a rolling upgrade. Raw-token
-  revocations stay visible to the older release.
+  jti replay markers or token-type entries, and old and new replicas do not
+  share refresh-result entries for up to 5 seconds during a rolling
+  upgrade. Raw-token revocations stay visible to the previous release.

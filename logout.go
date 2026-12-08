@@ -104,10 +104,13 @@ func (q *markerQuota) admit(source, key string, limit int) string {
 	}
 	src.keys = append(src.keys, key)
 	q.refile(src, len(src.keys)-1, len(src.keys))
-	if len(q.held) <= limit {
+	if limit < 1 || len(q.held) <= limit {
 		return ""
 	}
 
+	// Overflow implies at least two held keys, and refile keeps maxCount on
+	// a non-empty bucket. A source holding one key is never its own victim,
+	// so the front of the top bucket is another source in that case.
 	victim := src
 	if len(src.keys) < 2 || len(src.keys) < q.maxCount {
 		name, _ := q.byCount[q.maxCount].Front().Value.(string)
@@ -120,8 +123,31 @@ func (q *markerQuota) admit(source, key string, limit int) string {
 	return evicted
 }
 
+// release stops tracking key without deleting it from the cache, so a
+// marker that a signed back-channel logout rewrote is never evicted on behalf
+// of the unauthenticated front-channel endpoint.
+func (q *markerQuota) release(key string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if _, ok := q.held[key]; !ok {
+		return
+	}
+	delete(q.held, key)
+	for _, src := range q.bySrc {
+		for i := 0; i < len(src.keys); i++ {
+			if src.keys[i] != key {
+				continue
+			}
+			src.keys = append(append([]string(nil), src.keys[:i]...), src.keys[i+1:]...)
+			q.refile(src, len(src.keys)+1, len(src.keys))
+			return
+		}
+	}
+}
+
 // refile moves src from the oldCount bucket to the newCount bucket (0 means
-// gone) and keeps maxCount at the highest non-empty bucket.
+// gone) and keeps maxCount at the highest non-empty bucket. oldCount is read
+// only when src is already filed.
 func (q *markerQuota) refile(src *quotaSource, oldCount, newCount int) {
 	if src.elem != nil {
 		bucket := q.byCount[oldCount]
@@ -233,6 +259,9 @@ func (t *TraefikOidc) handleBackchannelLogout(rw http.ResponseWriter, req *http.
 		t.logger.Errorf("Backchannel logout: failed to invalidate session: %v", err)
 		http.Error(rw, "Failed to invalidate session", http.StatusInternalServerError)
 		return
+	}
+	if claims.SessionID != "" {
+		t.frontchannelMarkers.release(t.buildSessionInvalidationKey("sid", claims.SessionID))
 	}
 
 	t.logger.Infof("Backchannel logout: successfully invalidated session (sid=%s, sub=%s)",

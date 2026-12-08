@@ -261,7 +261,7 @@ type TraefikOidc struct {
 
 	// Bearer-auth runtime state (populated only when EnableBearerAuth=true).
 	bearerIdentifierClaim     string
-	bearerFailureTracker      *bearerFailureTracker
+	bearerFailureTracker      *bearerFailureTracker // record through bearerRecordFailure/Success so penalty-box admissions stay uncounted
 	maxTokenAge               time.Duration
 	maxIdentifierLength       int
 	bearerFailureThreshold    int
