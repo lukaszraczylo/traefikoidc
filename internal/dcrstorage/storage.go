@@ -53,6 +53,8 @@ type ClientRegistrationResponse struct {
 	RedirectURIs            []string `json:"redirect_uris,omitempty"`
 	ClientSecretExpiresAt   int64    `json:"client_secret_expires_at,omitempty"`
 	ClientIDIssuedAt        int64    `json:"client_id_issued_at,omitempty"`
+	// Integrity is the HMAC set by the registrar; it is excluded from the MAC input.
+	Integrity string `json:"integrity,omitempty"`
 }
 
 // Store defines the interface for storing DCR credentials.

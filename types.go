@@ -158,6 +158,7 @@ type TraefikOidc struct {
 	goroutineWG                  *sync.WaitGroup
 	dcrConfig                    *DynamicClientRegistrationConfig
 	dynamicClientRegistrar       *DynamicClientRegistrar
+	dcrSessionKey                string
 	scopeFilter                  *ScopeFilter
 	securityHeadersApplier       func(http.ResponseWriter, *http.Request)
 	userIdentifierClaim          string

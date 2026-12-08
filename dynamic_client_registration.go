@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lukaszraczylo/traefikoidc/internal/dcrstorage"
 )
 
 // ClientRegistrationResponse represents the response from a successful client registration (RFC 7591)
@@ -38,6 +40,8 @@ type ClientRegistrationResponse struct {
 	RedirectURIs            []string `json:"redirect_uris,omitempty"`
 	ClientSecretExpiresAt   int64    `json:"client_secret_expires_at,omitempty"`
 	ClientIDIssuedAt        int64    `json:"client_id_issued_at,omitempty"`
+	// Integrity is the HMAC over the storage key and record; it is excluded from the MAC input.
+	Integrity string `json:"integrity,omitempty"`
 }
 
 // ClientRegistrationError represents an error response from client registration (RFC 7591)
@@ -55,6 +59,7 @@ type DynamicClientRegistrar struct {
 	store                DCRCredentialsStore // Storage backend for credentials
 	providerURL          string
 	scopes               []string // Runtime auth/scopes from the operator config (merged)
+	integrityKey         []byte   // MAC key for persisted records; nil disables persistence
 	mu                   sync.RWMutex
 }
 
@@ -104,6 +109,24 @@ func (r *DynamicClientRegistrar) SetStore(store DCRCredentialsStore) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.store = store
+}
+
+// SetIntegrityKey derives the MAC key for persisted credentials from the
+// instance session key. Without a key the registrar neither loads nor saves.
+func (r *DynamicClientRegistrar) SetIntegrityKey(sessionKey string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.integrityKey = deriveDCRIntegrityKey(sessionKey)
+}
+
+// dcrStorageKey returns the per-instance storage key (provider URL plus a hash
+// of the registration request body).
+func (r *DynamicClientRegistrar) dcrStorageKey() (string, error) {
+	body, err := r.buildRegistrationRequest()
+	if err != nil {
+		return "", err
+	}
+	return dcrStorageKeyFor(r.providerURL, body), nil
 }
 
 // EffectiveTokenEndpointAuthMethod returns the token-endpoint auth method that
@@ -432,25 +455,60 @@ func (r *DynamicClientRegistrar) credentialsFilePath() string {
 }
 
 // loadCredentialsFromStore loads client credentials from the configured storage backend
-// Falls back to legacy file-based loading if no store is configured
+// Falls back to legacy file-based loading if no store is configured.
+// A record without a valid MAC for this instance's storage key is ignored.
 func (r *DynamicClientRegistrar) loadCredentialsFromStore(ctx context.Context) (*ClientRegistrationResponse, error) {
-	// Use store if available
-	if r.store != nil {
-		return r.store.Load(ctx, r.providerURL)
+	r.mu.RLock()
+	macKey := r.integrityKey
+	r.mu.RUnlock()
+	if macKey == nil {
+		r.logger.Debugf("No integrity key available, not loading persisted DCR credentials")
+		return nil, nil
 	}
-	// Fallback to legacy file-based loading
-	return r.loadCredentials()
+	key, err := r.dcrStorageKey()
+	if err != nil {
+		return nil, err
+	}
+
+	var resp *ClientRegistrationResponse
+	if r.store != nil {
+		resp, err = r.store.Load(ctx, key)
+	} else {
+		resp, err = r.loadCredentials()
+	}
+	if err != nil || resp == nil {
+		return nil, err
+	}
+	if !verifyDCRRecord(macKey, key, resp) {
+		r.logger.Info("Ignoring unauthenticated persisted DCR credentials, registering a new client")
+		return nil, nil
+	}
+	return resp, nil
 }
 
 // saveCredentialsToStore persists client credentials to the configured storage backend
-// Falls back to legacy file-based saving if no store is configured
+// Falls back to legacy file-based saving if no store is configured.
+// Nothing is persisted without an integrity key.
 func (r *DynamicClientRegistrar) saveCredentialsToStore(ctx context.Context, resp *ClientRegistrationResponse) error {
-	// Use store if available
-	if r.store != nil {
-		return r.store.Save(ctx, r.providerURL, resp)
+	r.mu.RLock()
+	macKey := r.integrityKey
+	r.mu.RUnlock()
+	if macKey == nil {
+		r.logger.Debugf("No integrity key available, not persisting DCR credentials")
+		return nil
 	}
-	// Fallback to legacy file-based saving
-	return r.saveCredentials(resp)
+	key, err := r.dcrStorageKey()
+	if err != nil {
+		return err
+	}
+	sealed, err := sealDCRRecord(macKey, key, resp)
+	if err != nil {
+		return err
+	}
+	if r.store != nil {
+		return r.store.Save(ctx, key, sealed)
+	}
+	return r.saveCredentials(sealed)
 }
 
 // saveCredentials persists client credentials to a file (legacy method)
@@ -462,8 +520,7 @@ func (r *DynamicClientRegistrar) saveCredentials(resp *ClientRegistrationRespons
 		return fmt.Errorf("failed to marshal credentials: %w", err)
 	}
 
-	// Write with restrictive permissions (owner read/write only)
-	if err := os.WriteFile(filePath, data, 0600); err != nil {
+	if err := dcrstorage.WriteFileAtomic(filePath, data); err != nil {
 		return fmt.Errorf("failed to write credentials file: %w", err)
 	}
 
@@ -475,8 +532,7 @@ func (r *DynamicClientRegistrar) saveCredentials(resp *ClientRegistrationRespons
 func (r *DynamicClientRegistrar) loadCredentials() (*ClientRegistrationResponse, error) {
 	filePath := r.credentialsFilePath()
 
-	// #nosec G304 -- path is constructed from trusted config values via credentialsFilePath()
-	data, err := os.ReadFile(filePath)
+	data, err := dcrstorage.ReadRegularFile(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil // No credentials file exists
