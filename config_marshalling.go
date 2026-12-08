@@ -94,6 +94,7 @@ func (c Config) configToMap() map[string]interface{} {
 	result["clientAssertionAlg"] = c.ClientAssertionAlg
 	result["clientAssertionKeyPath"] = c.ClientAssertionKeyPath
 	result["perSourceLoginRateLimit"] = c.PerSourceLoginRateLimit
+	result["trustedProxies"] = c.TrustedProxies
 	result["enableBearerAuth"] = c.EnableBearerAuth
 	result["bearerIdentifierClaim"] = c.BearerIdentifierClaim
 	result["stripAuthorizationHeader"] = c.StripAuthorizationHeader
