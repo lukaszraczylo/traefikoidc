@@ -73,7 +73,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to the backend. Backends on those paths no longer receive them.
 - **Session cookie chunks are bound to one save.** Chunks of different saves
   could be combined. Every chunk now carries a save id and a digest of the
-  full payload, and a mismatch rejects the session. Decompression above the
+  full payload, and chunks with different stamps reject the session. Decompression above the
   size cap now fails instead of truncating. Existing sessions stay valid:
   cookies without the stamp pass the gzip checksum until they expire
   (`sessionMaxAge`). During a rolling upgrade, an older replica ignores the

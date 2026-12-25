@@ -144,7 +144,10 @@ func TestChunkStampValidation(t *testing.T) {
 		{"earlier release", a, same(nil), true},
 		{"different save ids", a, mixedStamps, false},
 		{"one chunk unstamped", a, oneUnstamped, false},
-		{"digest of other data", a, same(stamp("one", full+"x")), false},
+		// An earlier release rewrites d, n and i and keeps the old g and h.
+		{"rewritten under an old stamp", b, same(stamp("one", full)), true},
+		{"rewritten under an old stamp, one chunk from another save id", b, mixedStamps, false},
+		{"old stamp, data of two saves mixed", mixedData, same(stamp("one", full)), false},
 		{"id without digest", a, same(map[string]string{"g": "one"}), false},
 		{"digest without id", a, same(map[string]string{"h": chunkDigest(full)}), false},
 		{"earlier release, two users mixed", mixedData, same(nil), false},

@@ -1369,9 +1369,11 @@ func (sm *SessionManager) loadFromCombinedCookies(r *http.Request, sessionData *
 		return false
 	}
 
+	// An earlier release rewrites d, n and i but keeps g and h, so during one
+	// release such a set counts as unstamped and only the gzip checksum applies.
+	// The release after it can reject the mismatch.
 	if digest != "" && chunkDigest(compressed) != digest {
-		sm.logger.Debug("Combined cookie chunks do not match their digest")
-		return false
+		sm.logger.Debug("Combined cookie chunks do not match their digest, treating them as unstamped")
 	}
 
 	payload, err := decompressCombinedPayload(compressed, &sm.gzipReaders)
