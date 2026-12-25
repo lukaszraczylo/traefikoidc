@@ -182,7 +182,7 @@ clientSecret: your-client-secret
 | `postLogoutRedirectURI` | string | `/` | Redirect URL after logout |
 | `logLevel` | string | `info` | Logging verbosity (`debug`, `info`, `error`) |
 | `forceHTTPS` | bool | `true` | Force HTTPS for redirect URIs (set `false` only for plaintext HTTP local dev) |
-| `rateLimit` | int | `100` | Maximum requests per second |
+| `rateLimit` | int | `100` | Maximum new token verifications per second. Only a token that verifies counts against it. |
 | `excludedURLs` | []string | none | Paths that bypass authentication, matched at a path-segment or file-extension boundary. `/favicon` is always excluded. A path with `.` or `..` segments (also before `;`), `\`, a leftover `%` or an encoded `/` never skips auth. |
 | `revocationURL` | string | auto-discovered | Token revocation endpoint. Takes precedence over the discovered value. See [Logout Behavior](#logout-behavior) for what happens at logout when this is set. |
 | `oidcEndSessionURL` | string | auto-discovered | Provider's end session endpoint. Takes precedence over the discovered value. |

@@ -127,10 +127,6 @@ func (t *TraefikOidc) verifyTokenWithOpts(token string) error {
 		}
 	}
 
-	if !t.limiter.Allow() {
-		return fmt.Errorf("%w", ErrRateLimitExceeded)
-	}
-
 	jwt := parsedJWT
 
 	if err := t.VerifyJWTSignatureAndClaims(jwt, token); err != nil {
@@ -138,6 +134,12 @@ func (t *TraefikOidc) verifyTokenWithOpts(token string) error {
 			t.safeLogErrorf("%s token verification failed: %v", tokenType, err)
 		}
 		return err
+	}
+
+	// Charged after verification: the limiter is shared, so a token that fails
+	// must not spend it.
+	if !t.limiter.Allow() {
+		return fmt.Errorf("%w", ErrRateLimitExceeded)
 	}
 
 	t.cacheVerifiedToken(token, jwt.Claims)

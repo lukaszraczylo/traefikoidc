@@ -51,6 +51,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   process and removes only expired ones. When a store is full and no shared
   backend takes the record, the middleware refuses every login and token made
   up to that moment. Users then sign in again.
+- **Forged bearer tokens no longer drain the verification rate limit.** The
+  limiter was charged before the signature check, so invalid tokens caused
+  `401` for valid ones. It now counts only tokens that verify. The per-source
+  failure limit also holds for concurrent requests: one source runs at most
+  `bearerFailureThreshold` uncached verifications at once, and the rest wait.
 - **Anonymous front-channel logout requests cannot remove logout records.**
   A flood from many addresses pushed out the records of other users. A full
   quota now refuses the new record with `503` instead. A request with the

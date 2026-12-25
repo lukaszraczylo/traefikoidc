@@ -30,6 +30,7 @@
 package traefikoidc
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -423,7 +424,9 @@ type bearerFailureTracker struct {
 type bearerFailureEntry struct {
 	firstFailureAt time.Time
 	penaltyUntil   time.Time
+	wake           chan struct{} // closed when a verification slot frees
 	count          int
+	inflight       int
 }
 
 // defaultBearerEntrySweepThreshold is the map size above which recordFailure
@@ -468,6 +471,70 @@ func (b *bearerFailureTracker) blocked(ip string) (bool, time.Duration) {
 	return false, 0
 }
 
+// acquire reserves a verification slot for ip and reports whether it got one.
+// It waits while the verifications in flight could fill the penalty box, so a
+// burst cannot run ahead of the failure count. Each true needs one release.
+func (b *bearerFailureTracker) acquire(ctx context.Context, ip string) (bool, time.Duration) {
+	if b == nil || ip == "" {
+		return true, 0
+	}
+	for {
+		b.mu.Lock()
+		now := time.Now()
+		e, ok := b.entries[ip]
+		if !ok {
+			b.sweepLocked(now)
+			e = &bearerFailureEntry{firstFailureAt: now}
+			b.entries[ip] = e
+		}
+		if now.Before(e.penaltyUntil) {
+			retryAfter := e.penaltyUntil.Sub(now)
+			b.mu.Unlock()
+			return false, retryAfter
+		}
+		failures := e.count
+		if now.Sub(e.firstFailureAt) > b.window {
+			failures = 0
+		}
+		if e.inflight == 0 || failures+e.inflight < b.threshold {
+			e.inflight++
+			b.mu.Unlock()
+			return true, 0
+		}
+		if e.wake == nil {
+			e.wake = make(chan struct{})
+		}
+		wake := e.wake
+		b.mu.Unlock()
+		select {
+		case <-wake:
+		case <-ctx.Done():
+			return false, 0
+		}
+	}
+}
+
+// release frees a slot taken by acquire.
+func (b *bearerFailureTracker) release(ip string) {
+	if b == nil || ip == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e, ok := b.entries[ip]
+	if !ok {
+		return
+	}
+	e.inflight--
+	if e.wake != nil {
+		close(e.wake)
+		e.wake = nil
+	}
+	if e.inflight == 0 && e.count == 0 && e.penaltyUntil.IsZero() {
+		delete(b.entries, ip)
+	}
+}
+
 // recordFailure increments the failure counter for the given IP and trips
 // the penalty box once threshold-within-window is exceeded.
 func (b *bearerFailureTracker) recordFailure(ip string) {
@@ -477,6 +544,22 @@ func (b *bearerFailureTracker) recordFailure(ip string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := time.Now()
+	b.sweepLocked(now)
+	e, ok := b.entries[ip]
+	if !ok {
+		e = &bearerFailureEntry{firstFailureAt: now}
+		b.entries[ip] = e
+	} else if now.Sub(e.firstFailureAt) > b.window {
+		e.firstFailureAt, e.penaltyUntil, e.count = now, time.Time{}, 0
+	}
+	e.count++
+	if e.count >= b.threshold {
+		e.penaltyUntil = now.Add(b.penalty)
+	}
+}
+
+// sweepLocked bounds the map. Caller holds b.mu.
+func (b *bearerFailureTracker) sweepLocked(now time.Time) {
 	// Bound per-IP map growth (R117): entries for source IPs that fail once
 	// and never return were never removed. Sweep stale entries (no active
 	// penalty box, too old to matter) once the map grows past a nominal
@@ -503,7 +586,7 @@ func (b *bearerFailureTracker) recordFailure(ip string) {
 	if len(b.entries) > b.nextSweepAt {
 		cutoff := now.Add(-(b.window + b.penalty))
 		for k, e := range b.entries {
-			if e.penaltyUntil.Before(cutoff) && now.Sub(e.firstFailureAt) > b.window {
+			if e.inflight == 0 && e.penaltyUntil.Before(cutoff) && now.Sub(e.firstFailureAt) > b.window {
 				delete(b.entries, k)
 			}
 		}
@@ -513,15 +596,6 @@ func (b *bearerFailureTracker) recordFailure(ip string) {
 			next = defaultBearerEntrySweepThreshold
 		}
 		b.nextSweepAt = next
-	}
-	e, ok := b.entries[ip]
-	if !ok || now.Sub(e.firstFailureAt) > b.window {
-		e = &bearerFailureEntry{firstFailureAt: now}
-		b.entries[ip] = e
-	}
-	e.count++
-	if e.count >= b.threshold {
-		e.penaltyUntil = now.Add(b.penalty)
 	}
 }
 
@@ -714,11 +788,11 @@ func (t *TraefikOidc) handleBearerRequest(rw http.ResponseWriter, req *http.Requ
 	// (NAT, LB, one IPv6 /64) then cannot lock out its legitimate clients,
 	// while unknown tokens still skip verification and introspection.
 	admitted := false
+	cached := t.bearerHasCachedVerdict(req)
 	if blocked, retryAfter := t.bearerFailureTracker.blocked(ip); blocked {
-		if !t.bearerHasCachedVerdict(req) {
+		if !cached {
 			// Carry the actual remaining penalty (diverges from the configured
 			// default on clock-skew, partial-window expiry) so writeBearerError
-			// emits the true Retry-After rather than the full penalty.
 			throttled := newBearerError(bearerErrThrottled, "ip in penalty box")
 			throttled.retryAfter = retryAfter
 			t.writeBearerError(rw, req, throttled)
@@ -727,82 +801,11 @@ func (t *TraefikOidc) handleBearerRequest(rw http.ResponseWriter, req *http.Requ
 		admitted = true
 	}
 
-	token, ok := detectBearerToken(req)
-	if !ok {
-		t.bearerRecordFailure(ip, admitted)
-		t.writeBearerError(rw, req, newBearerError(bearerErrInvalidRequest, "missing or empty bearer token"))
-		return
-	}
-	if len(token) > AccessTokenConfig.MaxLength {
-		t.bearerRecordFailure(ip, admitted)
-		t.writeBearerError(rw, req, newBearerError(bearerErrInvalidToken, "token exceeds max length"))
-		return
-	}
-	// Determine whether this is genuinely a JWT. RFC 7662 token
-	// introspection covers opaque access tokens; when the operator
-	// requires live introspection (requireTokenIntrospection, whose
-	// documented purpose is exactly opaque-token support via
-	// client_secret_basic), introspect the opaque token on the bearer
-	// path instead of rejecting it — the session path already does
-	// (validateOpaqueToken). Previously the JWT-shape gate ran before
-	// the introspection branch, so every opaque token got a 401 even
-	// with introspection on (R159).
-	//
-	// A token is only treated as a JWT when it has exactly two dots AND
-	// its header actually parses as a JOSE header. Dot count alone is
-	// insufficient: an opaque token that coincidentally contains exactly
-	// two dots used to be routed onto the JWT path and rejected even
-	// under requireTokenIntrospection (header parse would fail) — it must
-	// instead be introspected like any other opaque token (R166).
-	isJWT := joseHeaderWellFormed(token)
-	if !isJWT {
-		if t.requireTokenIntrospection {
-			p, bErr := t.buildPrincipalFromOpaqueIntrospection(token)
-			if bErr != nil {
-				if bErr.kind != bearerErrIntrospectionUnavailable {
-					t.bearerRecordFailure(ip, admitted)
-				}
-				t.writeBearerError(rw, req, bErr)
-				return
-			}
-			t.bearerRecordSuccess(ip, admitted)
-			if t.logger != nil {
-				t.logger.Debugf("bearer auth success (introspected opaque): identifier_hash=%s path=%s",
-					hashIdentifierForLog(p.Identifier), req.URL.Path)
-			}
-			t.forwardAuthorized(rw, req, p)
-			return
-		}
-		t.bearerRecordFailure(ip, admitted)
-		t.writeBearerError(rw, req, newBearerError(bearerErrInvalidToken, "token is not a valid JWT"))
-		return
-	}
-
-	// Structurally a JWT: enforce the alg/kid policy EARLY (before the
-	// cached fast-path in buildPrincipalFromBearerToken can short-circuit
-	// on a prior positive verdict). Without this pin an alg=none or
-	// oversized-kid token that had been cached as verified would sail
-	// through without re-checking.
-	if bErr := parseBearerJOSEHeader(token); bErr != nil {
-		t.bearerRecordFailure(ip, admitted)
-		t.writeBearerError(rw, req, bErr)
-		return
-	}
-
-	p, bErr := t.buildPrincipalFromBearerToken(token)
+	p, bErr := t.authenticateBearer(req, ip, cached, admitted)
 	if bErr != nil {
-		// Count only authentication failures (401/403) toward the per-IP
-		// throttle. An introspection outage (503) is infrastructure, not a
-		// client failure; recording it would trip a 429 penalty that a
-		// single success can't clear even after the endpoint recovers.
-		if bErr.kind != bearerErrIntrospectionUnavailable {
-			t.bearerRecordFailure(ip, admitted)
-		}
 		t.writeBearerError(rw, req, bErr)
 		return
 	}
-
-	t.bearerRecordSuccess(ip, admitted)
 	if t.logger != nil {
 		t.logger.Debugf("bearer auth success: identifier_hash=%s path=%s",
 			hashIdentifierForLog(p.Identifier), req.URL.Path)
@@ -810,9 +813,55 @@ func (t *TraefikOidc) handleBearerRequest(rw http.ResponseWriter, req *http.Requ
 	t.forwardAuthorized(rw, req, p)
 }
 
-// buildPrincipalFromBearerToken runs the full bearer verification pipeline
-// described in spec §7.3 and returns a principal ready for forwardAuthorized.
-// Returns a typed *bearerError on failure so the caller can map to status.
+// authenticateBearer verifies the request's bearer token and counts the
+// outcome against its source. A token without a cached verdict holds a slot of
+// that source until the outcome is counted.
+func (t *TraefikOidc) authenticateBearer(req *http.Request, ip string, cached, admitted bool) (*principal, *bearerError) {
+	if !cached && !admitted {
+		ok, retryAfter := t.bearerFailureTracker.acquire(req.Context(), ip)
+		if !ok {
+			throttled := newBearerError(bearerErrThrottled, "ip in penalty box")
+			throttled.retryAfter = retryAfter
+			return nil, throttled
+		}
+		defer t.bearerFailureTracker.release(ip)
+	}
+
+	token, ok := detectBearerToken(req)
+	if !ok {
+		t.bearerRecordFailure(ip, admitted)
+		return nil, newBearerError(bearerErrInvalidRequest, "missing or empty bearer token")
+	}
+	if len(token) > AccessTokenConfig.MaxLength {
+		t.bearerRecordFailure(ip, admitted)
+		return nil, newBearerError(bearerErrInvalidToken, "token exceeds max length")
+	}
+
+	var p *principal
+	var bErr *bearerError
+	switch {
+	case joseHeaderWellFormed(token):
+		if bErr = parseBearerJOSEHeader(token); bErr != nil {
+			t.bearerRecordFailure(ip, admitted)
+			return nil, bErr
+		}
+		p, bErr = t.buildPrincipalFromBearerToken(token)
+	case t.requireTokenIntrospection:
+		p, bErr = t.buildPrincipalFromOpaqueIntrospection(token)
+	default:
+		bErr = newBearerError(bearerErrInvalidToken, "token is not a valid JWT")
+	}
+	if bErr != nil {
+		if bErr.kind != bearerErrIntrospectionUnavailable {
+			t.bearerRecordFailure(ip, admitted)
+		}
+		return nil, bErr
+	}
+
+	t.bearerRecordSuccess(ip, admitted)
+	return p, nil
+}
+
 func (t *TraefikOidc) buildPrincipalFromBearerToken(token string) (*principal, *bearerError) {
 	if err := t.verifyTokenWithOpts(token); err != nil {
 		return nil, newBearerError(bearerErrInvalidToken, "token verification failed: "+err.Error())
