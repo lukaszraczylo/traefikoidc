@@ -738,6 +738,7 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			// identity headers so X-Forwarded-User / X-User-Groups etc.
 			// on a public endpoint can't be trusted downstream (R102).
 			t.stripOwnedHeaders(req)
+			t.stripSessionCookies(req)
 			t.next.ServeHTTP(downstreamWriter(rw), req)
 		case bypassReasonSSE, bypassReasonWebSocket:
 			// Skip the OIDC redirect dance (clients can't follow it
@@ -756,6 +757,8 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 				t.sendErrorResponse(rw, req, msg, status)
 				return
 			}
+			// The session check above needs the cookies.
+			t.stripSessionCookies(req)
 			t.next.ServeHTTP(downstreamWriter(rw), req)
 		case bypassReasonOptions:
 			// Only reached when AllowUnauthenticatedPreflight is true
@@ -769,6 +772,7 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			// status and headers but discards the body; a browser never
 			// reads a preflight body, so real CORS answers keep working.
 			t.stripOwnedHeaders(req)
+			t.stripSessionCookies(req)
 			t.next.ServeHTTP(&optionsPreflightWriter{ResponseWriter: downstreamWriter(rw)}, req)
 		default:
 			t.next.ServeHTTP(downstreamWriter(rw), req)
@@ -1579,23 +1583,30 @@ func (t *TraefikOidc) forwardAuthorized(rw http.ResponseWriter, req *http.Reques
 
 	t.applyHeaderTemplates(req, p)
 
-	// Strip OIDC session cookies before forwarding to the backend to prevent
-	// HTTP 431 "Request Header Fields Too Large" errors (GitHub issue #122).
-	if t.stripAuthCookies && t.sessionManager != nil {
-		prefix := t.sessionManager.GetCookiePrefix()
-		filtered := make([]*http.Cookie, 0, len(req.Cookies()))
-		for _, c := range req.Cookies() {
-			if !strings.HasPrefix(c.Name, prefix) {
-				filtered = append(filtered, c)
-			}
-		}
-		req.Header.Del("Cookie")
-		for _, c := range filtered {
-			req.AddCookie(c)
-		}
-	}
+	t.stripSessionCookies(req)
 
 	t.logger.Debugf("Request authorized for user %s (source=%d), forwarding to next handler", p.Identifier, p.Source)
 
 	t.next.ServeHTTP(downstreamWriter(rw), req)
+}
+
+// stripSessionCookies removes this middleware's cookies from a request before
+// it is forwarded, when stripAuthCookies is set. Large session cookies also
+// make backends answer 431 (#122).
+func (t *TraefikOidc) stripSessionCookies(req *http.Request) {
+	if !t.stripAuthCookies || t.sessionManager == nil {
+		return
+	}
+	prefix := t.sessionManager.GetCookiePrefix()
+	// Leave the Cookie header as received when it holds no session cookie.
+	if !strings.Contains(strings.Join(req.Header["Cookie"], ";"), prefix) {
+		return
+	}
+	cookies := req.Cookies()
+	req.Header.Del("Cookie")
+	for _, c := range cookies {
+		if !strings.HasPrefix(c.Name, prefix) {
+			req.AddCookie(c)
+		}
+	}
 }

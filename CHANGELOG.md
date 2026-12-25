@@ -14,6 +14,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   segment (also before `;`), an empty name before `;`, `\`, a leftover `%`
   or an encoded `/` now needs authentication. This also applies to harmless
   paths such as `/public/./page`.
+- **`stripAuthCookies` applies to every forwarded request.** Excluded paths,
+  SSE, WebSocket and CORS preflight requests still carried the session cookies
+  to the backend. Backends on those paths no longer receive them.
 - **Session cookie chunks are bound to one save.** Chunks of different saves
   could be combined. Every chunk now carries a save id and a digest of the
   full payload, and a mismatch rejects the session. Decompression above the
