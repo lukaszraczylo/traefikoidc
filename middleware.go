@@ -210,7 +210,7 @@ func (t *TraefikOidc) shouldBypassAuth(req *http.Request) (bool, string) {
 	if t.isTMBPath(req.URL.Path) {
 		return false, ""
 	}
-	if t.determineExcludedURL(req.URL.Path) {
+	if !ambiguousPath(req.URL) && t.determineExcludedURL(req.URL.Path) {
 		return true, bypassReasonExcluded
 	}
 	// The released behavior requires authentication for every OPTIONS
@@ -285,6 +285,15 @@ var identityHeaders = []string{
 func stripIdentityHeaders(req *http.Request) {
 	for _, h := range identityHeaders {
 		req.Header.Del(h)
+	}
+}
+
+// stripOwnedHeaders removes inbound identity and configured headers from a
+// request that is forwarded without authentication.
+func (t *TraefikOidc) stripOwnedHeaders(req *http.Request) {
+	stripIdentityHeaders(req)
+	for name := range t.headerTemplates {
+		dropInboundTemplated(req, name)
 	}
 }
 
@@ -682,7 +691,7 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			// These are public paths; still strip any client-forged
 			// identity headers so X-Forwarded-User / X-User-Groups etc.
 			// on a public endpoint can't be trusted downstream (R102).
-			stripIdentityHeaders(req)
+			t.stripOwnedHeaders(req)
 			t.next.ServeHTTP(downstreamWriter(rw), req)
 		case bypassReasonSSE, bypassReasonWebSocket:
 			// Skip the OIDC redirect dance (clients can't follow it
@@ -710,7 +719,7 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			// unauthenticated path (FIX-02). optionsPreflightWriter forwards
 			// status and headers but discards the body; a browser never
 			// reads a preflight body, so real CORS answers keep working.
-			stripIdentityHeaders(req)
+			t.stripOwnedHeaders(req)
 			t.next.ServeHTTP(&optionsPreflightWriter{ResponseWriter: downstreamWriter(rw)}, req)
 		default:
 			t.next.ServeHTTP(downstreamWriter(rw), req)

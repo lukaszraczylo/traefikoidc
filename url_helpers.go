@@ -19,6 +19,23 @@ import (
 // generic per-endpoint log line (FIX-26; see CHANGELOG.md).
 var ErrDiscoveredEndpointSchemeDowngrade = errors.New("discovered endpoint uses plaintext http while the provider is https; refusing scheme downgrade")
 
+// ambiguousPath reports whether an upstream can resolve u to another resource
+// than the one matched here: servlet containers drop ";param" before they
+// resolve dot segments, others treat "\" as a separator, decode a second time or
+// keep "%2F" inside one segment. Such a path must never skip authentication.
+func ambiguousPath(u *url.URL) bool {
+	if strings.ContainsAny(u.Path, `\%`) || strings.Contains(strings.ToLower(u.RawPath), "%2f") {
+		return true
+	}
+	for _, segment := range strings.Split(u.Path, "/") {
+		name, _, hasParam := strings.Cut(segment, ";")
+		if name == "." || name == ".." || (hasParam && name == "") {
+			return true
+		}
+	}
+	return false
+}
+
 // determineExcludedURL checks if a URL path should bypass OIDC authentication.
 // It compares the request path against configured excluded URL prefixes.
 // Parameters:

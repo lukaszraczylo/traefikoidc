@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **Authentication bypass on excluded paths (GHSA-cmqq-2cp6-g7x9).** A path
+  such as `/favicon/..%3b/admin` matched an excluded prefix, but some
+  upstreams resolve it to a protected resource. A path with a `.` or `..`
+  segment (also before `;`), an empty name before `;`, `\`, a leftover `%`
+  or an encoded `/` now needs authentication. This also applies to harmless
+  paths such as `/public/./page`.
+- A request that skips authentication (excluded path or CORS preflight) no
+  longer forwards a client value for a header named in `headers`.
+
 ### Added
 
 - **`tmbSessionURL` (default unset).** Token-mediating backend endpoint for
