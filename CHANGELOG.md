@@ -14,6 +14,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   segment (also before `;`), an empty name before `;`, `\`, a leftover `%`
   or an encoded `/` now needs authentication. This also applies to harmless
   paths such as `/public/./page`.
+- **A cross-site request no longer logs a user out.** A link or redirect on
+  another site ended the session. A request to `logoutURL` with
+  `Sec-Fetch-Site: cross-site` now gets `403`. A logout link on another site,
+  such as an identity provider portal, stops working. Use front-channel or
+  back-channel logout for that case. Requests without the header still work.
 - **`stripAuthCookies` applies to every forwarded request.** Excluded paths,
   SSE, WebSocket and CORS preflight requests still carried the session cookies
   to the backend. Backends on those paths no longer receive them.

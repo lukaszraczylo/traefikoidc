@@ -468,6 +468,13 @@ func createStringMap(keys []string) map[string]struct{} {
 // It handles potential errors during session retrieval or clearing.
 func (t *TraefikOidc) handleLogout(rw http.ResponseWriter, req *http.Request) {
 	t.logger.Debug("Processing logout request")
+	// SameSite=Lax cookies travel with a top-level GET from another site, so
+	// any page could end the session. A request without the header passes.
+	if req.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		t.logger.Infof("Refused a cross-site logout request")
+		t.sendErrorResponse(rw, req, "Cross-site logout request refused. Open the logout link from this application.", http.StatusForbidden)
+		return
+	}
 	session, err := t.sessionManager.GetSession(req)
 	if err != nil {
 		t.logger.Errorf("Error getting session: %v", err)

@@ -108,7 +108,7 @@ Full reference in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | Parameter | Default | Purpose |
 |-----------|---------|---------|
 | `forceHTTPS` | `true` | Forces `https://` in redirect URIs. Leave at default behind any TLS-terminating LB (AWS ALB, GCP LB, Azure App Gateway). Set `false` only for plaintext HTTP local dev. |
-| `logoutURL` | `callbackURL + "/logout"` | RP-initiated logout path. |
+| `logoutURL` | `callbackURL + "/logout"` | RP-initiated logout path. Cross-site requests get `403`, see [Logout Behavior](docs/CONFIGURATION.md#logout-behavior). |
 | `postLogoutRedirectURI` | `/` | Where to send users after logout. |
 | `scopes` | appended to `openid profile email` | Extra OAuth scopes. Set `overrideScopes: true` to replace defaults. |
 | `extraAuthParams` | none | Map of extra query parameters appended to the authorization request (e.g. `screen_hint: signup`, `login_hint`, `ui_locales`, `prompt`). Plugin-managed params (`client_id`, `state`, `nonce`, `redirect_uri`, `code_challenge`, `scope`, `response_type`, …) cannot be overridden. |

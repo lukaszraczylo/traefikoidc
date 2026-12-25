@@ -233,6 +233,20 @@ also revokes the session's tokens.
    that origin was recorded. The provider then decides where to send the
    user.
 
+The plugin refuses a request to `logoutURL` that the browser marks
+`Sec-Fetch-Site: cross-site` with `403`, so that another site cannot log a
+user out. Requests without the header still work.
+
+This also refuses a legitimate link from another site, for example an identity
+provider portal or an application on a different registrable domain:
+
+- For logout that the identity provider starts, configure
+  `frontchannelLogoutURL` or `backchannelLogoutURL` at the provider. These
+  paths accept cross-site requests. Do not register `logoutURL` there.
+- From another application, link to a page of this application that holds the
+  logout link. Hosts under the same registrable domain count as `same-site`
+  and can link to `logoutURL` directly.
+
 ### TLS Termination at Load Balancer
 
 `forceHTTPS` defaults to `true`, so redirect URIs always use `https://`. This is
