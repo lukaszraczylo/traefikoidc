@@ -3,6 +3,7 @@ package traefikoidc
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,23 +45,29 @@ type logoutCounter interface {
 	CutoffTTL(user string, ttl time.Duration) time.Duration
 }
 
-// logoutNames are the names a later request can show for the user: the session
-// identifier, and the sub of each JWT for bearer requests.
-type logoutNames struct {
-	identifier string
-	subjects   []string
-}
-
-func (n *logoutNames) add(sub string) {
-	if sub == "" {
-		return
-	}
-	for _, held := range n.subjects {
-		if held == sub {
-			return
+// sessionUser names the user of a session for the cutoff: the sub of its ID
+// token. Without one it is the identifier, qualified by its claim, because
+// routes can read it from different claims.
+func (t *TraefikOidc) sessionUser(session *SessionData) (string, string) {
+	if t.extractClaimsFunc != nil && session.GetIDToken() != "" {
+		claims, err := session.GetIDTokenClaims(t.extractClaimsFunc)
+		if sub, ok := claims["sub"].(string); err == nil && ok && sub != "" {
+			return "session-sub", sub
 		}
 	}
-	n.subjects = append(n.subjects, sub)
+	return "session-id:" + strconv.Quote(t.userIdentifierClaim), session.GetUserIdentifier()
+}
+
+func addSubject(subs []string, sub string) []string {
+	if sub == "" {
+		return subs
+	}
+	for _, held := range subs {
+		if held == sub {
+			return subs
+		}
+	}
+	return append(subs, sub)
 }
 
 // tokenOwner is what a bearer request with a token shows.
@@ -88,9 +95,11 @@ func (t *TraefikOidc) tokenOwner(token string) tokenOwner {
 
 // recordLogout ends the session's login and revokes its tokens.
 func (t *TraefikOidc) recordLogout(session *SessionData, tokens []string) {
-	names := logoutNames{identifier: session.GetUserIdentifier()}
+	kind, name := t.sessionUser(session)
+	var subjects []string
 	ttl := t.invalidationTTL()
-	notBefore := time.Now().Unix()
+	now := time.Now().Unix()
+	notBefore := now // for bearer tokens, which carry the provider's time
 	for _, token := range tokens {
 		if token == "" {
 			continue
@@ -100,17 +109,14 @@ func (t *TraefikOidc) recordLogout(session *SessionData, tokens []string) {
 		}
 		if jwt, err := parseJWT(token); err == nil {
 			sub, _ := jwt.Claims["sub"].(string)
-			names.add(sub)
+			subjects = addSubject(subjects, sub)
 		}
 	}
 
-	user := names.identifier
-	if len(names.subjects) > 0 {
-		user = names.subjects[0]
-	}
+	user := kind + "|" + name
 	counter, ok := t.sessionInvalidationCache.(logoutCounter)
 	sum := sha256.Sum256([]byte(strings.Join(tokens, "\n")))
-	if !ok || user == "" || counter.AdmitLogout(user, hex.EncodeToString(sum[:]), ttl) {
+	if !ok || name == "" || counter.AdmitLogout(user, hex.EncodeToString(sum[:]), ttl) {
 		t.markSessionLoggedOut(session)
 		for _, token := range tokens {
 			if token != "" {
@@ -129,7 +135,7 @@ func (t *TraefikOidc) recordLogout(session *SessionData, tokens []string) {
 		if owner.iat > notBefore {
 			notBefore = owner.iat
 		}
-		names.add(owner.sub)
+		subjects = addSubject(subjects, owner.sub)
 		// A bearer token that shows no sub escapes the cutoff.
 		if owner.sub == "" && owner.bearer {
 			t.RevokeToken(token)
@@ -143,9 +149,11 @@ func (t *TraefikOidc) recordLogout(session *SessionData, tokens []string) {
 		return
 	}
 	ttl = counter.CutoffTTL(user, ttl)
-	t.logger.Infof("User %s has %d live logouts: ending every earlier login of this user", user, maxLogoutsPerUser)
-	t.setUserCutoff("id", names.identifier, notBefore, ttl)
-	for _, sub := range names.subjects {
+	t.logger.Infof("User %s has %d live logouts: ending every earlier login of this user", name, maxLogoutsPerUser)
+	// Login times are local, so a provider clock that runs ahead must not
+	// reach the session cutoff.
+	t.setUserCutoff(kind, name, now, ttl)
+	for _, sub := range subjects {
 		t.setUserCutoff("sub", sub, notBefore, ttl)
 	}
 }

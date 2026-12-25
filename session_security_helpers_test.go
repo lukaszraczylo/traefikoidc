@@ -31,6 +31,8 @@ type secIdP struct {
 	jwksDown  bool
 	subjects  bool // introspection names the user
 	issued    map[string]int64
+	sub       string        // sub claim, when it differs from user
+	ahead     time.Duration // how far the provider clock runs ahead
 }
 
 func newSecIdP(t *testing.T) *secIdP {
@@ -98,7 +100,10 @@ func randomHex(n int) string {
 func (p *secIdP) tokenLocked(t *testing.T, aud string, exp time.Time, extra map[string]any) string {
 	c := map[string]any{
 		"iss": p.srv.URL, "aud": aud, "sub": p.user, "email": p.user, "sid": "SID-" + p.user,
-		"iat": time.Now().Unix(), "exp": exp.Unix(), "jti": randomHex(16),
+		"iat": time.Now().Add(p.ahead).Unix(), "exp": exp.Unix(), "jti": randomHex(16),
+	}
+	if p.sub != "" {
+		c["sub"] = p.sub
 	}
 	if exp.Before(time.Now()) {
 		c["iat"] = exp.Add(-time.Hour).Unix()

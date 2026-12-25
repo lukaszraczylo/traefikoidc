@@ -1020,7 +1020,7 @@ func checkSessionGuard() (string, error) {
 		return "", fmt.Errorf("session invalidation cache does not count logouts")
 	}
 	for i := 0; i < 100; i++ {
-		counter.AdmitLogout("guard-user", fmt.Sprintf("held-%d", i), time.Hour)
+		counter.AdmitLogout("session-sub|guard-user", fmt.Sprintf("held-%d", i), time.Hour)
 	}
 	keep(do(home, "/oauth2/callback/logout", false))
 	jar = stolen
