@@ -347,14 +347,9 @@ func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.R
 	// Mirror the normal path's IdP-initiated logout check: this path forwards
 	// configured headers (often a shared proxy secret), so a logged-out cookie
 	// must not keep opening streams until the absolute session timeout.
-	if t.enableBackchannelLogout || t.enableFrontchannelLogout {
-		if idToken := session.GetIDToken(); idToken != "" {
-			sid, sub, _ := t.extractSessionInfo(idToken)
-			if t.isSessionInvalidated(sid, sub, t.sessionCreatedAtForInvalidation(idToken, session)) {
-				t.logger.Infof("User %s session invalidated via IdP-initiated logout (bypass)", userIdentifier)
-				return false, http.StatusUnauthorized
-			}
-		}
+	if t.loggedOutByIdP(session) {
+		t.logger.Infof("User %s session invalidated via IdP-initiated logout (bypass)", userIdentifier)
+		return false, http.StatusUnauthorized
 	}
 
 	// Enforce the user allowlist, mirroring the normal path's authorization

@@ -89,10 +89,10 @@ func randomHex(n int) string {
 func (p *secIdP) tokenLocked(t *testing.T, aud string, exp time.Time, extra map[string]any) string {
 	c := map[string]any{
 		"iss": p.srv.URL, "aud": aud, "sub": p.user, "email": p.user, "sid": "SID-" + p.user,
-		"iat": exp.Add(-time.Hour).Unix(), "exp": exp.Unix(), "jti": randomHex(16),
+		"iat": time.Now().Unix(), "exp": exp.Unix(), "jti": randomHex(16),
 	}
-	if c["iat"].(int64) > time.Now().Unix() {
-		c["iat"] = time.Now().Unix()
+	if exp.Before(time.Now()) {
+		c["iat"] = exp.Add(-time.Hour).Unix()
 	}
 	for k, v := range extra {
 		c[k] = v

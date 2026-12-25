@@ -731,39 +731,48 @@ func (t *TraefikOidc) buildSessionInvalidationKey(keyType, value string) string 
 	return fmt.Sprintf("session_invalidation:%s:%s", keyType, value)
 }
 
-// sessionCreatedAtForInvalidation returns the session creation time to use
-// for the backchannel/front-channel logout invalidation check. It prefers
-// the ID token's iat claim; when iat is absent, it falls back to the
-// session's own created_at (recorded at login) rather than time.Now().
-// Using time.Now() here meant a session whose ID token lacks iat was
-// always treated as created "now" (after any logout), so invalidation
-// never matched and IdP-initiated logout silently had no effect (R98).
+// sessionCreatedAtForInvalidation returns the login time to compare with IdP
+// logout records. It prefers the session's created_at, which refresh keeps: a
+// refreshed ID token has a new iat that postdates the logout. The iat is the
+// fallback for a session without created_at.
 func (t *TraefikOidc) sessionCreatedAtForInvalidation(idToken string, session *SessionData) time.Time {
+	if ca := session.getCreatedAtUnsafe(); ca > 0 {
+		return time.Unix(ca, 0)
+	}
 	if jwt, err := parseJWT(idToken); err == nil {
 		if iat, ok := jwt.Claims["iat"].(float64); ok {
 			return time.Unix(int64(iat), 0)
 		}
 	}
-	if ca := session.getCreatedAtUnsafe(); ca > 0 {
-		return time.Unix(ca, 0)
-	}
 	return time.Time{} // zero: treated as invalidated -> safe re-auth
 }
 
-// invalidationInputs returns sid, sub and the creation time for the IdP-logout
-// check from one parseJWT call, with the same results as extractSessionInfo
-// and sessionCreatedAtForInvalidation called separately.
+// invalidationInputs returns sid, sub and the login time for the IdP-logout
+// check, with the same results as extractSessionInfo and
+// sessionCreatedAtForInvalidation called separately.
 func (t *TraefikOidc) invalidationInputs(idToken string, session *SessionData) (sid, sub string, createdAt time.Time) {
+	createdAt = t.sessionCreatedAtForInvalidation(idToken, session)
 	jwt, err := parseJWT(idToken)
 	if err != nil {
-		return "", "", t.sessionCreatedAtForInvalidation("", session)
+		return "", "", createdAt
 	}
 	sid, _ = jwt.Claims["sid"].(string)
 	sub, _ = jwt.Claims["sub"].(string)
-	if iat, ok := jwt.Claims["iat"].(float64); ok {
-		return sid, sub, time.Unix(int64(iat), 0)
+	return sid, sub, createdAt
+}
+
+// loggedOutByIdP reports whether back-channel or front-channel logout covers
+// the session.
+func (t *TraefikOidc) loggedOutByIdP(session *SessionData) bool {
+	if !t.enableBackchannelLogout && !t.enableFrontchannelLogout {
+		return false
 	}
-	return sid, sub, t.sessionCreatedAtForInvalidation("", session)
+	idToken := session.GetIDToken()
+	if idToken == "" {
+		return false
+	}
+	sid, sub, createdAt := t.invalidationInputs(idToken, session)
+	return t.isSessionInvalidated(sid, sub, createdAt)
 }
 
 // extractSessionInfo extracts sid and sub from an ID token for session tracking

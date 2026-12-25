@@ -26,6 +26,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   of the cookie also kept working. The middleware now refuses a revoked refresh
   token and rejects every copy of a logged-out login. Without Redis, this
   applies only to the replica that handled the logout.
+- **A token refresh no longer evades back-channel or front-channel logout.**
+  The logout time was compared with the `iat` of the current ID token, which a
+  refresh renews. The middleware now compares it with the login time of the
+  session and checks before it refreshes.
 
 ### Added
 
