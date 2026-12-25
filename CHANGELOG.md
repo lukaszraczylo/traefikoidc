@@ -19,6 +19,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   can plant cookies with the same names. With the option, cookies use the
   `__Host-` prefix without a `Domain`, and repeated names are ignored. Without
   it, nothing changes.
+- **Outbound redirects are checked.** Requests to the provider followed any
+  redirect. Every hop now has the rules of a discovered endpoint, and a
+  redirect from https to http is refused. A request with client credentials
+  (token, revocation, introspection, registration) does not follow a redirect
+  to another host or port. A provider that relies on such a redirect needs its
+  final URL in the configuration or discovery document.
 - **A cross-site request no longer logs a user out.** A link or redirect on
   another site ended the session. A request to `logoutURL` with
   `Sec-Fetch-Site: cross-site` now gets `403`. A logout link on another site,

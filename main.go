@@ -415,6 +415,8 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 			return 60 * time.Second
 		}(),
 	}
+	t.httpClient = t.guardRedirects(t.httpClient)
+	t.tokenHTTPClient = t.guardRedirects(t.tokenHTTPClient)
 
 	// Log audience configuration
 	if config.Audience != "" && config.Audience != config.ClientID {

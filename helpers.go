@@ -180,6 +180,7 @@ func (t *TraefikOidc) exchangeTokens(ctx context.Context, grantType string, code
 			},
 			Jar: jar,
 		}
+		client = t.guardRedirects(client)
 	}
 
 	// Read tokenURL with RLock — needed as audience for private_key_jwt (RFC 7523 §3).

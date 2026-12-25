@@ -155,6 +155,7 @@ func main() {
 	runCheck("dcr-persist-authenticated", checkDCRPersistAuthenticatedUnderYaegi)
 	runCheck("dcr-flight-one-client-per-process", checkDCRFlightUnderYaegi)
 	runCheck("owned-header-spellings-and-trailers", checkOwnedHeaderSpellings)
+	runCheck("outbound-redirect-guard", checkRedirectGuardUnderYaegi)
 	// Last: it fills the shared revocation store.
 	runCheck("bearer-limits-and-full-revocation-store", checkBearerLimitsUnderYaegi)
 	fmt.Println("OK: all yaegi regression checks passed")
@@ -214,6 +215,47 @@ func checkOwnedHeaderSpellings() (string, error) {
 		}
 	default:
 		return "", errors.New("request not forwarded")
+	}
+	return "", nil
+}
+
+// checkRedirectGuardUnderYaegi redirects discovery to another host, once over
+// https (followed) and once down to http (refused).
+func checkRedirectGuardUnderYaegi() (string, error) {
+	for _, c := range []struct {
+		name     string
+		tls      bool
+		followed bool
+	}{{"https", true, true}, {"http", false, false}} {
+		var hits int32
+		target := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			atomic.AddInt32(&hits, 1)
+			_, _ = io.WriteString(w, "{}")
+		}))
+		if c.tls {
+			target.StartTLS()
+		} else {
+			target.Start()
+		}
+		front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL, http.StatusFound)
+		}))
+		cfg := oidc.CreateConfig()
+		cfg.ProviderURL = front.URL
+		cfg.ClientID, cfg.ClientSecret, cfg.CallbackURL = "client", "secret", "/callback"
+		cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
+		cfg.InsecureSkipVerify = true
+		h, err := newCheckHandler(cfg, "yaegi-redirect-"+c.name)
+		if err != nil {
+			return "", err
+		}
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "https://app.test/app", nil))
+		closeHandler(h)
+		front.Close()
+		target.Close()
+		if followed := atomic.LoadInt32(&hits) > 0; followed != c.followed {
+			return "", fmt.Errorf("%s redirect followed=%v, want %v", c.name, followed, c.followed)
+		}
 	}
 	return "", nil
 }

@@ -402,6 +402,17 @@ an `https://` `providerURL`, fix the discovery document (for example, a
 TLS-terminating proxy in front of the IdP that does not forward
 `X-Forwarded-Proto`) rather than relying on the plugin to relax the check.
 
+### Outbound Redirects
+
+The plugin checks every redirect that it follows on a request to the provider:
+
+- `https` never redirects to `http`.
+- A redirect to another host or port must pass the rules for discovered
+  endpoints above.
+- A `POST` or a request with `Authorization` never follows a redirect to
+  another host or port, because it carries client credentials. Configure the
+  final URL at the provider or in `revocationURL`.
+
 ### Bearer-token (M2M) authentication
 
 Opt-in path that accepts `Authorization: Bearer <jwt>` instead of the cookie
