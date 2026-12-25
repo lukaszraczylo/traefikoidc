@@ -201,8 +201,9 @@ func isWebSocketUpgrade(req *http.Request) bool {
 // reason lets ServeHTTP apply any side-effects that are unique to the bypass
 // kind (e.g. propagating user headers).
 //
-// This must be called BEFORE waiting on t.initComplete so excluded, SSE and
-// WebSocket traffic is never blocked by a slow/broken provider.
+// This must be called BEFORE waiting on t.initComplete so excluded traffic is
+// never blocked by a slow/broken provider. SSE and WebSocket requests wait
+// later, in applyBypassUserHeaders, because their tokens need verification.
 func (t *TraefikOidc) shouldBypassAuth(req *http.Request) (bool, string) {
 	// The token-mediating endpoint authenticates itself, so no bypass (excluded
 	// URL, SSE, WebSocket, preflight) may forward a request to the backend
@@ -258,13 +259,11 @@ func (t *TraefikOidc) shouldBypassAuth(req *http.Request) (bool, string) {
 // prevent unauthenticated traffic from reaching the backend just by setting
 // `Accept: text/event-stream` or sending a WebSocket upgrade.
 //
-// The check is cookie-only: the session cookie is sealed by our encryption
-// key, so the authenticated flag cannot be forged. We do NOT run full token
-// signature verification here so that SSE/WS keeps working when the OIDC
-// provider is briefly unavailable for JWK fetches.
-// The second return value (0 when forwarding) is the HTTP status to send
-// when the request is rejected, letting the caller distinguish a 401
-// (unauthenticated) from a 403 (authenticated but not permitted).
+// The sealed cookie alone is not enough: its tokens must be unrevoked and
+// authentic for this instance (see streamTokensValid).
+// The second return value is the HTTP status to send when the request is
+// rejected (401 unauthenticated, 403 not permitted). It is 0 when forwarding,
+// and also when the response is already written.
 // identityHeaders are the headers this middleware owns upstream. It
 // unconditionally strips any inbound values with these names before
 // forwarding — both on authenticated and bypassed requests — so forged
@@ -320,6 +319,10 @@ func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.R
 		return false, http.StatusUnauthorized
 	}
 
+	if !t.awaitProvider(rw, req) {
+		return false, 0
+	}
+
 	// Opt-in: refresh an expired session so an IdP-revoked grant stops opening
 	// streams. Only a definitive rejection (refreshToken clears the session on
 	// invalid_grant) denies; IdP outages keep forwarding as before. The full
@@ -329,6 +332,11 @@ func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.R
 			t.logger.Infof("User %s refresh rejected by IdP (bypass)", userIdentifier)
 			return false, http.StatusUnauthorized
 		}
+	}
+
+	if !t.streamTokensValid(session) {
+		t.logger.Infof("User %s session token is revoked or not valid here (%s bypass)", userIdentifier, reason)
+		return false, http.StatusUnauthorized
 	}
 
 	// Mirror the normal path's IdP-initiated logout check: this path forwards
@@ -419,8 +427,7 @@ func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.R
 	}
 
 	// Backends that authenticate the proxy via configured headers (shared
-	// secret, user/groups) need them on the upgrade too (#162). Claims are
-	// cookie-sealed but not re-verified here; see the doc comment above.
+	// secret, user/groups) need them on the upgrade too (#162).
 	if len(t.headerTemplates) > 0 {
 		if claimsErr != nil {
 			t.logger.Debugf("%s bypass: rendering header templates without claims: %v", reason, claimsErr)
@@ -524,6 +531,78 @@ func skipRefreshForTokens(accessToken, idToken string, grace time.Duration) bool
 	}
 	expTimeObj := time.Unix(int64(expClaim), 0)
 	return !expTimeObj.Before(time.Now().Add(grace))
+}
+
+// awaitProvider blocks until provider metadata is ready. When it cannot be, it
+// answers the request and returns false.
+func (t *TraefikOidc) awaitProvider(rw http.ResponseWriter, req *http.Request) bool {
+	// Log waiting for initialization to help diagnose hanging requests
+	t.logger.Debug("Waiting for OIDC provider initialization...")
+
+	if atomic.AddInt32(&t.initWaiters, 1) > maxInitWaiters {
+		atomic.AddInt32(&t.initWaiters, -1)
+		rw.Header().Set("Retry-After", initWaitRetryAfter)
+		t.sendErrorResponse(rw, req, "OIDC provider initialization in progress - please try again later", http.StatusServiceUnavailable)
+		return false
+	}
+
+	// time.NewTimer + Stop avoids leaking a goroutine+channel for 30s on every
+	// request when initComplete fires quickly (would happen with time.After).
+	initTimer := time.NewTimer(30 * time.Second)
+	defer initTimer.Stop()
+
+	select {
+	case <-t.initComplete:
+		atomic.AddInt32(&t.initWaiters, -1)
+		// Read issuerURL via atomic snapshot when available — replaces the
+		// metadataMu.RLock that previously fired on every non-bypass request.
+		// Under Yaegi each RLock acquisition costs 1-5ms of interpreter
+		// dispatch; the snapshot is a single atomic.Value.Load. Falls back
+		// to the legacy field+RLock for paths that haven't published a
+		// snapshot yet (notably some test setups that initialize the struct
+		// fields directly).
+		var issuerURL string
+		if snap := t.metadataSnap(); snap != nil {
+			issuerURL = snap.IssuerURL
+		} else {
+			t.metadataMu.RLock()
+			issuerURL = t.issuerURL
+			t.metadataMu.RUnlock()
+		}
+
+		if issuerURL == "" {
+			// Provider metadata initialization failed - try to recover.
+			// Retry every 30 seconds to allow automatic recovery. Lock-free
+			// throttle via CAS on lastMetadataRetryNano: one goroutine wins
+			// the window, others see shouldRetry=false.
+			nowNano := time.Now().UnixNano()
+			last := atomic.LoadInt64(&t.lastMetadataRetryNano)
+			shouldRetry := time.Duration(nowNano-last) >= 30*time.Second &&
+				atomic.CompareAndSwapInt64(&t.lastMetadataRetryNano, last, nowNano)
+
+			if shouldRetry && t.providerURL != "" {
+				t.logger.Info("Attempting to recover OIDC provider metadata...")
+				go t.attemptMetadataRecovery()
+			}
+
+			t.logger.Error("OIDC provider metadata initialization failed or incomplete")
+			rw.Header().Set("Retry-After", metadataUnavailableRetryAfter)
+			t.sendErrorResponse(rw, req, "OIDC provider metadata initialization failed - please check provider availability and configuration", http.StatusServiceUnavailable)
+			return false
+		}
+	case <-req.Context().Done():
+		atomic.AddInt32(&t.initWaiters, -1)
+		t.logger.Debug("Request canceled while waiting for OIDC initialization")
+		t.sendErrorResponse(rw, req, "Request canceled", http.StatusRequestTimeout)
+		return false
+	case <-initTimer.C:
+		atomic.AddInt32(&t.initWaiters, -1)
+		t.logger.Error("Timeout waiting for OIDC initialization")
+		rw.Header().Set("Retry-After", metadataUnavailableRetryAfter)
+		t.sendErrorResponse(rw, req, "Timeout waiting for OIDC provider initialization - please try again later", http.StatusServiceUnavailable)
+		return false
+	}
+	return true
 }
 
 func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
@@ -666,9 +745,8 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	}
 
 	// Evaluate auth-bypass once, before waiting for initialization. Excluded
-	// URLs, SSE and WebSocket upgrade requests must not block on provider
-	// init. For SSE/WebSocket we ALSO require an authenticated session
-	// (cookie-only check, no JWK fetch) and otherwise return 401 — clients
+	// URLs must not block on provider init. For SSE/WebSocket we require an
+	// authenticated session with verified tokens and otherwise return 401 — clients
 	// of in-flight streams can't follow an OIDC redirect, so forwarding
 	// unauthenticated traffic would silently expose the backend.
 	if bypass, reason := t.shouldBypassAuth(req); bypass {
@@ -700,6 +778,9 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			// just by setting Accept: text/event-stream or sending a
 			// WebSocket upgrade.
 			if ok, status := t.applyBypassUserHeaders(rw, req, reason); !ok {
+				if status == 0 {
+					return
+				}
 				msg := "Authentication required"
 				if status == http.StatusForbidden {
 					msg = "Access denied"
@@ -727,70 +808,7 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// Log waiting for initialization to help diagnose hanging requests
-	t.logger.Debug("Waiting for OIDC provider initialization...")
-
-	if atomic.AddInt32(&t.initWaiters, 1) > maxInitWaiters {
-		atomic.AddInt32(&t.initWaiters, -1)
-		rw.Header().Set("Retry-After", initWaitRetryAfter)
-		t.sendErrorResponse(rw, req, "OIDC provider initialization in progress - please try again later", http.StatusServiceUnavailable)
-		return
-	}
-
-	// time.NewTimer + Stop avoids leaking a goroutine+channel for 30s on every
-	// request when initComplete fires quickly (would happen with time.After).
-	initTimer := time.NewTimer(30 * time.Second)
-	defer initTimer.Stop()
-
-	select {
-	case <-t.initComplete:
-		atomic.AddInt32(&t.initWaiters, -1)
-		// Read issuerURL via atomic snapshot when available — replaces the
-		// metadataMu.RLock that previously fired on every non-bypass request.
-		// Under Yaegi each RLock acquisition costs 1-5ms of interpreter
-		// dispatch; the snapshot is a single atomic.Value.Load. Falls back
-		// to the legacy field+RLock for paths that haven't published a
-		// snapshot yet (notably some test setups that initialize the struct
-		// fields directly).
-		var issuerURL string
-		if snap := t.metadataSnap(); snap != nil {
-			issuerURL = snap.IssuerURL
-		} else {
-			t.metadataMu.RLock()
-			issuerURL = t.issuerURL
-			t.metadataMu.RUnlock()
-		}
-
-		if issuerURL == "" {
-			// Provider metadata initialization failed - try to recover.
-			// Retry every 30 seconds to allow automatic recovery. Lock-free
-			// throttle via CAS on lastMetadataRetryNano: one goroutine wins
-			// the window, others see shouldRetry=false.
-			nowNano := time.Now().UnixNano()
-			last := atomic.LoadInt64(&t.lastMetadataRetryNano)
-			shouldRetry := time.Duration(nowNano-last) >= 30*time.Second &&
-				atomic.CompareAndSwapInt64(&t.lastMetadataRetryNano, last, nowNano)
-
-			if shouldRetry && t.providerURL != "" {
-				t.logger.Info("Attempting to recover OIDC provider metadata...")
-				go t.attemptMetadataRecovery()
-			}
-
-			t.logger.Error("OIDC provider metadata initialization failed or incomplete")
-			rw.Header().Set("Retry-After", metadataUnavailableRetryAfter)
-			t.sendErrorResponse(rw, req, "OIDC provider metadata initialization failed - please check provider availability and configuration", http.StatusServiceUnavailable)
-			return
-		}
-	case <-req.Context().Done():
-		atomic.AddInt32(&t.initWaiters, -1)
-		t.logger.Debug("Request canceled while waiting for OIDC initialization")
-		t.sendErrorResponse(rw, req, "Request canceled", http.StatusRequestTimeout)
-		return
-	case <-initTimer.C:
-		atomic.AddInt32(&t.initWaiters, -1)
-		t.logger.Error("Timeout waiting for OIDC initialization")
-		rw.Header().Set("Retry-After", metadataUnavailableRetryAfter)
-		t.sendErrorResponse(rw, req, "Timeout waiting for OIDC provider initialization - please try again later", http.StatusServiceUnavailable)
+	if !t.awaitProvider(rw, req) {
 		return
 	}
 

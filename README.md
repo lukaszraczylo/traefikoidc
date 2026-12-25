@@ -317,11 +317,15 @@ WebSocket upgrade. The middleware handles this automatically:
   (i.e. the user logged in via a normal HTTP page first).
 - `X-Forwarded-User` and the configured `headers` are forwarded from the
   session. Header templates render from the claims in the session cookie.
-- Validation is cookie-only (no JWK fetch), so streaming keeps working during
-  brief IdP outages. Back-channel and front-channel logout still apply: a
-  session that the IdP logged out is rejected.
-- By default, the token expiry is not checked, so a session stays usable
-  for streaming until the session cookie expires. Set `streamingRefresh: true`
+- The session tokens must be unrevoked and must verify against this
+  middleware (signature, issuer, audience). A logged-out cookie gets `401`.
+  Back-channel and front-channel logout also apply.
+- Verification uses the same token cache and JWKS cache as normal requests. A
+  replica that has not seen the token needs the provider keys. These requests
+  wait for provider initialization and get `503` while metadata is unavailable.
+- By default, an expired token still passes, so a session stays usable for
+  streaming until the session cookie expires. An expired token stops passing
+  when the provider removes its signing key. Set `streamingRefresh: true`
   to refresh an expired token on the request. If the IdP rejects the refresh
   (`invalid_grant`), the request gets `401`. If the IdP cannot be reached,
   the request is forwarded as before. On a WebSocket upgrade, the refreshed

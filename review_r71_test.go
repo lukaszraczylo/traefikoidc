@@ -16,7 +16,7 @@ func TestServeHTTP_EventStream_EnforcesUserAllowlist(t *testing.T) {
 	sessionManager := createTestSessionManager(t)
 
 	buildOidc := func(allowed map[string]struct{}, next http.Handler) *TraefikOidc {
-		return &TraefikOidc{
+		return trustSessionTokens(&TraefikOidc{
 			next:                         next,
 			logger:                       NewLogger("error"),
 			initComplete:                 make(chan struct{}),
@@ -25,7 +25,7 @@ func TestServeHTTP_EventStream_EnforcesUserAllowlist(t *testing.T) {
 			metadataRefreshStartedAtomic: 1,
 			issuerURL:                    "https://provider.example.com",
 			allowedUsers:                 allowed,
-		}
+		})
 	}
 
 	// SSE request carrying an authenticated session for user@example.com.
@@ -37,6 +37,7 @@ func TestServeHTTP_EventStream_EnforcesUserAllowlist(t *testing.T) {
 			t.Fatalf("create session: %v", err)
 		}
 		session.SetUserIdentifier("user@example.com")
+		session.SetIDToken(tokenWithGroups(t, map[string]interface{}{"sub": "user"}))
 		if err := session.SetAuthenticated(true); err != nil {
 			t.Fatalf("mark authenticated: %v", err)
 		}

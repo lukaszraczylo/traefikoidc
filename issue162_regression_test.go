@@ -64,7 +64,7 @@ func issue162Middleware(t *testing.T, sm *SessionManager, templates map[string]*
 	t.Helper()
 	initComplete := make(chan struct{})
 	close(initComplete)
-	return &TraefikOidc{
+	return trustSessionTokens(&TraefikOidc{
 		logger:            GetSingletonNoOpLogger(),
 		name:              "test",
 		sessionManager:    sm,
@@ -76,7 +76,7 @@ func issue162Middleware(t *testing.T, sm *SessionManager, templates map[string]*
 			*seen = r.Header.Clone()
 			w.WriteHeader(http.StatusOK)
 		}),
-	}
+	})
 }
 
 func issue162SessionManager(t *testing.T) *SessionManager {

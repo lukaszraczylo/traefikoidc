@@ -91,7 +91,7 @@ func TestServeHTTP_EventStream(t *testing.T) {
 	sessionManager := createTestSessionManager(t)
 
 	newOidc := func(next http.Handler) *TraefikOidc {
-		oidc := &TraefikOidc{
+		oidc := trustSessionTokens(&TraefikOidc{
 			next:                         next,
 			logger:                       NewLogger("debug"),
 			initComplete:                 make(chan struct{}),
@@ -99,7 +99,7 @@ func TestServeHTTP_EventStream(t *testing.T) {
 			firstRequestStarted:          1,
 			metadataRefreshStartedAtomic: 1,
 			issuerURL:                    "https://provider.example.com",
-		}
+		})
 		close(oidc.initComplete)
 		return oidc
 	}
@@ -143,6 +143,7 @@ func TestServeHTTP_EventStream(t *testing.T) {
 			t.Fatalf("failed to create test session: %v", err)
 		}
 		session.SetUserIdentifier("user@example.com")
+		session.SetIDToken(tokenWithGroups(t, map[string]interface{}{"sub": "user"}))
 		if err := session.SetAuthenticated(true); err != nil {
 			t.Fatalf("failed to mark session authenticated: %v", err)
 		}
@@ -174,7 +175,7 @@ func TestServeHTTP_WebSocketUpgrade(t *testing.T) {
 	sessionManager := createTestSessionManager(t)
 
 	newOidc := func(next http.Handler) *TraefikOidc {
-		oidc := &TraefikOidc{
+		oidc := trustSessionTokens(&TraefikOidc{
 			next:                         next,
 			logger:                       NewLogger("debug"),
 			initComplete:                 make(chan struct{}),
@@ -182,7 +183,7 @@ func TestServeHTTP_WebSocketUpgrade(t *testing.T) {
 			firstRequestStarted:          1,
 			metadataRefreshStartedAtomic: 1,
 			issuerURL:                    "https://provider.example.com",
-		}
+		})
 		close(oidc.initComplete)
 		return oidc
 	}
@@ -226,6 +227,7 @@ func TestServeHTTP_WebSocketUpgrade(t *testing.T) {
 			t.Fatalf("failed to create test session: %v", err)
 		}
 		session.SetUserIdentifier("ws-user@example.com")
+		session.SetIDToken(tokenWithGroups(t, map[string]interface{}{"sub": "user"}))
 		if err := session.SetAuthenticated(true); err != nil {
 			t.Fatalf("failed to mark session authenticated: %v", err)
 		}
@@ -1239,7 +1241,7 @@ func TestServeHTTP_EventStream_AppliesRolesGate(t *testing.T) {
 	}
 
 	newOidc := func(next http.Handler) *TraefikOidc {
-		return &TraefikOidc{
+		return trustSessionTokens(&TraefikOidc{
 			next:                         next,
 			logger:                       NewLogger("error"),
 			initComplete:                 make(chan struct{}),
@@ -1251,7 +1253,7 @@ func TestServeHTTP_EventStream_AppliesRolesGate(t *testing.T) {
 			groupClaimName:               "groups",
 			roleClaimName:                "roles",
 			allowedRolesAndGroups:        map[string]struct{}{"admins": {}},
-		}
+		})
 	}
 
 	buildAuthedReq := func(t *testing.T, idToken string) *http.Request {
@@ -1263,6 +1265,7 @@ func TestServeHTTP_EventStream_AppliesRolesGate(t *testing.T) {
 			t.Fatalf("failed to create test session: %v", err)
 		}
 		session.SetUserIdentifier("user@example.com")
+		session.SetIDToken(tokenWithGroups(t, map[string]interface{}{"sub": "user"}))
 		if err := session.SetAuthenticated(true); err != nil {
 			t.Fatalf("failed to mark session authenticated: %v", err)
 		}

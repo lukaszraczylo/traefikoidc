@@ -16,6 +16,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   paths such as `/public/./page`.
 - A request that skips authentication (excluded path or CORS preflight) no
   longer forwards a client value for a header named in `headers`.
+- **SSE and WebSocket requests verify the session tokens.** A logged-out
+  cookie opened streams. The request now gets `401` when a session token is
+  revoked, or when its signature, issuer or audience is wrong. An expired token
+  still passes. These requests now wait for provider initialization, and get
+  `503` while provider metadata is unavailable.
 
 ### Added
 

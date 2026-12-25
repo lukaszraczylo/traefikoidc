@@ -260,9 +260,10 @@ handled implicitly. However, the bypass is **not** unauthenticated:
   rejected (the connection cannot proceed to the backend).
 - The session cookie is sealed with `sessionEncryptionKey`, so the
   `authenticated` flag cannot be forged.
-- Validation is cookie-only — no JWK fetch / signature verification — so
-  streaming endpoints keep working when the OIDC provider is briefly
-  unavailable.
+- The session tokens must be unrevoked and must verify against this
+  middleware (signature, issuer, audience). An expired token still passes. A
+  replica that has not seen the token needs the provider keys, and the request
+  gets `503` while provider metadata is unavailable.
 - The user identifier from the session is forwarded as `X-Forwarded-User`
   (and `X-Auth-Request-User` unless `minimalHeaders: true`).
 

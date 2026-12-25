@@ -53,6 +53,7 @@ func authenticatedRequestWithCookie(t *testing.T, sm *SessionManager, user strin
 	}
 	session.SetAuthenticated(true)
 	session.SetUserIdentifier(user)
+	session.SetIDToken(tokenWithGroups(t, map[string]interface{}{"sub": "user"}))
 	rr := httptest.NewRecorder()
 	if err := session.Save(setupReq, rr); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -78,13 +79,13 @@ func TestServeHTTP_SSEBypass_NextReceivesUnwrappedWriter(t *testing.T) {
 	var called, sawTrackingWriter bool
 	initComplete := make(chan struct{})
 	close(initComplete)
-	tObj := &TraefikOidc{
+	tObj := trustSessionTokens(&TraefikOidc{
 		logger:         GetSingletonNoOpLogger(),
 		name:           "test",
 		next:           nextWriterSpy(&called, &sawTrackingWriter),
 		sessionManager: sm,
 		initComplete:   initComplete,
-	}
+	})
 
 	req := authenticatedRequestWithCookie(t, sm, "user@example.com")
 	req.Header.Set("Accept", "text/event-stream")
@@ -112,13 +113,13 @@ func TestServeHTTP_WebSocketBypass_NextReceivesUnwrappedWriter(t *testing.T) {
 	var called, sawTrackingWriter bool
 	initComplete := make(chan struct{})
 	close(initComplete)
-	tObj := &TraefikOidc{
+	tObj := trustSessionTokens(&TraefikOidc{
 		logger:         GetSingletonNoOpLogger(),
 		name:           "test",
 		next:           nextWriterSpy(&called, &sawTrackingWriter),
 		sessionManager: sm,
 		initComplete:   initComplete,
-	}
+	})
 
 	req := authenticatedRequestWithCookie(t, sm, "user@example.com")
 	req.Header.Set("Upgrade", "websocket")
