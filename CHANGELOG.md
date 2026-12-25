@@ -45,6 +45,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   delay of up to 30 s), but old replicas do not see the revocations of new
   replicas. Finish the rollout quickly. New replicas ignore refresh results
   from old replicas.
+- **Revocation records are no longer evicted for capacity.** New logouts
+  removed the records of older ones, so a logged-out token or cookie worked
+  again. Each of the two stores now holds up to 50000 live records per
+  process and removes only expired ones. When a store is full and no shared
+  backend takes the record, the middleware refuses every login and token made
+  up to that moment. Users then sign in again.
 
 ### Added
 

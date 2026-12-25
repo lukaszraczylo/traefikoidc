@@ -176,5 +176,35 @@ func (t *TraefikOidc) foreignSession(session *SessionData) bool {
 // sessionRejected reports whether this instance must neither serve nor refresh
 // the session.
 func (t *TraefikOidc) sessionRejected(session *SessionData) bool {
-	return t.foreignSession(session) || t.sessionLoggedOut(session)
+	return t.foreignSession(session) || t.sessionLoggedOut(session) || t.sessionMayBeRevoked(session)
+}
+
+// revocationStore is a cache that reports revocations it could not keep.
+type revocationStore interface {
+	LostBefore() int64
+}
+
+// revocationFloor returns the time up to which a revocation may be missing, or
+// 0. Logins and tokens from before it are refused.
+func (t *TraefikOidc) revocationFloor() int64 {
+	var floor int64
+	for _, cache := range []CacheInterface{t.tokenBlacklist, t.sessionInvalidationCache} {
+		if store, ok := cache.(revocationStore); ok {
+			if lost := store.LostBefore(); lost > floor {
+				floor = lost
+			}
+		}
+	}
+	return floor
+}
+
+func (t *TraefikOidc) sessionMayBeRevoked(session *SessionData) bool {
+	floor := t.revocationFloor()
+	if floor == 0 {
+		return false
+	}
+	session.sessionMutex.RLock()
+	defer session.sessionMutex.RUnlock()
+	active := session.getAuthenticatedUnsafe() || session.getRefreshTokenUnsafe() != ""
+	return active && session.getCreatedAtUnsafe() <= floor
 }

@@ -883,6 +883,9 @@ func (t *TraefikOidc) buildPrincipalFromBearerToken(token string) (*principal, *
 	if iat, ok := claims["iat"].(float64); ok {
 		createdAt = time.Unix(int64(iat), 0)
 	}
+	if floor := t.revocationFloor(); floor > 0 && createdAt.Unix() <= floor {
+		return nil, newBearerError(bearerErrInvalidToken, "token predates a revocation that was not recorded")
+	}
 	if t.isSessionInvalidated(sidForInvalidation, subjectForInvalidation, createdAt) {
 		return nil, newBearerError(bearerErrInvalidToken, "session has been invalidated (logout)")
 	}
@@ -979,6 +982,9 @@ func (t *TraefikOidc) buildPrincipalFromOpaqueIntrospection(token string) (*prin
 	// response (e.g. a rotated token sharing the revoked JTI). Gated on
 	// disableReplayDetection like the JWT path, so an operator who has
 	// disabled replay/JTI tracking is not surprised by this new check.
+	if floor := t.revocationFloor(); floor > 0 && resp.Iat <= floor {
+		return nil, newBearerError(bearerErrTokenInactive, "token predates a revocation that was not recorded")
+	}
 	if resp.Jti != "" && !t.disableReplayDetection && t.isJTIBlacklisted(resp.Jti) {
 		return nil, newBearerError(bearerErrTokenInactive, "token replay detected (jti blacklisted)")
 	}

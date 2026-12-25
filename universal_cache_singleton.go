@@ -159,6 +159,10 @@ func drainCacheRegistries() []*UniversalCacheManager {
 	return managers
 }
 
+// maxRevocationMarkers bounds each revocation store. Entries are small and
+// allocated on use.
+const maxRevocationMarkers = 50000
+
 // newBlacklistCacheConfig returns the UniversalCacheConfig used for the
 // shared token-blacklist cache. It MUST keep a CacheType distinct from
 // the token cache's CacheTypeToken: prefixKey composes the backend key
@@ -169,7 +173,8 @@ func drainCacheRegistries() []*UniversalCacheManager {
 func newBlacklistCacheConfig(logger *Logger) UniversalCacheConfig {
 	return UniversalCacheConfig{
 		Type:             CacheTypeBlacklist,
-		MaxSize:          1000,
+		MaxSize:          maxRevocationMarkers,
+		RetainUnexpired:  true,
 		DefaultTTL:       24 * time.Hour,
 		Logger:           logger,
 		SkipAutoCleanup:  true, // Managed cleanup
@@ -265,7 +270,8 @@ func initializeDefaultCaches(manager *UniversalCacheManager, logger *Logger) {
 	// This cache stores invalidated session IDs and subjects to revoke sessions
 	manager.sessionInvalidationCache = NewUniversalCache(UniversalCacheConfig{
 		Type:             CacheTypeSession,
-		MaxSize:          5000,           // Support many concurrent invalidations
+		MaxSize:          maxRevocationMarkers,
+		RetainUnexpired:  true,
 		DefaultTTL:       25 * time.Hour, // Slightly longer than session max age (24h)
 		Logger:           logger,
 		SkipAutoCleanup:  true, // Managed cleanup
@@ -482,7 +488,8 @@ func initializeCachesWithRedis(manager *UniversalCacheManager, logger *Logger, r
 	manager.sessionInvalidationCache = NewUniversalCacheWithBackend(
 		UniversalCacheConfig{
 			Type:             CacheTypeSession,
-			MaxSize:          5000,           // Support many concurrent invalidations
+			MaxSize:          maxRevocationMarkers,
+			RetainUnexpired:  true,
 			DefaultTTL:       25 * time.Hour, // Slightly longer than session max age (24h)
 			Logger:           logger,
 			SkipAutoCleanup:  true, // Managed cleanup

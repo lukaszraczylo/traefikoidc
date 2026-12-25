@@ -372,6 +372,11 @@ func (c *CacheInterfaceWrapper) SetIfAbsent(key string, value interface{}, ttl t
 	return c.cache.SetIfAbsent(key, value, ttl)
 }
 
+// LostBefore reports the cache's last refused entry. See UniversalCache.
+func (c *CacheInterfaceWrapper) LostBefore() int64 {
+	return c.cache.LostBefore()
+}
+
 // Delete removes a key
 func (c *CacheInterfaceWrapper) Delete(key string) {
 	c.cache.Delete(key)

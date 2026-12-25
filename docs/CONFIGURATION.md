@@ -249,6 +249,16 @@ Logout revokes the session tokens and rejects every cookie copy of that login,
 also after a token refresh. Configure Redis when you run several replicas, so
 that all of them see the logout.
 
+#### Revocation capacity
+
+Logout records live in two stores: revoked tokens, and logged-out logins and
+sessions. Each holds up to 50000 live records per process. A record leaves only
+when it expires, never to make room. When a store is full and Redis does not
+take the record, the middleware refuses every login and bearer token made up to
+that moment, so users sign in again. The trade-off is availability for
+security: many logouts within a day can force repeated sign-ins. Redis removes
+this limit for the records that it takes.
+
 Middlewares share a session only when `providerURL`, `clientID`, `audience` and
 `userIdentifierClaim` are identical. Give middlewares that differ their own
 `cookiePrefix`.
