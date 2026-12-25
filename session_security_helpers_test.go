@@ -132,8 +132,11 @@ func newSecPlugin(t *testing.T, p *secIdP, mod func(*Config)) secPlugin {
 		mod(cfg)
 	}
 	hits := new(int)
+	var mu sync.Mutex // some tests send requests concurrently
 	h, err := New(context.Background(), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
 		*hits++
+		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}), cfg, t.Name())
 	if err != nil {
