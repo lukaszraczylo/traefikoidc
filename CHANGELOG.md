@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **`allowedUserDomains` trusts only `sub` for bearer tokens.** The domain rule
+  matched any claim that `bearerIdentifierClaim` named, including claims that a
+  user can edit. With another claim than `sub`, list the bearer identifiers in
+  `allowedUsers`, or bearer requests get `403`.
+
 - **Authentication bypass on excluded paths (GHSA-cmqq-2cp6-g7x9).** A path
   such as `/favicon/..%3b/admin` matched an excluded prefix, but some
   upstreams resolve it to a protected resource. A path with a `.` or `..`

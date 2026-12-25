@@ -448,6 +448,9 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		if !config.StrictAudienceValidation {
 			t.logger.Infof("EnableBearerAuth=true with StrictAudienceValidation=false: recommend enabling strict audience validation for hardening")
 		}
+		if len(t.allowedUserDomains) > 0 && t.bearerIdentifierClaim != "sub" {
+			t.logger.Infof("allowedUserDomains does not apply to bearer tokens with bearerIdentifierClaim=%q: list them in allowedUsers", t.bearerIdentifierClaim)
+		}
 		t.bearerFailureTracker = newBearerFailureTracker(
 			t.bearerFailureThreshold, t.bearerFailureWindow, t.bearerFailurePenalty,
 		)

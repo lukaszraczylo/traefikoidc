@@ -236,7 +236,7 @@ principal headers — no cookie session is created.
 enableBearerAuth: true
 audience: https://api.example.com   # REQUIRED when bearer is enabled
 # optional, defaults shown:
-bearerIdentifierClaim: sub          # claim used as X-Forwarded-User
+bearerIdentifierClaim: sub          # claim used as X-Forwarded-User; allowedUserDomains needs "sub"
 stripAuthorizationHeader: true      # drop the raw token before forwarding
 bearerEmitWWWAuthenticate: true     # RFC 6750 hint on 401s
 bearerOverridesCookie: false        # cookie wins when both are present (safer)

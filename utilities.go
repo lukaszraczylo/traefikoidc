@@ -129,6 +129,17 @@ func (t *TraefikOidc) isAllowedUser(userIdentifier string) bool {
 	return false
 }
 
+// isAllowedBearerUser applies the allow lists to a bearer identifier. The domain
+// rule trusts only "sub": a user can set other claims to any address.
+func (t *TraefikOidc) isAllowedBearerUser(identifier string) bool {
+	if t.bearerIdentifierClaim == "sub" || t.bearerIdentifierClaim == "" ||
+		(len(t.allowedUserDomains) == 0 && len(t.allowedUsers) == 0) {
+		return t.isAllowedUser(identifier)
+	}
+	_, ok := t.allowedUsers[strings.ToLower(identifier)]
+	return ok
+}
+
 // isAllowedDomain checks if an email address is authorized based on domain or user whitelist.
 // It validates against both allowed user domains and specific allowed users.
 // Parameters:
