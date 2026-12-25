@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **Introspection rejects other token kinds.** A refresh token or ID token that
+  the provider reported as active passed as an access token. A response with a
+  `token_use` or `typ` of `id`, `id_token`, `refresh`, `refresh_token`,
+  `offline`, `logout` or `logout+jwt` (any case) is now rejected.
 - **Rejected refresh grants no longer stop refresh for all users.** Three
   `invalid_grant` answers for single users opened the shared refresh circuit
   breaker. It now ignores client errors other than `408` and `429`.

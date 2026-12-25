@@ -1013,6 +1013,9 @@ func (t *TraefikOidc) buildPrincipalFromOpaqueIntrospection(token string) (*prin
 	if resp.TokenType != "" && resp.TokenType != "access_token" && resp.TokenType != "Bearer" {
 		return nil, newBearerError(bearerErrTokenInactive, "introspection token_type is not a bearer access token")
 	}
+	if resp.otherTokenKind() {
+		return nil, newBearerError(bearerErrTokenInactive, "introspection token_use or typ is not an access token")
+	}
 	if resp.Exp > 0 && time.Now().After(time.Unix(resp.Exp, 0)) {
 		return nil, newBearerError(bearerErrTokenInactive, "introspection reports token expired")
 	}
@@ -1165,6 +1168,9 @@ func (t *TraefikOidc) introspectOnBearerPath(token string) *bearerError {
 	// providers use (R156).
 	if resp.TokenType != "" && resp.TokenType != "access_token" && resp.TokenType != "Bearer" {
 		return newBearerError(bearerErrTokenInactive, "introspection token_type is not a bearer access token")
+	}
+	if resp.otherTokenKind() {
+		return newBearerError(bearerErrTokenInactive, "introspection token_use or typ is not an access token")
 	}
 	// Mirror the session path (validateOpaqueToken): an active but
 	// already-expired result must not pass. The positive-only cache is

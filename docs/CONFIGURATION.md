@@ -317,7 +317,7 @@ SSE / WebSocket connection.
 | `resource` | string | none | RFC 8707 resource indicator, alternative to `audience` for supporting IdPs — see [docs/RFC8707.md](RFC8707.md) |
 | `strictAudienceValidation` | bool | `false` | Reject sessions with audience mismatch |
 | `allowOpaqueTokens` | bool | `false` | Enable opaque token support via RFC 7662 |
-| `requireTokenIntrospection` | bool | `false` | Require introspection for opaque tokens |
+| `requireTokenIntrospection` | bool | `false` | Require introspection for opaque tokens. A response with a `token_use` or `typ` that names an ID, refresh, offline or logout token is rejected |
 
 #### Production Security Configuration
 
