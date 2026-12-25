@@ -128,14 +128,14 @@ type UniversalCache struct {
 	hits          int64
 	misses        int64
 	evictions     int64
-	mu            sync.RWMutex
-	ownsBackend   bool
-
 	// lostAt and lostUntil record the last entry a RetainUnexpired cache could
-	// not keep anywhere. Accessed atomically.
-	lostAt    int64
-	lostUntil int64
-	lastPurge time.Time // guarded by mu
+	// not keep anywhere. Atomic, so they stay with the other 64-bit counters
+	// for alignment on 32-bit hosts.
+	lostAt      int64
+	lostUntil   int64
+	mu          sync.RWMutex
+	ownsBackend bool
+	lastPurge   time.Time // guarded by mu
 
 	// staleBackend marks keys whose backend entry is known to be older than
 	// the local one: Set skipped the post-failure Delete for this key

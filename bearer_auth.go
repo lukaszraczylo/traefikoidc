@@ -395,7 +395,7 @@ func hashIdentifierForLog(identifier string) string {
 
 // bearerFailureTracker records consecutive bearer-auth 401s per source IP and
 // parks repeat offenders in a 429 penalty box. Limits offline-guessing-style
-// attacks and protects the shared rate-limiter / JWKS endpoint from being
+// attacks and bounds the CPU and JWKS load that can be
 // burned by a single source.
 type bearerFailureTracker struct {
 	mu      sync.Mutex
