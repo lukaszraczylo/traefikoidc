@@ -555,7 +555,13 @@ func (rc *RefreshCoordinator) executeRefreshAsync(
 	// single upstream refresh yields a single CB/session record rather than
 	// N (one per waiter), which would over-trigger the circuit breaker.
 	if err := operation.result.err; err != nil {
-		rc.circuitBreaker.RecordFailure()
+		// A rejected grant concerns one user. It must not open the breaker
+		// that all users share.
+		if rejectedByProvider(err) {
+			rc.circuitBreaker.recordAnswered()
+		} else {
+			rc.circuitBreaker.RecordFailure()
+		}
 		rc.recordRefreshFailure(sessionID)
 	} else {
 		rc.circuitBreaker.RecordSuccess()
@@ -973,6 +979,20 @@ func (cb *RefreshCircuitBreaker) RecordSuccess() {
 		atomic.StoreInt32(&cb.failures, 0)
 	}
 	atomic.StoreInt64(&cb.lastSuccessNano, time.Now().UnixNano())
+}
+
+// rejectedByProvider reports a client error other than 408 and 429.
+func rejectedByProvider(err error) bool {
+	httpErr, ok := asHTTPError(err)
+	return ok && isTerminalClientError(httpErr)
+}
+
+// recordAnswered closes a half-open breaker: the provider answers the probe.
+// It keeps the failure count of a closed breaker.
+func (cb *RefreshCircuitBreaker) recordAnswered() {
+	if atomic.CompareAndSwapInt32(&cb.state, 2, 0) {
+		atomic.StoreInt32(&cb.failures, 0)
+	}
 }
 
 // RecordFailure records a failed operation. Lock-free.

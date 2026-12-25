@@ -1240,44 +1240,54 @@ func checkStreamingRefreshRevokedGrant() (string, error) {
 	}
 	defer sm.Shutdown()
 
-	setupReq := httptest.NewRequest("GET", "/ws", nil)
-	session, err := sm.GetSession(setupReq)
-	if err != nil {
-		return "", fmt.Errorf("GetSession: %w", err)
-	}
-	if err := session.SetAuthenticated(true); err != nil {
-		return "", fmt.Errorf("SetAuthenticated: %w", err)
-	}
-	session.SetUserIdentifier("alice@example.com")
-	// Built at runtime because a JWT literal trips the pre-commit secret scanner.
-	b64 := base64.RawURLEncoding.EncodeToString
-	sig := make([]byte, 32)
-	for i := range sig {
-		sig[i] = byte(i + 1)
-	}
-	payload := fmt.Sprintf(`{"email":"alice@example.com","exp":%d}`, time.Now().Add(-time.Minute).Unix())
-	session.SetAccessToken(b64([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + b64([]byte(payload)) + "." + b64(sig))
-	session.SetRefreshToken("yaegi-check-refresh-token")
-	rec := httptest.NewRecorder()
-	if err := session.Save(setupReq, rec); err != nil {
-		return "", fmt.Errorf("session.Save: %w", err)
-	}
-	session.ReturnToPool()
+	// More users than the refresh breaker's failure limit: a rejected grant of
+	// one user must not stop the refresh of the next, whose session would then
+	// be forwarded.
+	for user := 0; user < 6; user++ {
+		reached = false
+		setupReq := httptest.NewRequest("GET", "/ws", nil)
+		session, err := sm.GetSession(setupReq)
+		if err != nil {
+			return "", fmt.Errorf("GetSession: %w", err)
+		}
+		if err := session.SetAuthenticated(true); err != nil {
+			return "", fmt.Errorf("SetAuthenticated: %w", err)
+		}
+		session.SetUserIdentifier("alice@example.com")
+		// Built at runtime because a JWT literal trips the pre-commit secret scanner.
+		b64 := base64.RawURLEncoding.EncodeToString
+		sig := make([]byte, 32)
+		for i := range sig {
+			sig[i] = byte(i + 1)
+		}
+		payload := fmt.Sprintf(`{"email":"alice@example.com","exp":%d}`, time.Now().Add(-time.Minute).Unix())
+		session.SetAccessToken(b64([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + b64([]byte(payload)) + "." + b64(sig))
+		session.SetRefreshToken(fmt.Sprintf("yaegi-check-refresh-token-%d", user))
+		rec := httptest.NewRecorder()
+		if err := session.Save(setupReq, rec); err != nil {
+			return "", fmt.Errorf("session.Save: %w", err)
+		}
+		session.ReturnToPool()
 
-	req := httptest.NewRequest("GET", "/ws", nil)
-	for _, c := range rec.Result().Cookies() {
-		req.AddCookie(c)
-	}
-	req.Header.Set("Upgrade", "websocket")
-	req.Header.Set("Connection", "Upgrade")
-	rw := httptest.NewRecorder()
-	h.ServeHTTP(rw, req)
+		req := httptest.NewRequest("GET", "/ws", nil)
+		for _, c := range rec.Result().Cookies() {
+			req.AddCookie(c)
+		}
+		req.Header.Set("Upgrade", "websocket")
+		req.Header.Set("Connection", "Upgrade")
+		rw := httptest.NewRecorder()
+		before := idp.GetRequestCount()
+		h.ServeHTTP(rw, req)
 
-	if reached {
-		return "", fmt.Errorf("next reached for a revoked grant (status %d)", rw.Code)
-	}
-	if rw.Code != http.StatusUnauthorized {
-		return "", fmt.Errorf("status = %d, want %d", rw.Code, http.StatusUnauthorized)
+		if idp.GetRequestCount() == before {
+			return "", fmt.Errorf("user %d: the refresh did not reach the provider", user)
+		}
+		if reached {
+			return "", fmt.Errorf("user %d: next reached for a revoked grant (status %d)", user, rw.Code)
+		}
+		if rw.Code != http.StatusUnauthorized {
+			return "", fmt.Errorf("user %d: status = %d, want %d", user, rw.Code, http.StatusUnauthorized)
+		}
 	}
 	return "", nil
 }

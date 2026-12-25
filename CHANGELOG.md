@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **Rejected refresh grants no longer stop refresh for all users.** Three
+  `invalid_grant` answers for single users opened the shared refresh circuit
+  breaker. It now ignores client errors other than `408` and `429`.
 - **Caches do not cross TLS trust settings.** An instance with strict TLS used
   the metadata, keys and token verdicts that an instance with
   `insecureSkipVerify` or another CA bundle fetched. Cache keys now contain a
