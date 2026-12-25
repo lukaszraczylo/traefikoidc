@@ -112,7 +112,7 @@ Full reference in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | `postLogoutRedirectURI` | `/` | Where to send users after logout. |
 | `scopes` | appended to `openid profile email` | Extra OAuth scopes. Set `overrideScopes: true` to replace defaults. |
 | `extraAuthParams` | none | Map of extra query parameters appended to the authorization request (e.g. `screen_hint: signup`, `login_hint`, `ui_locales`, `prompt`). Plugin-managed params (`client_id`, `state`, `nonce`, `redirect_uri`, `code_challenge`, `scope`, `response_type`, …) cannot be overridden. |
-| `excludedURLs` | none | Paths that bypass auth, matched at a path-segment or file-extension boundary (e.g. `/public` matches `/public`, `/public/sub` and `/public.json`, but **not** `/publicsecret`). `/favicon` is always excluded. A path with `.` or `..` segments (also before `;`), `\`, a leftover `%` or an encoded `/` never skips auth. |
+| `excludedURLs` | none | Paths that bypass auth, matched at a path-segment or file-extension boundary (last segment only) (e.g. `/public` matches `/public`, `/public/sub` and `/public.json`, but **not** `/publicsecret`). `/favicon` is always excluded. A path with a segment of only dots and spaces (also before `;`), `\`, a leftover `%`, an encoded `/`, control bytes, invalid UTF-8 or Unicode lookalikes of `.`, `/`, `\`, `%` or `;` never skips auth. |
 | `allowedUserDomains` | none | Restrict to email domains. |
 | `allowedUsers` | none | Restrict to specific addresses (or claim values when `userIdentifierClaim != email`). |
 | `allowedRolesAndGroups` | none | Require any of these roles/groups from ID-token claims. |

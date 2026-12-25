@@ -14,6 +14,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   segment (also before `;`), an empty name before `;`, `\`, a leftover `%`
   or an encoded `/` now needs authentication. This also applies to harmless
   paths such as `/public/./page`.
+- **More path spellings need authentication on excluded paths.** This applies
+  to a segment of only dots and spaces (`..%20`, `...`), control bytes,
+  invalid UTF-8 and Unicode lookalikes of `.`, `/`, `\`, `%` and `;`. A file
+  extension now extends an excluded path only on the last segment, so
+  `/public` still covers `/public.json` but not `/public.x/admin` or
+  `/public.x/`.
 - A request that skips authentication (excluded path or CORS preflight) no
   longer forwards a client value for a header named in `headers`.
 - **Other spellings of owned headers are removed.** A header such as

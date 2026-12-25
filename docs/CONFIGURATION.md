@@ -183,7 +183,7 @@ clientSecret: your-client-secret
 | `logLevel` | string | `info` | Logging verbosity (`debug`, `info`, `error`) |
 | `forceHTTPS` | bool | `true` | Force HTTPS for redirect URIs (set `false` only for plaintext HTTP local dev) |
 | `rateLimit` | int | `100` | Maximum new token verifications per second. Only a token that verifies counts against it. |
-| `excludedURLs` | []string | none | Paths that bypass authentication, matched at a path-segment or file-extension boundary. `/favicon` is always excluded. A path with `.` or `..` segments (also before `;`), `\`, a leftover `%` or an encoded `/` never skips auth. |
+| `excludedURLs` | []string | none | Paths that bypass authentication, matched at a path-segment or file-extension boundary (last segment only). `/favicon` is always excluded. A path with a segment of only dots and spaces (also before `;`), `\`, a leftover `%`, an encoded `/`, control bytes, invalid UTF-8 or Unicode lookalikes of `.`, `/`, `\`, `%` or `;` never skips auth. |
 | `revocationURL` | string | auto-discovered | Token revocation endpoint. Takes precedence over the discovered value. See [Logout Behavior](#logout-behavior) for what happens at logout when this is set. |
 | `oidcEndSessionURL` | string | auto-discovered | Provider's end session endpoint. Takes precedence over the discovered value. |
 | `introspectionURL` | string | auto-discovered | RFC 7662 token introspection endpoint. Set this when your IdP omits `introspection_endpoint` from discovery. Takes precedence over the discovered value. |
