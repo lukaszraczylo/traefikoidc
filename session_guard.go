@@ -102,9 +102,11 @@ func (t *TraefikOidc) startLogin(session *SessionData) error {
 	if err != nil {
 		return err
 	}
+	loginContext := t.loginContext()
 	session.sessionMutex.Lock()
 	defer session.sessionMutex.Unlock()
 	session.mainSession.Values[sessionLoginIDKey] = id
+	session.mainSession.Values[sessionContextKey] = loginContext
 	session.dirty = true
 	return nil
 }
@@ -148,4 +150,31 @@ func (t *TraefikOidc) sessionLoggedOut(session *SessionData) bool {
 	}
 	_, found := t.sessionInvalidationCache.Get(t.buildSessionInvalidationKey("logout", id))
 	return found
+}
+
+// sessionContextKey holds the fingerprint of the OIDC setup that logged the
+// session in. Instances with an identical setup share sessions.
+const sessionContextKey = "login_ctx"
+
+func (t *TraefikOidc) loginContext() string {
+	clientID, _, _, audience, _ := t.clientCredentials()
+	sum := sha256.Sum256([]byte(strconv.Quote(t.providerURL) + strconv.Quote(clientID) +
+		strconv.Quote(audience) + strconv.Quote(t.userIdentifierClaim)))
+	return hex.EncodeToString(sum[:16])
+}
+
+// foreignSession reports whether another OIDC setup logged the session in.
+// Sessions without a fingerprint rely on token verification alone.
+func (t *TraefikOidc) foreignSession(session *SessionData) bool {
+	session.sessionMutex.RLock()
+	ctx, _ := session.mainSession.Values[sessionContextKey].(string)
+	active := session.getAuthenticatedUnsafe() || session.getRefreshTokenUnsafe() != ""
+	session.sessionMutex.RUnlock()
+	return active && ctx != "" && ctx != t.loginContext()
+}
+
+// sessionRejected reports whether this instance must neither serve nor refresh
+// the session.
+func (t *TraefikOidc) sessionRejected(session *SessionData) bool {
+	return t.foreignSession(session) || t.sessionLoggedOut(session)
 }

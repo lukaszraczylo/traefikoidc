@@ -493,8 +493,8 @@ func (t *TraefikOidc) refreshToken(rw http.ResponseWriter, req *http.Request, se
 
 	// A logout must not be undone by a provider that still honors the token.
 	// The IdP check must run first: the refresh replaces the sid and sub source.
-	if t.isTokenBlacklisted(initialRefreshToken) || t.sessionLoggedOut(session) || t.loggedOutByIdP(session) {
-		t.logger.Info("Refusing to refresh a logged-out session")
+	if t.isTokenBlacklisted(initialRefreshToken) || t.sessionRejected(session) || t.loggedOutByIdP(session) {
+		t.logger.Info("Refusing to refresh a logged-out or foreign session")
 		t.discardSession(rw, req, session)
 		return false
 	}

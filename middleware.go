@@ -313,8 +313,8 @@ func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.R
 		return false, http.StatusUnauthorized
 	}
 
-	if t.sessionLoggedOut(session) {
-		t.logger.Debugf("%s bypass: rejecting logged-out session", reason)
+	if t.sessionRejected(session) {
+		t.logger.Debugf("%s bypass: rejecting logged-out or foreign session", reason)
 		return false, http.StatusUnauthorized
 	}
 
@@ -942,9 +942,10 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	// Token validation reads session via the captured snapshot — saves ~21
 	// sd.sessionMutex.RLock acquisitions (Yaegi-dispatched, ~1-5ms each)
 	// across the validation path.
-	// A logged-out session takes the expired path: no refresh, new login.
+	// A logged-out or foreign session takes the expired path: no refresh, new
+	// login.
 	authenticated, needsRefresh, expired := false, false, true
-	if !t.sessionLoggedOut(session) {
+	if !t.sessionRejected(session) {
 		authenticated, needsRefresh, expired = t.isUserAuthenticatedRS(rs)
 	}
 

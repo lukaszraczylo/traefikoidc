@@ -30,6 +30,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The logout time was compared with the `iat` of the current ID token, which a
   refresh renews. The middleware now compares it with the login time of the
   session and checks before it refreshes.
+- **A session belongs to one OIDC setup.** Instances that shared
+  `sessionEncryptionKey` and `cookiePrefix` accepted each other's sessions, and
+  could send a refresh token to the wrong provider. Login now records the
+  provider URL, client id, audience and user identifier claim, and another
+  setup rejects the session. Routes with an identical setup still share
+  sessions. Sessions from an earlier release rely on token verification.
 
 ### Added
 

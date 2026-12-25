@@ -312,6 +312,13 @@ also after a token refresh. Other logins of the same user stay valid. These
 records live in the shared cache: configure Redis when you run several
 replicas.
 
+### Sharing sessions between routes
+
+A session records the `providerURL`, `clientID`, `audience` and
+`userIdentifierClaim` of the login. Middlewares share it only when all four are
+identical. Give middlewares that differ their own `cookiePrefix`, or each one
+makes the user log in again.
+
 ### SSE and WebSocket endpoints
 
 Browser clients cannot follow an OIDC `302` redirect on an SSE stream or a

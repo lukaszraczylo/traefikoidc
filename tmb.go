@@ -135,7 +135,7 @@ func (t *TraefikOidc) handleTMB(rw http.ResponseWriter, req *http.Request) {
 // with an access token known to be expired.
 func (t *TraefikOidc) tmbEstablishSession(rw http.ResponseWriter, req *http.Request, session *SessionData, rs *requestState) (refreshed, ok bool) {
 	authenticated, needsRefresh, expired := t.isUserAuthenticatedRS(rs)
-	if expired || t.sessionLoggedOut(session) {
+	if expired || t.sessionRejected(session) {
 		writeTMBError(rw, http.StatusUnauthorized, "invalid_session", "")
 		return false, false
 	}
