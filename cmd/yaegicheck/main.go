@@ -972,23 +972,34 @@ func checkSessionGuard() (string, error) {
 		}
 	}
 
-	rw := do(home, "/app", false)
-	keep(rw)
-	loc, err := url.Parse(rw.Header().Get("Location"))
-	if err != nil {
-		return "", fmt.Errorf("authorize URL: %w", err)
+	login := func() error {
+		jar = map[string]*http.Cookie{}
+		rw := do(home, "/app", false)
+		keep(rw)
+		loc, err := url.Parse(rw.Header().Get("Location"))
+		if err != nil {
+			return fmt.Errorf("authorize URL: %w", err)
+		}
+		idTok, err := fx.ValidToken(map[string]interface{}{"sub": "guard-user", "nonce": loc.Query().Get("nonce")})
+		if err != nil {
+			return fmt.Errorf("mint id token: %w", err)
+		}
+		idp.Config.TokenResponse = map[string]interface{}{
+			"access_token": idTok, "id_token": idTok, "token_type": "Bearer", "expires_in": 3600,
+		}
+		rw = do(home, "/oauth2/callback?code=c&state="+url.QueryEscape(loc.Query().Get("state")), false)
+		keep(rw)
+		if rw.Code != http.StatusFound {
+			return fmt.Errorf("callback status = %d (%s)", rw.Code, rw.Body.String())
+		}
+		return nil
 	}
-	idTok, err := fx.ValidToken(map[string]interface{}{"nonce": loc.Query().Get("nonce")})
-	if err != nil {
-		return "", fmt.Errorf("mint id token: %w", err)
+	if err := login(); err != nil {
+		return "", err
 	}
-	idp.Config.TokenResponse = map[string]interface{}{
-		"access_token": idTok, "id_token": idTok, "token_type": "Bearer", "expires_in": 3600,
-	}
-	rw = do(home, "/oauth2/callback?code=c&state="+url.QueryEscape(loc.Query().Get("state")), false)
-	keep(rw)
-	if rw.Code != http.StatusFound {
-		return "", fmt.Errorf("callback status = %d (%s)", rw.Code, rw.Body.String())
+	second := jar
+	if err := login(); err != nil {
+		return "", err
 	}
 	if code := do(home, "/ws", true).Code; code != http.StatusOK {
 		return "", fmt.Errorf("websocket after login = %d, want 200", code)
@@ -1001,10 +1012,24 @@ func checkSessionGuard() (string, error) {
 	for k, v := range jar {
 		stolen[k] = v
 	}
+	// With the user at the cap, this logout must end the other login too.
+	counter, ok := oidc.GetGlobalCacheManager(nil).GetSharedSessionInvalidationCache().(interface {
+		AdmitLogout(string, string, time.Duration) bool
+	})
+	if !ok {
+		return "", fmt.Errorf("session invalidation cache does not count logouts")
+	}
+	for i := 0; i < 100; i++ {
+		counter.AdmitLogout("guard-user", fmt.Sprintf("held-%d", i), time.Hour)
+	}
 	keep(do(home, "/oauth2/callback/logout", false))
 	jar = stolen
 	if code := do(home, "/ws", true).Code; code != http.StatusUnauthorized {
 		return "", fmt.Errorf("websocket after logout = %d, want 401", code)
+	}
+	jar = second
+	if code := do(home, "/ws", true).Code; code != http.StatusUnauthorized {
+		return "", fmt.Errorf("other login after a capped logout = %d, want 401", code)
 	}
 
 	past := time.Now().Add(-time.Hour)
@@ -1900,6 +1925,7 @@ func checkFrontchannelFloodFairnessUnderYaegi() (string, error) {
 	cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
 	cfg.EnableFrontchannelLogout = true
 	cfg.FrontchannelLogoutURL = path
+	cfg.TrustedProxies = []string{"192.0.2.0/24"} // the clients connect directly
 
 	h, err := newCheckHandler(cfg, "yaegi-check-fc")
 	if err != nil {
