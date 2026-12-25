@@ -95,7 +95,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   cookie opened streams. The request now gets `401` when a session token is
   revoked, or when its signature, issuer or audience is wrong. An expired token
   still passes. These requests now wait for provider initialization, and get
-  `503` while provider metadata is unavailable.
+  `503` while provider metadata is unavailable. The wait comes
+  before the session checks, so dynamic client registration can set the client
+  id first.
 - **Logout now holds against refresh and older cookie copies.** The refresh
   grant used a logged-out refresh token and restored the session. An older copy
   of the cookie also kept working. The middleware now refuses a revoked refresh

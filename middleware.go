@@ -281,6 +281,12 @@ func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.R
 		return false, http.StatusUnauthorized
 	}
 
+	// The session checks need the client id, which dynamic registration sets
+	// during initialization.
+	if !t.awaitProvider(rw, req) {
+		return false, 0
+	}
+
 	if t.sessionRejected(session) {
 		t.logger.Debugf("%s bypass: rejecting logged-out or foreign session", reason)
 		return false, http.StatusUnauthorized
@@ -290,10 +296,6 @@ func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.R
 	if userIdentifier == "" {
 		t.logger.Debugf("%s bypass: rejecting request, session has no user identifier", reason)
 		return false, http.StatusUnauthorized
-	}
-
-	if !t.awaitProvider(rw, req) {
-		return false, 0
 	}
 
 	// Opt-in: refresh an expired session so an IdP-revoked grant stops opening
