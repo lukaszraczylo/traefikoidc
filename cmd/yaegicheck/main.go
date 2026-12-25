@@ -154,6 +154,7 @@ func main() {
 	runCheck("cache-registry-per-config", checkCacheRegistryPerConfigUnderYaegi)
 	runCheck("dcr-persist-authenticated", checkDCRPersistAuthenticatedUnderYaegi)
 	runCheck("dcr-flight-one-client-per-process", checkDCRFlightUnderYaegi)
+	runCheck("owned-header-spellings-and-trailers", checkOwnedHeaderSpellings)
 	// Last: it fills the shared revocation store.
 	runCheck("bearer-limits-and-full-revocation-store", checkBearerLimitsUnderYaegi)
 	fmt.Println("OK: all yaegi regression checks passed")
@@ -169,6 +170,52 @@ func runCheck(name string, fn func() (string, error)) {
 		os.Exit(1)
 	}
 	fmt.Printf("PASS %s%s\n", name, detail)
+}
+
+// checkOwnedHeaderSpellings sends spoofed header spellings and trailers
+// through an excluded path, so the body wrapper runs under the interpreter.
+func checkOwnedHeaderSpellings() (string, error) {
+	cfg := oidc.CreateConfig()
+	cfg.ProviderURL = "https://127.0.0.1:1/realm"
+	cfg.ClientID, cfg.ClientSecret, cfg.CallbackURL = "client", "secret", "/callback"
+	cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
+	cfg.ExcludedURLs = []string{"/public"}
+	seen := make(chan string, 1)
+	next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		seen <- fmt.Sprintf("body=%s err=%v header=%q trailer=%q sum=%q", body, err,
+			r.Header.Get("X_user_groups"), r.Trailer.Get("X-Forwarded-User"), r.Trailer.Get("X-Checksum"))
+	})
+	h, err := oidc.New(context.Background(), next, cfg, "yaegi-spellings")
+	if err != nil {
+		return "", err
+	}
+	defer closeHandler(h)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	conn, err := net.DialTimeout("tcp", srv.Listener.Addr().String(), 5*time.Second)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(conn, "POST /public/x HTTP/1.1\r\nHost: app.test\r\nConnection: close\r\n"+
+		"X_User_Groups: admin\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n"+
+		"X-Forwarded-User: admin\r\nX-Checksum: kept\r\n\r\n"); err != nil {
+		return "", err
+	}
+	if _, err := io.ReadAll(conn); err != nil {
+		return "", err
+	}
+	select {
+	case got := <-seen:
+		if want := `body=hi err=<nil> header="" trailer="" sum="kept"`; got != want {
+			return "", fmt.Errorf("upstream saw %s, want %s", got, want)
+		}
+	default:
+		return "", errors.New("request not forwarded")
+	}
+	return "", nil
 }
 
 // circuitStateName renders a CircuitBreakerState for FAIL messages.

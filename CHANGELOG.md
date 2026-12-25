@@ -16,6 +16,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   paths such as `/public/./page`.
 - A request that skips authentication (excluded path or CORS preflight) no
   longer forwards a client value for a header named in `headers`.
+- **Other spellings of owned headers are removed.** A header such as
+  `X_User_Groups` or `X.Forwarded.User` reached upstreams that read it as
+  `X-User-Groups`. Every forwarding path now removes all spellings of the
+  identity headers and of the names in `headers`, in headers and in request
+  trailers. `Authorization` is not affected.
 - **SSE and WebSocket requests verify the session tokens.** A logged-out
   cookie opened streams. The request now gets `401` when a session token is
   revoked, or when its signature, issuer or audience is wrong. An expired token

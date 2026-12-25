@@ -336,6 +336,8 @@ WebSocket upgrade. The middleware handles this automatically:
   (i.e. the user logged in via a normal HTTP page first).
 - `X-Forwarded-User` and the configured `headers` are forwarded from the
   session. Header templates render from the claims in the session cookie.
+- Client values for those headers never reach the backend, in any spelling
+  (`X_User_Groups` as well as `X-User-Groups`) and also not as trailers.
 - The session tokens must be unrevoked and must verify against this
   middleware (signature, issuer, audience). A logged-out cookie gets `401`.
   Back-channel and front-channel logout also apply.

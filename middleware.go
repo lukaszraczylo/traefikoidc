@@ -264,38 +264,6 @@ func (t *TraefikOidc) shouldBypassAuth(req *http.Request) (bool, string) {
 // The second return value is the HTTP status to send when the request is
 // rejected (401 unauthenticated, 403 not permitted). It is 0 when forwarding,
 // and also when the response is already written.
-// identityHeaders are the headers this middleware owns upstream. It
-// unconditionally strips any inbound values with these names before
-// forwarding — both on authenticated and bypassed requests — so forged
-// values (e.g. X-Forwarded-User: admin on a public path) can never
-// reach the backend and be trusted for downstream authorization.
-var identityHeaders = []string{
-	"X-Forwarded-User",
-	"X-User-Groups",
-	"X-User-Roles",
-	"X-Auth-Request-User",
-	"X-Auth-Request-Redirect",
-	"X-Auth-Request-Token",
-}
-
-// stripIdentityHeaders removes any inbound identity headers from req. The
-// middleware re-injects its own authoritative values afterwards where
-// appropriate. See identityHeaders.
-func stripIdentityHeaders(req *http.Request) {
-	for _, h := range identityHeaders {
-		req.Header.Del(h)
-	}
-}
-
-// stripOwnedHeaders removes inbound identity and configured headers from a
-// request that is forwarded without authentication.
-func (t *TraefikOidc) stripOwnedHeaders(req *http.Request) {
-	stripIdentityHeaders(req)
-	for name := range t.headerTemplates {
-		dropInboundTemplated(req, name)
-	}
-}
-
 func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.Request, reason string) (bool, int) {
 	if t.sessionManager == nil {
 		return false, http.StatusUnauthorized
@@ -408,7 +376,7 @@ func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.R
 	// which commonly trusts them for downstream authorization. Must precede
 	// the sanitize gate so forged values are cleared even when the
 	// identifier is dropped as unsafe (R100).
-	stripIdentityHeaders(req)
+	t.stripOwnedHeaders(req)
 
 	// Sanitize the claim-derived identifier before it is injected as a
 	// header, matching forwardAuthorized (which uses safeIdentifier). The
@@ -1483,7 +1451,7 @@ func (t *TraefikOidc) forwardAuthorized(rw http.ResponseWriter, req *http.Reques
 	// a header-template skip), would otherwise survive through to the
 	// backend and be trusted for downstream authorization. Clearing here —
 	// before any conditional Set — makes the values we emit authoritative.
-	stripIdentityHeaders(req)
+	t.stripOwnedHeaders(req)
 
 	var (
 		groups, roles []string

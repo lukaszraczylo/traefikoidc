@@ -546,6 +546,11 @@ The middleware sets these headers for downstream services:
 | `X-Auth-Request-User` | User's email address |
 | `X-Auth-Request-Token` | User's ID token |
 
+The middleware removes client values for these headers and for the names in
+`headers` on every forwarding path, in headers and request trailers. It treats
+`_`, `.` and other punctuation in a name as `-`, so `X_User_Groups` is removed
+too. `Authorization` follows `stripAuthorizationHeader`.
+
 ### Minimal Headers Mode
 
 For "431 Request Header Fields Too Large" errors:
