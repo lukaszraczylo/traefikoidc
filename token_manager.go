@@ -742,41 +742,18 @@ func (t *TraefikOidc) lookupCachedRefreshResult(sessionID string) (*TokenRespons
 	if t.refreshResultCache == nil {
 		return nil, false
 	}
-	v, ok := t.refreshResultCache.Get(t.instanceCacheKey(refreshResultCacheKey(sessionID)))
-	if !ok || v == nil {
+	key := t.instanceCacheKey(refreshResultCacheKey(sessionID))
+	v, ok := t.refreshResultCache.Get(key)
+	if !ok {
 		return nil, false
 	}
-	// Cross-backend decode (R159): UniversalCache stores the value locally
-	// as the raw *TokenResponse (stored by cacheRefreshResult) but
-	// serializes it to JSON for any shared backend (e.g. Redis) via
-	// deserialize, which unmarshals into a generic map. The old code only
-	// ever type-asserted *TokenResponse, so every backend read — the
-	// entire cross-replica path — failed the assert and returned nil,
-	// making the advertised refresh dedup silently inert (each replica
-	// still POSTed the refresh token). Normalize any serialized form back
-	// to *TokenResponse.
+	// Only this process can put a *TokenResponse here. Anything read from a
+	// shared backend must carry this deployment's seal.
 	switch val := v.(type) {
 	case *TokenResponse:
 		return val, true
-	case map[string]interface{}, []byte, string:
-		var raw []byte
-		switch tv := v.(type) {
-		case []byte:
-			raw = tv
-		case string:
-			raw = []byte(tv)
-		default:
-			b, err := json.Marshal(v)
-			if err != nil {
-				return nil, false
-			}
-			raw = b
-		}
-		var tr TokenResponse
-		if err := json.Unmarshal(raw, &tr); err != nil {
-			return nil, false
-		}
-		return &tr, true
+	case string:
+		return openRefreshResult(t.refreshSealKey, key, val)
 	}
 	return nil, false
 }
@@ -789,7 +766,17 @@ func (t *TraefikOidc) cacheRefreshResult(sessionID string, resp *TokenResponse) 
 	if t.refreshResultCache == nil || resp == nil {
 		return
 	}
-	t.refreshResultCache.Set(t.instanceCacheKey(refreshResultCacheKey(sessionID)), resp, refreshResultCacheTTL)
+	key := t.instanceCacheKey(refreshResultCacheKey(sessionID))
+	if len(t.refreshSealKey) == 0 {
+		t.refreshResultCache.Set(key, resp, refreshResultCacheTTL)
+		return
+	}
+	sealed, err := sealRefreshResult(t.refreshSealKey, key, resp)
+	if err != nil {
+		t.logger.Errorf("Failed to seal refresh result: %v", err)
+		return
+	}
+	t.refreshResultCache.Set(key, sealed, refreshResultCacheTTL)
 }
 
 // instanceCacheKey scopes a key in a cache shared by every instance to this

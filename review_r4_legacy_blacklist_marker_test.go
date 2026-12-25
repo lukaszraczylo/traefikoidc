@@ -116,9 +116,9 @@ func TestR4_LegacyBlacklistMarker_RepeatedMissSkipsRedundantLegacyLookup(t *test
 	firstCost := afterFirst - before
 	// Each RedisBackend.Get is a health-check PING (the pooled connection is
 	// reused, and EnableHealthCheck validates it on every reuse) plus the
-	// GET itself: one such round trip against the main "blacklist:"
-	// namespace, one more against the legacy "token:" namespace.
-	require.Equal(t, 4, firstCost, "a first-ever miss costs a PING+GET against the main \"blacklist:\" namespace plus a PING+GET against the legacy \"token:\" namespace")
+	// GET itself: one such round trip for the hashed name, one each for the
+	// raw "blacklist:" and "token:" names of earlier releases.
+	require.Equal(t, 6, firstCost, "a first-ever miss costs a PING+GET for the hashed name and for both raw names")
 
 	_, found = blacklistCache.Get(key)
 	require.False(t, found)

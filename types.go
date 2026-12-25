@@ -230,8 +230,9 @@ type TraefikOidc struct {
 	metadataMu                sync.RWMutex
 	dcrMu                     sync.Mutex
 	shutdownOnce              sync.Once
-	sessionInvalidationCache  CacheInterface
 	frontchannelMarkers       markerQuota
+	refreshSealKey            []byte // authenticates refresh results shared through Redis
+	sessionInvalidationCache  CacheInterface
 	refreshResultCache        CacheInterface
 	minimalHeaders            bool
 	stripAuthCookies          bool

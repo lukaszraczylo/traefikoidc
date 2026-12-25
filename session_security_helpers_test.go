@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -254,4 +255,27 @@ func trustSessionTokens(o *TraefikOidc) *TraefikOidc {
 		o.tokenVerifier = &EnhancedMockTokenVerifier{}
 	}
 	return o
+}
+
+func bearerConfig(c *Config) {
+	c.EnableBearerAuth = true
+	c.Audience = "client"
+}
+
+func bearer(token string) map[string]string {
+	return map[string]string{"Authorization": "Bearer " + token}
+}
+
+func (p *secIdP) accessToken(t *testing.T) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.tokenLocked(t, "client", time.Now().Add(time.Hour), map[string]any{"scope": "api"})
+}
+
+// forgedToken is well formed and names kid, but its signature is noise.
+func forgedToken(p *secIdP, kid string, n int) string {
+	enc := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	claims := fmt.Sprintf(`{"iss":%q,"aud":"client","sub":"x","scope":"api","iat":%d,"exp":%d,"jti":"forged-%d"}`,
+		p.srv.URL, time.Now().Unix(), time.Now().Add(time.Hour).Unix(), n)
+	return enc(`{"alg":"RS256","typ":"JWT","kid":"`+kid+`"}`) + "." + enc(claims) + "." + enc(fmt.Sprintf("signature-%d", n))
 }

@@ -36,6 +36,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   provider URL, client id, audience and user identifier claim, and another
   setup rejects the session. Routes with an identical setup still share
   sessions. Sessions from an earlier release rely on token verification.
+- **Redis no longer holds raw tokens in key names, and its cached results are
+  not trusted.** Revocation and introspection keys are SHA-256 digests.
+  Verified token claims and provider metadata stay in the memory of each
+  replica, so a Redis writer cannot plant them. The shared refresh result is
+  encrypted and authenticated with a key from `sessionEncryptionKey`. During a
+  rolling upgrade, new replicas read the revocations of old replicas (with a
+  delay of up to 30 s), but old replicas do not see the revocations of new
+  replicas. Finish the rollout quickly. New replicas ignore refresh results
+  from old replicas.
 
 ### Added
 

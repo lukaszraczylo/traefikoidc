@@ -501,6 +501,19 @@ If issues occur:
 - Use network segmentation (private subnets)
 - Rotate Redis passwords regularly
 
+#### What Redis holds
+
+- Revocation and introspection keys are SHA-256 digests, never raw tokens.
+- Verified token claims and provider metadata are not stored in Redis. Each
+  replica verifies a token and fetches discovery metadata itself.
+- The shared refresh result is encrypted and authenticated with a key from
+  `sessionEncryptionKey`. Replicas that share it need the same key.
+
+During a rolling upgrade from a release that used raw tokens as key names, new
+replicas read the revocations of old replicas, with a delay of up to 30
+seconds. Old replicas do not see the revocations of new replicas. Finish the
+rollout quickly.
+
 ### High Availability
 
 - Use Redis Sentinel or Cluster for HA

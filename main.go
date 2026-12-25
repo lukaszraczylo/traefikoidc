@@ -373,6 +373,7 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		frontchannelLogoutPath:        normalizeLogoutPath(config.FrontchannelLogoutURL),
 		sessionInvalidationCache:      cacheManager.GetSharedSessionInvalidationCache(),
 		refreshResultCache:            cacheManager.GetSharedRefreshResultCache(),
+		refreshSealKey:                deriveRefreshSealKey(config.SessionEncryptionKey),
 		enableBearerAuth:              config.EnableBearerAuth,
 		stripAuthorizationHeader:      config.StripAuthorizationHeader,
 		bearerEmitWWWAuthenticate:     config.BearerEmitWWWAuthenticate,

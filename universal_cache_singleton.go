@@ -174,6 +174,7 @@ func newBlacklistCacheConfig(logger *Logger) UniversalCacheConfig {
 		Logger:           logger,
 		SkipAutoCleanup:  true, // Managed cleanup
 		MonotonicMarkers: true, // revocation markers are never stale (FIX-04)
+		HashKeys:         true,
 	}
 }
 
@@ -247,6 +248,7 @@ func initializeDefaultCaches(manager *UniversalCacheManager, logger *Logger) {
 		MaxSize:         1000,            // Cache up to 1000 introspection results
 		DefaultTTL:      5 * time.Minute, // Short TTL for security (introspect frequently)
 		Logger:          logger,
+		HashKeys:        true,
 		SkipAutoCleanup: true, // Managed cleanup
 	})
 
@@ -371,18 +373,16 @@ func initializeCachesWithRedis(manager *UniversalCacheManager, logger *Logger, r
 		return
 	}
 
-	// Initialize token cache with backend
-	manager.tokenCache = NewUniversalCacheWithBackend(
-		UniversalCacheConfig{
-			Type:            CacheTypeToken,
-			MaxSize:         1000,
-			MaxMemoryBytes:  5 * 1024 * 1024,
-			DefaultTTL:      1 * time.Hour,
-			Logger:          logger,
-			SkipAutoCleanup: true, // Managed cleanup
-		},
-		createBackend(CacheTypeToken),
-	)
+	// Verified claims stay in memory: whoever can write to Redis could
+	// otherwise plant a verdict and skip signature verification.
+	manager.tokenCache = NewUniversalCache(UniversalCacheConfig{
+		Type:            CacheTypeToken,
+		MaxSize:         1000,
+		MaxMemoryBytes:  5 * 1024 * 1024,
+		DefaultTTL:      1 * time.Hour,
+		Logger:          logger,
+		SkipAutoCleanup: true, // Managed cleanup
+	})
 
 	// Initialize blacklist cache (CRITICAL - must be consistent across replicas).
 	// Distinct CacheType so its "blacklist:" Redis namespace can't collide with
@@ -394,8 +394,9 @@ func initializeCachesWithRedis(manager *UniversalCacheManager, logger *Logger, r
 		createBackend("blacklist"),
 	)
 
-	// Initialize metadata cache
-	manager.metadataCache = NewUniversalCacheWithBackend(
+	// Provider metadata stays in memory: it names the JWKS and token
+	// endpoints, so a planted entry would redirect both.
+	manager.metadataCache = NewUniversalCache(
 		UniversalCacheConfig{
 			Type:       CacheTypeMetadata,
 			MaxSize:    100,
@@ -415,7 +416,6 @@ func initializeCachesWithRedis(manager *UniversalCacheManager, logger *Logger, r
 			Logger:          logger,
 			SkipAutoCleanup: true, // Managed cleanup
 		},
-		createBackend(CacheTypeMetadata),
 	)
 
 	// Initialize JWK cache
@@ -449,6 +449,7 @@ func initializeCachesWithRedis(manager *UniversalCacheManager, logger *Logger, r
 			MaxSize:         1000,
 			DefaultTTL:      5 * time.Minute,
 			Logger:          logger,
+			HashKeys:        true,
 			SkipAutoCleanup: true, // Managed cleanup
 		},
 		createBackend(CacheTypeIntrospection),
