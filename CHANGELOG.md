@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **A revoked token no longer passes with another signature text.** The
+  blacklist named a JWT by its raw string. Other base64url text for the same
+  signature, or the second ECDSA signature, passed again. A revocation now
+  names the header and payload. Records of earlier releases stay valid. Each
+  revocation of a JWT uses one more entry in the blacklist.
 - **Allow lists fold ASCII letters only.** Unicode case folding maps `İ`
   (U+0130) to `i` and the Kelvin sign (U+212A) to `k`, so another account could
   match an `allowedUsers` or `allowedUserDomains` entry. An entry with a

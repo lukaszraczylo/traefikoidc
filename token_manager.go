@@ -5,12 +5,15 @@ package traefikoidc
 
 import (
 	"context"
+	"crypto/elliptic"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -790,14 +793,76 @@ func (t *TraefikOidc) instanceCacheKey(key string) string {
 	return key
 }
 
-// isTokenBlacklisted checks the bare raw-token key. A raw token string is
-// globally unique, and replicas running an older build read only the bare key.
+// isTokenBlacklisted checks the signed content, which every signature text of
+// one JWT shares, then the raw token that older builds write.
 func (t *TraefikOidc) isTokenBlacklisted(token string) bool {
 	if t.tokenBlacklist == nil {
 		return false
 	}
-	b, ok := t.tokenBlacklist.Get(token)
-	return ok && b != nil
+	for _, key := range revocationLookupKeys(token) {
+		if b, ok := t.tokenBlacklist.Get(key); ok && b != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// signedContentKey names a JWT by its header and payload. It is "" for other
+// tokens: an opaque format can share its first two parts between tokens.
+func signedContentKey(token string) string {
+	if !strings.HasPrefix(token, "ey") || strings.Count(token, ".") != 2 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token[:strings.LastIndexByte(token, '.')]))
+	return "jws:" + hex.EncodeToString(sum[:])
+}
+
+// revocationLookupKeys lists the names a revocation of token can have. A record
+// of an older build holds one raw spelling, so the canonical signature text and
+// the second ECDSA signature are names too.
+func revocationLookupKeys(token string) []string {
+	signed := signedContentKey(token)
+	if signed == "" {
+		return []string{token}
+	}
+	keys := []string{signed, token}
+	cut := strings.LastIndexByte(token, '.') + 1
+	sig, err := base64.RawURLEncoding.DecodeString(token[cut:])
+	if err != nil {
+		return keys
+	}
+	if canonical := token[:cut] + base64.RawURLEncoding.EncodeToString(sig); canonical != token {
+		keys = append(keys, canonical)
+	}
+	if twin := negatedECDSASignature(sig); twin != nil {
+		keys = append(keys, token[:cut]+base64.RawURLEncoding.EncodeToString(twin))
+	}
+	return keys
+}
+
+// negatedECDSASignature returns (r, n-s) for an ES256, ES384 or ES512
+// signature, and nil for other lengths. RSA signatures are longer.
+func negatedECDSASignature(sig []byte) []byte {
+	var curve elliptic.Curve
+	switch len(sig) {
+	case 64:
+		curve = elliptic.P256()
+	case 96:
+		curve = elliptic.P384()
+	case 132:
+		curve = elliptic.P521()
+	default:
+		return nil
+	}
+	half := len(sig) / 2
+	s := new(big.Int).Sub(curve.Params().N, new(big.Int).SetBytes(sig[half:]))
+	if s.Sign() <= 0 {
+		return nil
+	}
+	out := make([]byte, len(sig))
+	copy(out, sig[:half])
+	s.FillBytes(out[half:])
+	return out
 }
 
 // isJTIBlacklisted checks the instance-scoped jti key, then the legacy bare
@@ -855,6 +920,9 @@ func (t *TraefikOidc) RevokeToken(token string) {
 	}
 
 	if t.tokenBlacklist != nil {
+		if signed := signedContentKey(token); signed != "" {
+			t.tokenBlacklist.Set(signed, true, d)
+		}
 		t.tokenBlacklist.Set(token, true, d)
 		t.logger.Debugf("Locally revoked token (added to blacklist)")
 	}
