@@ -110,6 +110,11 @@ func TestFrontchannelLogout_FloodCannotEvictSignedMarkers(t *testing.T) {
 		issuerURL:                "https://idp.example.com",
 	}
 	t.Cleanup(func() { _ = cache.cache.Close() })
+	proxies, err := parseTrustedProxies([]string{"10.0.0.0/8"}) // the client connects directly
+	if err != nil {
+		t.Fatalf("parseTrustedProxies: %v", err)
+	}
+	oidc.trustedProxies = proxies
 
 	if err := oidc.invalidateSession("", "real-subject"); err != nil {
 		t.Fatalf("invalidateSession: %v", err)

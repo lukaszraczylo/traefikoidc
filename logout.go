@@ -54,8 +54,8 @@ const (
 
 	// maxFrontchannelMarkers and maxFrontchannelMarkersPerSource cap the sid
 	// markers that anonymous front-channel requests may hold at once. A full
-	// quota refuses new markers and never removes one, so many sources can
-	// block anonymous front-channel logout until markers expire.
+	// quota refuses new markers and never removes one, so whoever fills it
+	// blocks anonymous front-channel logout until markers expire.
 	maxFrontchannelMarkers          = 10000
 	maxFrontchannelMarkersPerSource = 500
 
@@ -85,6 +85,7 @@ type quotaEntry struct {
 }
 
 // admit reports whether source may write key. A held key is always admitted.
+// The empty source has only the total cap.
 func (q *markerQuota) admit(source, key string, ttl time.Duration, perSource, total int) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -98,7 +99,8 @@ func (q *markerQuota) admit(source, key string, ttl time.Duration, perSource, to
 		q.held[key] = e
 		return true
 	}
-	if (len(q.held) >= total || q.bySrc[source] >= perSource) && !now.Before(q.nextPrune) {
+	capped := source != ""
+	if (len(q.held) >= total || capped && q.bySrc[source] >= perSource) && !now.Before(q.nextPrune) {
 		q.nextPrune = now.Add(markerPruneInterval)
 		for k, e := range q.held {
 			if now.After(e.expiresAt) {
@@ -106,7 +108,7 @@ func (q *markerQuota) admit(source, key string, ttl time.Duration, perSource, to
 			}
 		}
 	}
-	if len(q.held) >= total || q.bySrc[source] >= perSource {
+	if len(q.held) >= total || capped && q.bySrc[source] >= perSource {
 		return false
 	}
 	q.held[key] = quotaEntry{expiresAt: now.Add(ttl), source: source}
@@ -145,8 +147,15 @@ func (t *TraefikOidc) frontchannelAllowed(req *http.Request, sid string) bool {
 	if !ok || t.cookieHoldsSID(req, sid) {
 		return true
 	}
-	clientIP, _ := resolveClientSource(req, t.trustedProxies)
-	return store.AdmitUntrusted(prefixKey(clientIP, markerIPv6PrefixBits),
+	// Without trustedProxies, or when the address is a proxy itself, one
+	// address can stand for every user, so it gets no cap of its own.
+	source := ""
+	if t.trustedProxies != nil {
+		if ip, isProxy := resolveClientSource(req, t.trustedProxies); !isProxy {
+			source = prefixKey(ip, markerIPv6PrefixBits)
+		}
+	}
+	return store.AdmitUntrusted(source,
 		t.buildSessionInvalidationKey("sid", sid), t.invalidationTTL())
 }
 

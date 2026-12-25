@@ -17,6 +17,11 @@ func TestBackchannelMarkerSurvivesFrontchannelFlood(t *testing.T) {
 	h := newR87LogoutHarness(t)
 	o := h.oidc
 	o.issuerURL = "https://provider.example.com"
+	proxies, err := parseTrustedProxies([]string{"192.0.2.0/24"}) // the client connects directly
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.trustedProxies = proxies
 	o.frontchannelLogoutPath = "/frontchannel-logout"
 
 	frontchannel := func(sid string) {

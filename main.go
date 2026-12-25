@@ -423,6 +423,10 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	t.httpClient = t.guardRedirects(t.httpClient)
 	t.tokenHTTPClient = t.guardRedirects(t.tokenHTTPClient)
 
+	if config.EnableFrontchannelLogout && trustedProxies == nil {
+		t.logger.Warnf("enableFrontchannelLogout without trustedProxies: no per-client cap, so one client can fill the %d front-channel logout records", maxFrontchannelMarkers)
+	}
+
 	// Log audience configuration
 	if config.Audience != "" && config.Audience != config.ClientID {
 		t.logger.Infof("Custom audience configured: %s", config.Audience)

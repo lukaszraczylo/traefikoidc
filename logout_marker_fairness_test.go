@@ -67,7 +67,8 @@ func TestFrontchannelLogout_FloodCannotResurrectVictimSession(t *testing.T) {
 		flood   func(*TraefikOidc, int)
 	}{
 		{
-			name: "single flooding address",
+			name:    "single flooding address",
+			proxies: []string{"192.0.2.0/24"},
 			victim: func(o *TraefikOidc) {
 				frontchannelGET(t, o, "victim", "198.51.100.1:1000", "")
 			},
@@ -76,7 +77,8 @@ func TestFrontchannelLogout_FloodCannotResurrectVictimSession(t *testing.T) {
 			},
 		},
 		{
-			name: "many IPv6 addresses in one /64",
+			name:    "many IPv6 addresses in one /64",
+			proxies: []string{"192.0.2.0/24"},
 			victim: func(o *TraefikOidc) {
 				frontchannelGET(t, o, "victim", "[2001:db8:1::1]:1000", "")
 			},
@@ -85,7 +87,8 @@ func TestFrontchannelLogout_FloodCannotResurrectVictimSession(t *testing.T) {
 			},
 		},
 		{
-			name: "many IPv6 /64s in one /48",
+			name:    "many IPv6 /64s in one /48",
+			proxies: []string{"192.0.2.0/24"},
 			victim: func(o *TraefikOidc) {
 				frontchannelGET(t, o, "victim", "[2001:db8:1::1]:1000", "")
 			},
