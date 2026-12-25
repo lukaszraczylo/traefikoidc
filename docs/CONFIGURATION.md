@@ -243,6 +243,16 @@ overwrite it).
 Set `forceHTTPS: false` only when you serve OIDC over plaintext HTTP (local
 dev). Otherwise leave it at default.
 
+### Logout and Session Sharing
+
+Logout revokes the session tokens and rejects every cookie copy of that login,
+also after a token refresh. Configure Redis when you run several replicas, so
+that all of them see the logout.
+
+Middlewares share a session only when `providerURL`, `clientID`, `audience` and
+`userIdentifierClaim` are identical. Give middlewares that differ their own
+`cookiePrefix`.
+
 ### Streaming Endpoints (SSE and WebSocket)
 
 The middleware automatically bypasses the OIDC redirect for two request kinds
