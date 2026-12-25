@@ -35,6 +35,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -153,6 +154,8 @@ func main() {
 	runCheck("cache-registry-per-config", checkCacheRegistryPerConfigUnderYaegi)
 	runCheck("dcr-persist-authenticated", checkDCRPersistAuthenticatedUnderYaegi)
 	runCheck("dcr-flight-one-client-per-process", checkDCRFlightUnderYaegi)
+	// Last: it fills the shared revocation store.
+	runCheck("bearer-limits-and-full-revocation-store", checkBearerLimitsUnderYaegi)
 	fmt.Println("OK: all yaegi regression checks passed")
 }
 
@@ -1704,14 +1707,14 @@ func checkTrustedProxiesThrottleUnderYaegi() (string, error) {
 }
 
 // checkFrontchannelFloodFairnessUnderYaegi asserts that one source flooding
-// the unauthenticated front-channel endpoint with unique sids only evicts its
-// own markers: a victim's marker from another source survives, the flooder's
-// earliest marker is gone. Markers are read from the shared invalidation cache.
+// the unauthenticated front-channel endpoint with unique sids is refused at its
+// quota and removes no marker, its own or another source's.
 func checkFrontchannelFloodFairnessUnderYaegi() (string, error) {
 	const (
 		clientID = "yaegi-check-fc-client"
 		path     = "/frontchannel-logout"
-		flood    = 1500
+		flood    = 600
+		quota    = 500
 	)
 	idp := servers.NewOIDCServer(servers.DefaultConfig())
 	defer idp.Close()
@@ -1747,8 +1750,12 @@ func checkFrontchannelFloodFairnessUnderYaegi() (string, error) {
 		return "", fmt.Errorf("victim logout: status = %d, want 200", code)
 	}
 	for i := 0; i < flood; i++ {
-		if code := logout("198.51.100.2", fmt.Sprintf("flood-%d", i)); code != http.StatusOK {
-			return "", fmt.Errorf("flood %d: status = %d, want 200", i, code)
+		want := http.StatusOK
+		if i >= quota {
+			want = http.StatusServiceUnavailable
+		}
+		if code := logout("198.51.100.2", fmt.Sprintf("flood-%d", i)); code != want {
+			return "", fmt.Errorf("flood %d: status = %d, want %d", i, code, want)
 		}
 	}
 
@@ -1759,11 +1766,11 @@ func checkFrontchannelFloodFairnessUnderYaegi() (string, error) {
 	if _, ok := cache.Get(markerKey("victim")); !ok {
 		return "", fmt.Errorf("victim marker evicted by another source's flood")
 	}
-	if _, ok := cache.Get(markerKey(fmt.Sprintf("flood-%d", flood-1))); !ok {
-		return "", fmt.Errorf("newest flood marker missing (key format drifted?)")
+	if _, ok := cache.Get(markerKey("flood-0")); !ok {
+		return "", fmt.Errorf("admitted marker missing (key format drifted?)")
 	}
-	if _, ok := cache.Get(markerKey("flood-0")); ok {
-		return "", fmt.Errorf("flooder's earliest marker still held; quota not enforced")
+	if _, ok := cache.Get(markerKey(fmt.Sprintf("flood-%d", flood-1))); ok {
+		return "", fmt.Errorf("refused marker was stored")
 	}
 	return "", nil
 }
@@ -2055,4 +2062,85 @@ func checkDCRFlightUnderYaegi() (string, error) {
 		return "", fmt.Errorf("a reloaded instance registered again: %d clients, want 1", got)
 	}
 	return fmt.Sprintf(" registers=%d", atomic.LoadInt32(&registers)), nil
+}
+
+// checkBearerLimitsUnderYaegi drives the bearer admission wait, the shared
+// verification limit and the fail-closed answer of a full revocation store.
+func checkBearerLimitsUnderYaegi() (string, error) {
+	const (
+		clientID  = "yaegi-check-bearer-client"
+		threshold = 3
+		burst     = 20
+	)
+	defer oidc.ResetUniversalCacheManagerForTesting()
+	// An audience other than the client id marks an access token.
+	const audience = "yaegi-check-bearer-api"
+	idp, token, err := signingIdP(audience, map[string]interface{}{"scope": "api", "nonce": nil})
+	if err != nil {
+		return "", err
+	}
+	defer idp.Close()
+
+	cfg := oidc.CreateConfig()
+	cfg.ProviderURL = idp.URL
+	cfg.ClientID = clientID
+	cfg.ClientSecret = "yaegi-check-bearer-secret"
+	cfg.Audience = audience
+	cfg.CallbackURL = "/oauth2/callback"
+	cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
+	cfg.EnableBearerAuth = true
+	cfg.BearerFailureThreshold = threshold
+	cfg.RateLimit = 10
+
+	h, err := newCheckHandler(cfg, "yaegi-check-bearer")
+	if err != nil {
+		return "", err
+	}
+	defer closeHandler(h)
+
+	status := func(source, bearer string) int {
+		req := httptest.NewRequest("GET", "/api", nil)
+		req.RemoteAddr = source + ":1234"
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req)
+		return rw.Code
+	}
+	// A valid header and payload with a foreign signature.
+	forged := token[:strings.LastIndex(token, ".")+1] + "Zm9yZ2Vk"
+
+	var wg sync.WaitGroup
+	codes := make([]int, burst)
+	for i := 0; i < burst; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			codes[n] = status("203.0.113.5", forged)
+		}(i)
+	}
+	wg.Wait()
+	verified := 0
+	for _, code := range codes {
+		if code == http.StatusUnauthorized {
+			verified++
+		}
+	}
+	if verified != threshold {
+		return "", fmt.Errorf("concurrent forged tokens verified = %d, want %d", verified, threshold)
+	}
+	for i := 0; i < 30; i++ {
+		status(fmt.Sprintf("198.51.100.%d", i), forged)
+	}
+	if code := status("192.0.2.1", token); code != http.StatusOK {
+		return "", fmt.Errorf("valid token after forged flood = %d, want 200", code)
+	}
+
+	blacklist := oidc.GetGlobalCacheManager(nil).GetSharedTokenBlacklist()
+	blacklist.SetMaxSize(1)
+	blacklist.Set("first", true, time.Hour)
+	blacklist.Set("second", true, time.Hour)
+	if code := status("192.0.2.1", token); code != http.StatusUnauthorized {
+		return "", fmt.Errorf("token with a full revocation store = %d, want 401", code)
+	}
+	return "", nil
 }
