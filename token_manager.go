@@ -491,6 +491,13 @@ func (t *TraefikOidc) refreshToken(rw http.ResponseWriter, req *http.Request, se
 		return false
 	}
 
+	// A logout must not be undone by a provider that still honors the token.
+	if t.isTokenBlacklisted(initialRefreshToken) || t.sessionLoggedOut(session) {
+		t.logger.Info("Refusing to refresh a logged-out session")
+		t.discardSession(rw, req, session)
+		return false
+	}
+
 	if t.isGoogleProvider() {
 		t.logger.Debug("Google OIDC provider detected for token refresh operation")
 	} else if t.isAzureProvider() {
@@ -508,21 +515,7 @@ func (t *TraefikOidc) refreshToken(rw http.ResponseWriter, req *http.Request, se
 		errMsg := err.Error()
 		if strings.Contains(errMsg, "invalid_grant") || strings.Contains(errMsg, "token expired") {
 			t.logger.Debug("Refresh token expired or revoked: %v", err)
-			// Clear all tokens and authentication state when refresh token is invalid
-			if err := session.SetAuthenticated(false); err != nil {
-				t.logger.Errorf("Failed to set authenticated to false: %v", err)
-			}
-			session.SetRefreshToken("")
-			session.SetAccessToken("")
-			session.SetIDToken("")
-			session.SetUserIdentifier("")
-			// Clear CSRF tokens as well to prevent any replay attacks
-			session.SetCSRF("")
-			session.SetNonce("")
-			session.SetCodeVerifier("")
-			if err = session.Save(req, rw); err != nil {
-				t.logger.Errorf("Failed to clear session after invalid refresh token: %v", err)
-			}
+			t.discardSession(rw, req, session)
 		} else if strings.Contains(errMsg, "invalid_client") {
 			t.logger.Errorf("Client credentials rejected: %v - check client_id and client_secret configuration", err)
 		} else if t.isGoogleProvider() && strings.Contains(errMsg, "invalid_request") {
@@ -653,6 +646,24 @@ func (t *TraefikOidc) refreshToken(rw http.ResponseWriter, req *http.Request, se
 
 	t.logger.Debugf("Token refresh successful and session saved")
 	return true
+}
+
+// discardSession removes every token and the authentication state.
+func (t *TraefikOidc) discardSession(rw http.ResponseWriter, req *http.Request, session *SessionData) {
+	if err := session.SetAuthenticated(false); err != nil {
+		t.logger.Errorf("Failed to set authenticated to false: %v", err)
+	}
+	session.SetRefreshToken("")
+	session.SetAccessToken("")
+	session.SetIDToken("")
+	session.SetUserIdentifier("")
+	// Clear CSRF tokens as well to prevent any replay attacks
+	session.SetCSRF("")
+	session.SetNonce("")
+	session.SetCodeVerifier("")
+	if err := session.Save(req, rw); err != nil {
+		t.logger.Errorf("Failed to clear session: %v", err)
+	}
 }
 
 // coordinatedTokenRefresh routes a refresh-token grant through the

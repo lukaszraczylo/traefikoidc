@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -89,4 +90,62 @@ func (t *TraefikOidc) verifyIgnoringExpiry(token string) error {
 		return nil
 	}
 	return err
+}
+
+// sessionLoginIDKey holds a random id drawn at login in mainSession.Values. It
+// survives refresh, so every copy of one login shares it.
+const sessionLoginIDKey = "login_id"
+
+// startLogin marks session as a new login.
+func (t *TraefikOidc) startLogin(session *SessionData) error {
+	id, err := generateSecureRandomString(16)
+	if err != nil {
+		return err
+	}
+	session.sessionMutex.Lock()
+	defer session.sessionMutex.Unlock()
+	session.mainSession.Values[sessionLoginIDKey] = id
+	session.dirty = true
+	return nil
+}
+
+// loginIdentity names the login behind the session. Sessions created without a
+// login id are named by creation time and user, which refresh also keeps.
+func (sd *SessionData) loginIdentity() string {
+	sd.sessionMutex.RLock()
+	defer sd.sessionMutex.RUnlock()
+	if id, ok := sd.mainSession.Values[sessionLoginIDKey].(string); ok && id != "" {
+		return id
+	}
+	createdAt, user := sd.getCreatedAtUnsafe(), sd.getUserIdentifierUnsafe()
+	if createdAt == 0 || user == "" {
+		return ""
+	}
+	return strconv.FormatInt(createdAt, 10) + ":" + user
+}
+
+// markSessionLoggedOut rejects every copy of the session's login, including
+// older cookies whose tokens are not in the blacklist.
+func (t *TraefikOidc) markSessionLoggedOut(session *SessionData) {
+	id := session.loginIdentity()
+	if id == "" || t.sessionInvalidationCache == nil {
+		return
+	}
+	ttl := sessionInvalidationTTL
+	if t.sessionManager != nil && t.sessionManager.sessionMaxAge >= ttl {
+		ttl = t.sessionManager.sessionMaxAge + time.Hour
+	}
+	t.sessionInvalidationCache.Set(t.buildSessionInvalidationKey("logout", id), time.Now().Unix(), ttl)
+}
+
+func (t *TraefikOidc) sessionLoggedOut(session *SessionData) bool {
+	if t.sessionInvalidationCache == nil {
+		return false
+	}
+	id := session.loginIdentity()
+	if id == "" {
+		return false
+	}
+	_, found := t.sessionInvalidationCache.Get(t.buildSessionInvalidationKey("logout", id))
+	return found
 }

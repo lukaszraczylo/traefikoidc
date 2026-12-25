@@ -441,6 +441,11 @@ func (t *TraefikOidc) handleCallback(rw http.ResponseWriter, req *http.Request, 
 		t.sendErrorResponse(rw, req, "Failed to update session", http.StatusInternalServerError)
 		return
 	}
+	if err := t.startLogin(session); err != nil {
+		t.logger.Errorf("Failed to create login id: %v", err)
+		t.sendErrorResponse(rw, req, "Failed to update session", http.StatusInternalServerError)
+		return
+	}
 	session.SetUserIdentifier(userIdentifier)
 	session.SetIDToken(tokenResponse.IDToken)
 	session.SetAccessToken(tokenResponse.AccessToken)

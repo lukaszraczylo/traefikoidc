@@ -313,6 +313,11 @@ func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.R
 		return false, http.StatusUnauthorized
 	}
 
+	if t.sessionLoggedOut(session) {
+		t.logger.Debugf("%s bypass: rejecting logged-out session", reason)
+		return false, http.StatusUnauthorized
+	}
+
 	userIdentifier := session.GetUserIdentifier()
 	if userIdentifier == "" {
 		t.logger.Debugf("%s bypass: rejecting request, session has no user identifier", reason)
@@ -942,7 +947,11 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	// Token validation reads session via the captured snapshot — saves ~21
 	// sd.sessionMutex.RLock acquisitions (Yaegi-dispatched, ~1-5ms each)
 	// across the validation path.
-	authenticated, needsRefresh, expired := t.isUserAuthenticatedRS(rs)
+	// A logged-out session takes the expired path: no refresh, new login.
+	authenticated, needsRefresh, expired := false, false, true
+	if !t.sessionLoggedOut(session) {
+		authenticated, needsRefresh, expired = t.isUserAuthenticatedRS(rs)
+	}
 
 	if expired {
 		// AJAX / sub-resource requests must not follow a 302 into the IdP:

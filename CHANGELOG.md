@@ -21,6 +21,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   revoked, or when its signature, issuer or audience is wrong. An expired token
   still passes. These requests now wait for provider initialization, and get
   `503` while provider metadata is unavailable.
+- **Logout now holds against refresh and older cookie copies.** The refresh
+  grant used a logged-out refresh token and restored the session. An older copy
+  of the cookie also kept working. The middleware now refuses a revoked refresh
+  token and rejects every copy of a logged-out login. Without Redis, this
+  applies only to the replica that handled the logout.
 
 ### Added
 

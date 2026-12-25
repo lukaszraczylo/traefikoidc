@@ -485,6 +485,9 @@ func (t *TraefikOidc) handleLogout(rw http.ResponseWriter, req *http.Request) {
 	// the browser cannot spoof it on this logout request (FIX-07).
 	trustedOrigin := trustedOriginFromRedirectURL(session.GetRedirectURL())
 
+	// Before Clear, which wipes the login id.
+	t.markSessionLoggedOut(session)
+
 	if err := session.Clear(req, rw); err != nil {
 		t.logger.Errorf("Error clearing session: %v", err)
 		http.Error(rw, "Session error", http.StatusInternalServerError)

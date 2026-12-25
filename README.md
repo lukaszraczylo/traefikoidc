@@ -305,6 +305,13 @@ mappers, Google's opaque-token quirk) are documented in
 Full threat model, configuration matrix, and follow-up gaps in
 [docs/BEARER_AUTH.md](docs/BEARER_AUTH.md).
 
+### Logout
+
+Logout revokes the session tokens and rejects every cookie copy of that login,
+also after a token refresh. Other logins of the same user stay valid. These
+records live in the shared cache: configure Redis when you run several
+replicas.
+
 ### SSE and WebSocket endpoints
 
 Browser clients cannot follow an OIDC `302` redirect on an SSE stream or a

@@ -106,6 +106,12 @@ func (p *secIdP) token(t *testing.T, aud string, exp time.Time) string {
 	return p.tokenLocked(t, aud, exp, nil)
 }
 
+func (p *secIdP) refreshCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.refreshes
+}
+
 type secPlugin struct {
 	*TraefikOidc
 	hits *int
