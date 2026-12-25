@@ -1397,11 +1397,15 @@ func (t *TraefikOidc) applyHeaderTemplates(req *http.Request, p *principal) {
 		"IDToken":      p.IDToken,
 		"IdToken":      p.IDToken, // documented spelling (README/CONFIGURATION); alias so {{.IdToken}} renders (issue #149 review)
 		"RefreshToken": p.RefreshToken,
-		"Claims":       p.Claims,
 	}
+	safeClaims := t.listSafeClaims(p.Claims)
 
 	for headerName, tmpl := range t.headerTemplates {
 		dropInboundTemplated(req, headerName)
+		templateData["Claims"] = safeClaims
+		if tmpl.Tree != nil && jsonOnlyTemplate(tmpl.Tree.Root) {
+			templateData["Claims"] = p.Claims
+		}
 		var buf bytes.Buffer
 		if err := tmpl.Execute(&buf, templateData); err != nil {
 			t.logger.Errorf("Failed to execute template for header %s: %v", headerName, err)

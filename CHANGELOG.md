@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **A claim value with a delimiter no longer adds header list entries.** A list
+  value such as `dev,admin` reached upstream as two groups through a header
+  template. Templates now receive claims without list values and map keys that
+  contain `,`, `;` or `|`, and without such scalar `groups` or `roles` claims.
+  This also removes distinguished names, such as LDAP group names, from these
+  headers. A template that writes every value through `toJson` keeps all values.
+
 - **`allowedUserDomains` trusts only `sub` for bearer tokens.** The domain rule
   matched any claim that `bearerIdentifierClaim` named, including claims that a
   user can edit. With another claim than `sub`, list the bearer identifiers in

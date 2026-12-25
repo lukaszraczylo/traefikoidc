@@ -652,6 +652,12 @@ on the list, functions other than `get`/`default`/`toJson`, and `range`/`with` t
 target a specific listed claim (e.g. `{{range .Claims}}` is rejected; `{{range
 .Claims.groups}}` is allowed).
 
+**Delimiters in claim values.** A header template receives no list value or map
+key that contains `,`, `;` or `|`. It also receives no scalar `groups`, `roles`,
+`role`, `groupClaimName` or `roleClaimName` claim with these characters. Other
+scalar claims stay unchanged. If every output of a template goes through
+`toJson` and the template has no `range`, it receives all values.
+
 **`allowedClaims`** extends the whitelist for claims your provider issues that
 are not built in:
 
