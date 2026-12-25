@@ -434,6 +434,29 @@ guidance.
 | `cookieDomain` | string | auto-detected | Domain for session cookies |
 | `cookiePrefix` | string | `_oidc_raczylo_` | Prefix for cookie names |
 | `cookiePath` | string | `/` | Path prefix for session cookies. Set it to the middleware's path (for example `/app`) so the browser does not send OIDC cookies to unprotected paths (avoids HTTP 431). |
+| `hostOnlyCookies` | bool | `false` | Name the session cookies `__Host-<cookiePrefix>...` and send them without a `Domain`. Cannot be combined with `cookieDomain` or a `cookiePath` other than `/`. |
+
+### Cookie Tossing
+
+By default the session cookies carry a `Domain`: `cookieDomain`, or the
+request host. The browser then sends them to subdomains of that domain, and
+any host under the parent domain can set a cookie with the same name. A
+hostile sibling can use this to put its own session into a victim's browser.
+
+If you do not share sessions between hosts, set:
+
+```yaml
+hostOnlyCookies: true
+```
+
+- The application must use HTTPS. Browsers discard `__Host-` cookies over
+  plain HTTP, and every login then loops.
+- Turning the option on changes the cookie names, so users sign in again.
+  The old cookies are ignored and expire by themselves.
+- A request that repeats a session cookie name has its session cookies
+  ignored. This check is not active without the option: a stale cookie with
+  another `Domain` or `Path` cannot always be deleted, so a rejection could
+  loop at login.
 
 ### Multi-Subdomain Setup
 

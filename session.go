@@ -456,6 +456,7 @@ type SessionManager struct {
 	shutdownOnce   sync.Once
 	forceHTTPS     bool
 	cleanupDone    bool
+	hostOnly       bool
 }
 
 // NewSessionManager creates a new SessionManager instance with secure defaults.
@@ -932,7 +933,10 @@ func (sm *SessionManager) EnhanceSessionSecurity(options *sessions.Options, r *h
 	options.HttpOnly = true
 	options.Path = sm.effectiveCookiePath()
 
-	if sm.cookieDomain != "" {
+	if sm.hostOnly {
+		options.Secure = true
+		options.Domain = ""
+	} else if sm.cookieDomain != "" {
 		options.Domain = sm.cookieDomain
 		sm.logger.Debugf("Using configured cookie domain: %s", sm.cookieDomain)
 	} else if options.Domain == "" && r != nil {
@@ -998,6 +1002,47 @@ func (sm *SessionManager) getSessionOptions(isSecure bool) *sessions.Options {
 		Domain:   sm.cookieDomain,
 	}
 	return baseOptions
+}
+
+// hostCookiePrefix makes a browser accept a cookie only from the exact host,
+// with Secure, Path=/ and no Domain.
+const hostCookiePrefix = "__Host-"
+
+// useHostOnlyCookies switches to "__Host-" cookies. Call it before the first request.
+func (sm *SessionManager) useHostOnlyCookies() {
+	sm.hostOnly = true
+	sm.cookiePrefix = hostCookiePrefix + strings.TrimPrefix(sm.cookiePrefix, hostCookiePrefix)
+	// Some expiry paths write the store defaults, and a browser ignores a
+	// "__Host-" deletion without Secure.
+	if cs, ok := sm.store.(*sessions.CookieStore); ok {
+		cs.Options.Secure, cs.Options.Domain, cs.Options.Path = true, "", "/"
+	}
+}
+
+// hasDuplicateCookie reports whether req repeats a session cookie name.
+func (sm *SessionManager) hasDuplicateCookie(req *http.Request) bool {
+	seen := map[string]bool{}
+	for _, c := range req.Cookies() {
+		if !strings.HasPrefix(c.Name, sm.cookiePrefix) {
+			continue
+		}
+		if seen[c.Name] {
+			return true
+		}
+		seen[c.Name] = true
+	}
+	return false
+}
+
+// removeCookies drops the cookies whose names start with prefix from req.
+func removeCookies(req *http.Request, prefix string) {
+	cookies := req.Cookies()
+	req.Header.Del("Cookie")
+	for _, c := range cookies {
+		if !strings.HasPrefix(c.Name, prefix) {
+			req.AddCookie(c)
+		}
+	}
 }
 
 // effectiveCookiePath returns the path session cookies are written at: the
@@ -1149,6 +1194,14 @@ func (sm *SessionManager) newSession(r *http.Request) *SessionData {
 
 // - An error if session loading or validation fails.
 func (sm *SessionManager) GetSession(r *http.Request) (*SessionData, error) {
+	// A browser holds one "__Host-" cookie per name, so a repeat is forged.
+	// Without that guarantee a rejection could loop: a login cannot delete a
+	// cookie that another Domain or Path set.
+	if sm.hostOnly && sm.hasDuplicateCookie(r) {
+		sm.logger.Info("Ignoring session cookies: a cookie name occurs more than once")
+		removeCookies(r, sm.cookiePrefix)
+	}
+
 	sessionData, _ := sm.sessionPool.Get().(*SessionData) // Safe to ignore: pool return is best-effort
 	atomic.AddInt64(&sm.poolHits, 1)
 	atomic.AddInt64(&sm.activeSessions, 1)

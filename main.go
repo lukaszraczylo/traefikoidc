@@ -465,6 +465,9 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		t.sessionManager.cookiePath = config.CookiePath
 		t.logger.Debugf("Using configured cookie path: %s", config.CookiePath)
 	}
+	if config.HostOnlyCookies {
+		t.sessionManager.useHostOnlyCookies()
+	}
 	t.errorRecoveryManager = NewErrorRecoveryManager(t.logger)
 
 	// Initialize token resilience manager with default configuration

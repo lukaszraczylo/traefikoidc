@@ -1597,16 +1597,12 @@ func (t *TraefikOidc) stripSessionCookies(req *http.Request) {
 	if !t.stripAuthCookies || t.sessionManager == nil {
 		return
 	}
-	prefix := t.sessionManager.GetCookiePrefix()
+	// Cookies without "__Host-" can remain from before hostOnlyCookies.
+	prefix := strings.TrimPrefix(t.sessionManager.GetCookiePrefix(), hostCookiePrefix)
 	// Leave the Cookie header as received when it holds no session cookie.
 	if !strings.Contains(strings.Join(req.Header["Cookie"], ";"), prefix) {
 		return
 	}
-	cookies := req.Cookies()
-	req.Header.Del("Cookie")
-	for _, c := range cookies {
-		if !strings.HasPrefix(c.Name, prefix) {
-			req.AddCookie(c)
-		}
-	}
+	removeCookies(req, prefix)
+	removeCookies(req, hostCookiePrefix+prefix)
 }

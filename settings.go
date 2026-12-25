@@ -135,7 +135,12 @@ type Config struct {
 	// the OIDC session cookies to unprotected paths — preventing "Request Header
 	// Or Cookie Too Large" (431) errors on those paths.
 	// Default "/" (all paths, current behavior).
-	CookiePath               string `json:"cookiePath,omitempty"`
+	CookiePath string `json:"cookiePath,omitempty"`
+	// HostOnlyCookies names the session cookies "__Host-..." and sends them
+	// without a Domain, so other hosts of the parent domain cannot set them.
+	// Needs HTTPS. Excludes cookieDomain and a cookiePath other than "/".
+	// Default false.
+	HostOnlyCookies          bool   `json:"hostOnlyCookies,omitempty"`
 	EnableBackchannelLogout  bool   `json:"enableBackchannelLogout,omitempty"`
 	EnableFrontchannelLogout bool   `json:"enableFrontchannelLogout,omitempty"`
 	BackchannelLogoutURL     string `json:"backchannelLogoutURL,omitempty"`
@@ -947,6 +952,11 @@ func (c *Config) Validate() error {
 		if strings.ContainsAny(c.CookieDomain, " \t\r\n;,") {
 			return fmt.Errorf("cookieDomain contains characters invalid in a cookie domain: %q", c.CookieDomain)
 		}
+	}
+
+	// Browsers reject a "__Host-" cookie with a Domain or a narrower Path.
+	if c.HostOnlyCookies && (c.CookieDomain != "" || (c.CookiePath != "" && c.CookiePath != "/")) {
+		return fmt.Errorf("hostOnlyCookies cannot be combined with cookieDomain or a cookiePath other than \"/\"")
 	}
 
 	return nil

@@ -14,6 +14,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   segment (also before `;`), an empty name before `;`, `\`, a leftover `%`
   or an encoded `/` now needs authentication. This also applies to harmless
   paths such as `/public/./page`.
+- **New `hostOnlyCookies` option against cookie tossing (default off).**
+  Session cookies carry a `Domain`, so another host under the parent domain
+  can plant cookies with the same names. With the option, cookies use the
+  `__Host-` prefix without a `Domain`, and repeated names are ignored. Without
+  it, nothing changes.
 - **A cross-site request no longer logs a user out.** A link or redirect on
   another site ended the session. A request to `logoutURL` with
   `Sec-Fetch-Site: cross-site` now gets `403`. A logout link on another site,
