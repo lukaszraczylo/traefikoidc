@@ -30,8 +30,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A revoked token no longer passes with another signature text.** The
   blacklist named a JWT by its raw string. Other base64url text for the same
   signature, or the second ECDSA signature, passed again. A revocation now
-  names the header and payload. Records of earlier releases stay valid. Each
-  revocation of a JWT uses one more entry in the blacklist.
+  names the header and payload. Records of earlier releases stay valid.
 - **Allow lists fold ASCII letters only.** Unicode case folding maps `İ`
   (U+0130) to `i` and the Kelvin sign (U+212A) to `k`, so another account could
   match an `allowedUsers` or `allowedUserDomains` entry. An entry with a
@@ -73,11 +72,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to the backend. Backends on those paths no longer receive them.
 - **Session cookie chunks are bound to one save.** Chunks of different saves
   could be combined. Every chunk now carries a save id and a digest of the
-  full payload, and chunks with different stamps reject the session. Decompression above the
-  size cap now fails instead of truncating. Existing sessions stay valid:
-  cookies without the stamp pass the gzip checksum until they expire
-  (`sessionMaxAge`). During a rolling upgrade, an older replica ignores the
-  stamp.
+  full payload, and chunks with different stamps reject the session.
+  Decompression above the size cap now fails instead of truncating. Cookies
+  without the stamp pass the gzip checksum until they expire
+  (`sessionMaxAge`). An older replica, during a rolling upgrade or after a
+  rollback, saves new data under the old stamp. In this release a digest
+  mismatch is therefore accepted when all stamps are equal, and only the gzip
+  checksum protects such a set. One case still ends the session: an older
+  replica saves a stamped session with more chunks than before, so the new
+  chunks have no stamp. The user then signs in again.
 - **More path spellings need authentication on excluded paths.** This applies
   to a segment of only dots and spaces (`..%20`, `...`), control bytes,
   invalid UTF-8 and Unicode lookalikes of `.`, `/`, `\`, `%` and `;`. A file
@@ -142,7 +145,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   A flood from many addresses pushed out the records of other users. A full
   quota now refuses the new record with `503` instead. A request with the
   session cookie for its `sid` needs no quota. A `sid` over 512 bytes gets
-  `400`.
+  `400`. Without `trustedProxies` there is no per-client cap, so one client can
+  fill the 10000 records of a process and block cookie-less front-channel
+  logout until they expire. The middleware logs a warning at start. With
+  `trustedProxies`, each client holds at most 500, so it takes 20 client
+  sources.
 
 ### Added
 - **`tmbSessionURL` (default unset).** Token-mediating backend endpoint for
@@ -187,8 +194,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   path. Blacklist, expiry, audience and logout checks still run. Unknown
   tokens from that source still get `429` before any verification. Such a
   request neither clears nor extends the penalty (`bearer_auth.go`).
-- **Front-channel logout markers are counted per source.** An IPv4 source is
-  one address. An IPv6 source is one /48, so clients inside one /48 share a
+- **Front-channel logout markers are counted per source.** This needs
+  `trustedProxies`, and a client address that is not a proxy. An IPv4 source
+  is one address. An IPv6 source is one /48, so clients inside one /48 share a
   quota. A signed back-channel logout for the same `sid` removes the marker
   from the quota. The limits are under Security above (`logout.go`).
 - **Each distinct Redis configuration gets its own cache manager.** The

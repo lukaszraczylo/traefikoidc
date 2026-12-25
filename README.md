@@ -128,7 +128,7 @@ Full reference in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | `maxRefreshTokenAgeSeconds` | `21600` | Heuristic max stored refresh-token lifetime (6h). Past this, the plugin treats the RT as expired without contacting the IdP — returns 401 to AJAX, full re-auth on navigations. Set `0` to disable. Tune to match your IdP's RT TTL. |
 | `rateLimit` | `100` | New token verifications per second. Only a token that verifies counts against it. Min `10`. |
 | `perSourceLoginRateLimit` | `0` (off) | Throttle OIDC auth events (authorization-code callback, login initiation and forced refreshes at the `tmbSessionURL` endpoint) per external client source, auth events per minute. Keys and classifies the source by RemoteAddr only, never `X-Forwarded-For`, unless `trustedProxies` is set, so a client cannot spoof it. Without `trustedProxies`, internal/loopback sources (proxies, in-cluster) are never throttled. `0` disables. RemoteAddr is the TCP peer. Behind a load balancer or CDN, the limiter keys on the proxy address: a private address is never throttled, and a public address puts every client in one shared bucket. |
-| `trustedProxies` | `[]` | Reverse proxies in front of Traefik, as IPs or CIDRs. For requests from a trusted peer, the per-source login limiter, the bearer failure throttle and the front-channel logout marker quota use the rightmost `X-Forwarded-For` hop that is not trusted as the client source, and internal sources are no longer exempt from the login limiter. A hop with a port counts as its address. A hop that does not parse ends the walk, and the last parsed address is throttled, not exempt. List only proxies that always append `X-Forwarded-For`: a request from a trusted proxy without the header counts as the proxy itself and is exempt from the login limiter. Empty keeps RemoteAddr-only keying. Behind a load balancer or NAT, set this option: without it, all clients share one source for these three controls. |
+| `trustedProxies` | `[]` | Reverse proxies in front of Traefik, as IPs or CIDRs. For requests from a trusted peer, the per-source login limiter, the bearer failure throttle and the front-channel logout marker quota use the rightmost `X-Forwarded-For` hop that is not trusted as the client source, and internal sources are no longer exempt from the login limiter. A hop with a port counts as its address. A hop that does not parse ends the walk, and the last parsed address is throttled, not exempt. List only proxies that always append `X-Forwarded-For`: a request from a trusted proxy without the header counts as the proxy itself and is exempt from the login limiter. Empty keeps RemoteAddr-only keying. Behind a load balancer or NAT, set this option: without it, all clients share one source for the login limiter and the bearer throttle, and the front-channel quota has no per-client cap. |
 | `logLevel` | `info` | `debug`, `info`, `error`. |
 | `audience` | `clientID`, or `resource` if set | Custom access-token audience (Auth0 custom APIs). |
 | `resource` | none | RFC 8707 resource indicator, alternative to `audience` for supporting IdPs (see [docs/RFC8707.md](docs/RFC8707.md)). |
@@ -213,10 +213,12 @@ For IdP-initiated logout (back/front-channel) in multi-replica setups, Redis is
 Front-channel logout requests must include a matching `iss` query parameter;
 requests that omit it are rejected with `400`, as is a `sid` over 512 bytes.
 A front-channel request that carries the session cookie for its `sid` is always
-recorded. Requests without it are limited to 500 live records per client source
-and 10000 per process. Over the limit the answer is `503` and no record is
-written or removed. Many sources can therefore block cookie-less front-channel
-logout until records expire. Back-channel logout has no such limit, so prefer it.
+recorded. Requests without it are limited to 10000 live records per process,
+and with `trustedProxies` also to 500 per client source. Over a limit the answer
+is `503` and no record is written or removed. Without `trustedProxies`, one
+client can therefore block cookie-less front-channel logout for everyone until
+records expire. With it, that takes 20 client sources. Set `trustedProxies`, or
+use back-channel logout, which has no such limit.
 
 ### Multiple middleware instances on the same host
 
