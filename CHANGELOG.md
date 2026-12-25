@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **Logout by the identity provider reaches routes with another audience.**
+  Back-channel and front-channel logout records were scoped by audience, so a
+  sibling route with the same provider and client did not see them. Records now
+  have the scope of the provider URL and the client. Records of earlier
+  releases stay valid on the audience that wrote them. During a rolling upgrade,
+  a replica of an earlier release with a custom `audience` does not see new
+  records.
 - **A revoked token no longer passes with another signature text.** The
   blacklist named a JWT by its raw string. Other base64url text for the same
   signature, or the second ECDSA signature, passed again. A revocation now

@@ -144,8 +144,12 @@ func (t *TraefikOidc) sessionLoggedOut(session *SessionData) bool {
 	if id == "" {
 		return false
 	}
-	_, found := t.sessionInvalidationCache.Get(t.buildSessionInvalidationKey("logout", id))
-	return found
+	for _, key := range t.invalidationLookupKeys("logout", id) {
+		if _, found := t.sessionInvalidationCache.Get(key); found {
+			return true
+		}
+	}
+	return false
 }
 
 // sessionContextKey holds the fingerprint of the OIDC setup that logged the

@@ -467,7 +467,13 @@ func (t *TraefikOidc) checkAndMarkLogoutJTIProcessed(jti string, issuedAt int64)
 	if jti == "" || t.sessionInvalidationCache == nil {
 		return nil
 	}
-	key := t.buildSessionInvalidationKey("jti", jti)
+	keys := t.invalidationLookupKeys("jti", jti)
+	key := keys[0]
+	if len(keys) > 1 {
+		if _, found := t.sessionInvalidationCache.Get(keys[1]); found {
+			return fmt.Errorf("logout token replay: jti %s already processed", jti)
+		}
+	}
 
 	if atomicCache, ok := t.sessionInvalidationCache.(AtomicSetIfAbsentCache); ok {
 		claimed, err := atomicCache.SetIfAbsent(key, issuedAt, sessionInvalidationTTL)
@@ -672,35 +678,29 @@ func (t *TraefikOidc) isSessionInvalidated(sid, sub string, sessionCreatedAt tim
 	sessionCreatedAtSec := sessionCreatedAt.Truncate(time.Second)
 
 	// Check by session ID first (more specific)
-	if sid != "" {
-		key := t.buildSessionInvalidationKey("sid", sid)
-		if val, found := t.sessionInvalidationCache.Get(key); found {
-			if invalidatedAt, ok := sessionInvalidationTime(val); ok {
-				// Session was invalidated at or after it was created
-				invalidationTime := time.Unix(invalidatedAt, 0)
-				if !invalidationTime.Before(sessionCreatedAtSec) {
-					t.logger.Debugf("Session invalidated by sid: %s", sid)
-					return true
-				}
-			}
-		}
+	if sid != "" && t.invalidatedSince("sid", sid, sessionCreatedAtSec) {
+		t.logger.Debugf("Session invalidated by sid: %s", sid)
+		return true
 	}
 
 	// Check by subject (all sessions for this user)
-	if sub != "" {
-		key := t.buildSessionInvalidationKey("sub", sub)
+	if sub != "" && t.invalidatedSince("sub", sub, sessionCreatedAtSec) {
+		t.logger.Debugf("Session invalidated by sub: %s", sub)
+		return true
+	}
+
+	return false
+}
+
+// invalidatedSince reports whether a marker was written at or after createdAt.
+func (t *TraefikOidc) invalidatedSince(keyType, value string, createdAt time.Time) bool {
+	for _, key := range t.invalidationLookupKeys(keyType, value) {
 		if val, found := t.sessionInvalidationCache.Get(key); found {
-			if invalidatedAt, ok := sessionInvalidationTime(val); ok {
-				// Sessions for this subject created at or before invalidation are invalid
-				invalidationTime := time.Unix(invalidatedAt, 0)
-				if !invalidationTime.Before(sessionCreatedAtSec) {
-					t.logger.Debugf("Session invalidated by sub: %s", sub)
-					return true
-				}
+			if invalidatedAt, ok := sessionInvalidationTime(val); ok && !time.Unix(invalidatedAt, 0).Before(createdAt) {
+				return true
 			}
 		}
 	}
-
 	return false
 }
 
@@ -708,10 +708,27 @@ func (t *TraefikOidc) isSessionInvalidated(sid, sub string, sessionCreatedAt tim
 func (t *TraefikOidc) buildSessionInvalidationKey(keyType, value string) string {
 	// sub, sid and jti are unique only within an issuer; the cache is shared by
 	// every instance, so scope the key to this instance's provider and client.
+	// The audience is not part of the scope: a sibling route can use another one.
 	if ns := t.tokenCache.Namespace(); ns != "" {
-		return fmt.Sprintf("session_invalidation:%s|%s:%s", ns, keyType, value)
+		// The client takes the audience position, so an instance with the
+		// default audience has the same key as in earlier releases.
+		scope := ns[:strings.LastIndexByte(ns, '|')]
+		client := scope[strings.LastIndexByte(scope, '|')+1:]
+		return fmt.Sprintf("session_invalidation:%s|%s|%s:%s", scope, client, keyType, value)
 	}
 	return fmt.Sprintf("session_invalidation:%s:%s", keyType, value)
+}
+
+// invalidationLookupKeys adds the audience-scoped key that earlier releases
+// write.
+func (t *TraefikOidc) invalidationLookupKeys(keyType, value string) []string {
+	key := t.buildSessionInvalidationKey(keyType, value)
+	if ns := t.tokenCache.Namespace(); ns != "" {
+		if old := fmt.Sprintf("session_invalidation:%s|%s:%s", ns, keyType, value); old != key {
+			return []string{key, old}
+		}
+	}
+	return []string{key}
 }
 
 // sessionCreatedAtForInvalidation returns the login time to compare with IdP
