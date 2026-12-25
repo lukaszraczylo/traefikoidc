@@ -22,6 +22,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -146,6 +147,7 @@ func main() {
 	runCheck("issue162-websocket-forwards-header-templates", checkIssue162WebSocketHeaderTemplates)
 	runCheck("session-login-binding-and-logout", checkSessionGuard)
 	runCheck("tojson-header-template", checkToJsonHeaderTemplate)
+	runCheck("header-list-delimiters-and-revoked-signature-text", checkHeaderListsAndRevocationUnderYaegi)
 	runCheck("streaming-refresh-revoked-grant-rejected", checkStreamingRefreshRevokedGrant)
 	runCheck("tmb-endpoints-invalid-session", checkTMBEndpointsUnderYaegi)
 	runCheck("tmb-endpoint-get-and-forced-refresh", checkTMBSuccessUnderYaegi)
@@ -1288,6 +1290,77 @@ func checkStreamingRefreshRevokedGrant() (string, error) {
 		if rw.Code != http.StatusUnauthorized {
 			return "", fmt.Errorf("user %d: status = %d, want %d", user, rw.Code, http.StatusUnauthorized)
 		}
+	}
+	return "", nil
+}
+
+// checkHeaderListsAndRevocationUnderYaegi sends a bearer token with a comma in
+// a group, then revokes it and presents the same signature in other text. The
+// last request has a signature of ES256 length, which takes the ECDSA lookup.
+func checkHeaderListsAndRevocationUnderYaegi() (string, error) {
+	const audience = "https://api.yaegi.example"
+	idp, token, err := signingIdP(audience, map[string]interface{}{"aud": audience, "sub": "svc", "groups": []string{"dev", "x,admin"}, "scope": "api", "nonce": nil})
+	if err != nil {
+		return "", err
+	}
+	defer idp.Close()
+
+	cfg := oidc.CreateConfig()
+	cfg.ProviderURL = idp.URL
+	cfg.ClientID = "yaegi-check-lists-client"
+	cfg.ClientSecret = "yaegi-check-lists-secret"
+	cfg.Audience = audience
+	cfg.CallbackURL = "/oauth2/callback"
+	cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
+	cfg.EnableBearerAuth = true
+	cfg.Headers = []oidc.TemplatedHeader{
+		{Name: "X-Joined", Value: "{{range $i, $e := .Claims.groups}}{{if $i}},{{end}}{{$e}}{{end}}"},
+		{Name: "X-Json", Value: "{{ toJson .Claims.groups }}"},
+	}
+
+	var seen http.Header
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Clone()
+	})
+	h, err := oidc.New(context.Background(), next, cfg, "yaegi-check-lists")
+	if err != nil {
+		return "", fmt.Errorf("New: %w", err)
+	}
+	defer closeHandler(h)
+
+	serve := func(bearer string) int {
+		seen = nil
+		req := httptest.NewRequest("GET", "/api", nil)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req)
+		return rw.Code
+	}
+	if code := serve(token); code != http.StatusOK || seen == nil {
+		return "", fmt.Errorf("bearer request: status %d", code)
+	}
+	if got := seen.Get("X-Joined"); got != "dev" {
+		return "", fmt.Errorf("X-Joined = %q, want dev", got)
+	}
+	if got := seen.Get("X-Json"); got != `["dev","x,admin"]` {
+		return "", fmt.Errorf("X-Json = %q", got)
+	}
+
+	revoker, ok := h.(*oidc.TraefikOidc)
+	if !ok {
+		return "", fmt.Errorf("handler has no RevokeToken")
+	}
+	revoker.RevokeToken(token)
+
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	last := strings.IndexByte(alphabet, token[len(token)-1])
+	variant := token[:len(token)-1] + string(alphabet[last^1])
+	if code := serve(variant); code != http.StatusUnauthorized {
+		return "", fmt.Errorf("revoked token in other signature text: status %d", code)
+	}
+	short := token[:strings.LastIndexByte(token, '.')+1] + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{1}, 64))
+	if code := serve(short); code != http.StatusUnauthorized {
+		return "", fmt.Errorf("ES256 length signature: status %d", code)
 	}
 	return "", nil
 }
