@@ -301,8 +301,8 @@ func blacklistTestJWT(t *testing.T, jti string) string {
 	return enc(map[string]string{"alg": "none"}) + "." + enc(map[string]interface{}{"jti": jti, "exp": exp}) + ".sig"
 }
 
-// An old replica or a rollback reads only the bare raw-token key.
-func TestRevokeToken_RawTokenKeyReadableByUnnamespacedReader(t *testing.T) {
+// The signed-content key carries no namespace, so every instance reads it.
+func TestRevokeToken_ReadableByUnnamespacedReader(t *testing.T) {
 	shared := NewCache()
 	t.Cleanup(shared.Close)
 	x := newNamespacedInstance("issuer-x|client|", shared, nil, nil)
@@ -311,9 +311,9 @@ func TestRevokeToken_RawTokenKeyReadableByUnnamespacedReader(t *testing.T) {
 	token := blacklistTestJWT(t, "jti-raw")
 	x.RevokeToken(token)
 
-	assert.True(t, legacy.isTokenBlacklisted(token), "un-namespaced reader must honor the raw-token revocation")
-	_, bare := shared.Get(token)
-	assert.True(t, bare, "raw token must be stored under the bare key")
+	assert.True(t, legacy.isTokenBlacklisted(token), "un-namespaced reader must honor the revocation")
+	_, bare := shared.Get(signedContentKey(token))
+	assert.True(t, bare, "the signed content must be stored without a namespace")
 }
 
 func TestRevokeToken_JTIIsScopedToNamespace(t *testing.T) {

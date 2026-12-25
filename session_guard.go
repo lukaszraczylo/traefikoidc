@@ -199,12 +199,13 @@ func (t *TraefikOidc) revocationFloor() int64 {
 }
 
 func (t *TraefikOidc) sessionMayBeRevoked(session *SessionData) bool {
-	floor := t.revocationFloor()
-	if floor == 0 {
+	session.sessionMutex.RLock()
+	active := session.getAuthenticatedUnsafe() || session.getRefreshTokenUnsafe() != ""
+	createdAt, user := session.getCreatedAtUnsafe(), session.getUserIdentifierUnsafe()
+	session.sessionMutex.RUnlock()
+	if !active {
 		return false
 	}
-	session.sessionMutex.RLock()
-	defer session.sessionMutex.RUnlock()
-	active := session.getAuthenticatedUnsafe() || session.getRefreshTokenUnsafe() != ""
-	return active && session.getCreatedAtUnsafe() <= floor
+	floor := t.userRevocationFloor("id", user)
+	return floor > 0 && createdAt <= floor
 }

@@ -495,23 +495,15 @@ func (t *TraefikOidc) handleLogout(rw http.ResponseWriter, req *http.Request) {
 	// the browser cannot spoof it on this logout request (FIX-07).
 	trustedOrigin := trustedOriginFromRedirectURL(session.GetRedirectURL())
 
-	// Before Clear, which wipes the login id.
-	t.markSessionLoggedOut(session)
+	// Revoke the tokens so a copy taken before logout (e.g. a bearer mode access
+	// token) cannot be reused until it expires. Before Clear, which wipes the
+	// login id and user.
+	t.recordLogout(session, []string{accessToken, idToken, refreshToken})
 
 	if err := session.Clear(req, rw); err != nil {
 		t.logger.Errorf("Error clearing session: %v", err)
 		http.Error(rw, "Session error", http.StatusInternalServerError)
 		return
-	}
-
-	// Blacklist the session's tokens so a token captured before logout (e.g. a
-	// bearer mode access token) cannot be reused until its natural expiry.
-	// RevokeToken is a no-op-safe local blacklist (guards nil) and skips
-	// empty values.
-	for _, tok := range []string{accessToken, idToken, refreshToken} {
-		if tok != "" {
-			t.RevokeToken(tok)
-		}
 	}
 
 	// Best-effort provider-side revocation (single logout): the local

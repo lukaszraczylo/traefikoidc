@@ -897,12 +897,8 @@ func refreshResultCacheKey(sessionID string) string {
 // a stale entry never re-supplies a token after the IdP has already moved on.
 const refreshResultCacheTTL = 5 * time.Second
 
-// RevokeToken revokes a token locally by adding it to the blacklist cache.
-// It removes the token from the verification cache and adds both the token
-// and its JTI (if present) to the blacklist to prevent future use.
-// Parameters:
-//   - token: The raw token string to revoke locally.
-func (t *TraefikOidc) RevokeToken(token string) {
+// dropCachedVerdicts forgets what was cached about token.
+func (t *TraefikOidc) dropCachedVerdicts(token string) {
 	t.tokenCache.Delete(token)
 
 	// Evict any cached positive introspection result so a revoked OPAQUE
@@ -913,6 +909,14 @@ func (t *TraefikOidc) RevokeToken(token string) {
 	if t.introspectionCache != nil {
 		t.introspectionCache.Delete(t.introspectionKey(token))
 	}
+}
+
+// RevokeToken revokes a token locally. A JWT is recorded by its signed content
+// and its jti, any other token by its text.
+// Parameters:
+//   - token: The raw token string to revoke locally.
+func (t *TraefikOidc) RevokeToken(token string) {
+	t.dropCachedVerdicts(token)
 
 	d := blacklistDuration(token)
 
@@ -926,10 +930,11 @@ func (t *TraefikOidc) RevokeToken(token string) {
 	}
 
 	if t.tokenBlacklist != nil {
-		if signed := signedContentKey(token); signed != "" {
-			t.tokenBlacklist.Set(signed, true, d)
+		name := signedContentKey(token)
+		if name == "" {
+			name = token
 		}
-		t.tokenBlacklist.Set(token, true, d)
+		t.tokenBlacklist.Set(name, true, d)
 		t.logger.Debugf("Locally revoked token (added to blacklist)")
 	}
 }

@@ -273,6 +273,12 @@ that moment, so users sign in again. The trade-off is availability for
 security: many logouts within a day can force repeated sign-ins. Redis removes
 this limit for the records that it takes.
 
+One user holds records for at most 100 live logouts per process. A further
+logout ends every earlier login of that user, on every device, and refuses that
+user's earlier bearer tokens. It signs out nobody else. A login in the same
+second as such a logout is refused. An opaque bearer token is refused only when
+introspection gives its `sub`, otherwise it keeps its own record.
+
 Middlewares share a session only when `providerURL`, `clientID`, `audience` and
 `userIdentifierClaim` are identical. Give middlewares that differ their own
 `cookiePrefix`.

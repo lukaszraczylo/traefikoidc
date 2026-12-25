@@ -29,6 +29,8 @@ type secIdP struct {
 	opaque    bool
 	inactive  map[string]bool
 	jwksDown  bool
+	subjects  bool // introspection names the user
+	issued    map[string]int64
 }
 
 func newSecIdP(t *testing.T) *secIdP {
@@ -37,7 +39,7 @@ func newSecIdP(t *testing.T) *secIdP {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &secIdP{key: key, user: "alice@example.com", ttl: time.Hour, inactive: map[string]bool{}}
+	p := &secIdP{key: key, user: "alice@example.com", ttl: time.Hour, inactive: map[string]bool{}, issued: map[string]int64{}}
 	p.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u := p.srv.URL
 		p.mu.Lock()
@@ -53,7 +55,12 @@ func newSecIdP(t *testing.T) *secIdP {
 			writeJWKS(t, w, "k", &key.PublicKey)
 		case "/introspect":
 			_ = r.ParseForm()
-			_ = json.NewEncoder(w).Encode(map[string]any{"active": !p.inactive[r.Form.Get("token")]})
+			answer := map[string]any{"active": !p.inactive[r.Form.Get("token")]}
+			if p.subjects {
+				answer["sub"], answer["client_id"] = p.user, "client"
+				answer["iat"], answer["exp"] = p.issued[r.Form.Get("token")], time.Now().Add(time.Hour).Unix()
+			}
+			_ = json.NewEncoder(w).Encode(answer)
 		case "/token":
 			_ = r.ParseForm()
 			p.grants++
@@ -63,6 +70,7 @@ func newSecIdP(t *testing.T) *secIdP {
 			access := p.tokenLocked(t, "client", time.Now().Add(p.ttl), map[string]any{"scope": "openid"})
 			if p.opaque {
 				access = fmt.Sprintf("opaque-access-token-%s-%d", randomHex(8), p.grants)
+				p.issued[access] = time.Now().Unix()
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"access_token":  access,

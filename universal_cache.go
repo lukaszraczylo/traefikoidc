@@ -114,6 +114,7 @@ type CacheItem struct {
 // that replaces all other cache types
 type UniversalCache struct {
 	untrusted     markerQuota
+	logouts       logoutQuota
 	config        UniversalCacheConfig
 	ctx           context.Context
 	backend       backends.CacheBackend

@@ -391,6 +391,16 @@ func (c *CacheInterfaceWrapper) AdmitUntrusted(source, key string, ttl time.Dura
 	return c.cache.untrusted.admit(source, key, ttl, maxFrontchannelMarkersPerSource, maxFrontchannelMarkers)
 }
 
+// AdmitLogout reports whether user may hold the records of another logout.
+func (c *CacheInterfaceWrapper) AdmitLogout(user, key string, ttl time.Duration) bool {
+	return c.cache.logouts.held.admit(user, key, ttl, maxLogoutsPerUser, maxRevocationMarkers)
+}
+
+// CutoffTTL returns how long user's cutoff must live.
+func (c *CacheInterfaceWrapper) CutoffTTL(user string, ttl time.Duration) time.Duration {
+	return c.cache.logouts.cutoffTTL(user, ttl)
+}
+
 // ReleaseUntrusted stops counting key against its source.
 func (c *CacheInterfaceWrapper) ReleaseUntrusted(key string) {
 	c.cache.untrusted.release(key)

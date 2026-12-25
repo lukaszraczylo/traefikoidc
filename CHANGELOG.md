@@ -126,6 +126,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   process and removes only expired ones. When a store is full and no shared
   backend takes the record, the middleware refuses every login and token made
   up to that moment. Users then sign in again.
+- **One user cannot fill the revocation stores.** A JWT revocation now writes
+  no record under the raw token. A user holds records for at most 100 live
+  logouts per process. A further logout ends every earlier login of that user
+  and of no other user. A login in the same second is refused too. With a
+  shared Redis and several replicas, each replica counts its own 100.
 - **Forged bearer tokens no longer drain the verification rate limit.** The
   limiter was charged before the signature check, so invalid tokens caused
   `401` for valid ones. It now counts only tokens that verify. The per-source
