@@ -14,6 +14,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   segment (also before `;`), an empty name before `;`, `\`, a leftover `%`
   or an encoded `/` now needs authentication. This also applies to harmless
   paths such as `/public/./page`.
+- **Session cookie chunks are bound to one save.** Chunks of different saves
+  could be combined. Every chunk now carries a save id and a digest of the
+  full payload, and a mismatch rejects the session. Decompression above the
+  size cap now fails instead of truncating. Existing sessions stay valid:
+  cookies without the stamp pass the gzip checksum until they expire
+  (`sessionMaxAge`). During a rolling upgrade, an older replica ignores the
+  stamp.
 - **More path spellings need authentication on excluded paths.** This applies
   to a segment of only dots and spaces (`..%20`, `...`), control bytes,
   invalid UTF-8 and Unicode lookalikes of `.`, `/`, `\`, `%` and `;`. A file

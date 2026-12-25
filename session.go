@@ -133,6 +133,10 @@ const (
 	// maxCombinedChunks is the maximum number of chunks allowed for combined session
 	maxCombinedChunks = 10
 
+	// Decompressed size caps; larger data is refused, never truncated.
+	maxCombinedPayloadSize   = 512 * 1024
+	maxDecompressedTokenSize = 500 * 1024
+
 	absoluteSessionTimeout = 24 * time.Hour
 
 	minEncryptionKeyLength = 32
@@ -229,11 +233,14 @@ func decompressCombinedPayload(compressed string, readers *sync.Pool) (*combined
 	}
 	defer readers.Put(gr)
 
-	// Limit decompressed size to prevent zip bombs
-	limitedReader := io.LimitReader(gr, 512*1024) // 512KB max
-	decompressed, err := io.ReadAll(limitedReader)
+	// One byte past the cap tells an oversized stream from a full one. Reading
+	// to the end also verifies the gzip checksum.
+	decompressed, err := io.ReadAll(io.LimitReader(gr, maxCombinedPayloadSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to decompress: %w", err)
+	}
+	if len(decompressed) > maxCombinedPayloadSize {
+		return nil, fmt.Errorf("combined payload exceeds %d bytes", maxCombinedPayloadSize)
 	}
 
 	var payload combinedSessionPayload
@@ -242,6 +249,12 @@ func decompressCombinedPayload(compressed string, readers *sync.Pool) (*combined
 	}
 
 	return &payload, nil
+}
+
+// chunkDigest is the digest every chunk of a set carries for the whole payload.
+func chunkDigest(data string) string {
+	sum := sha256.Sum256([]byte(data))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 // splitCombinedIntoChunks splits compressed data into chunks of maxCookieSize.
@@ -401,14 +414,12 @@ func decompressTokenInternal(compressed string) string {
 		}
 	}()
 
-	limitedReader := io.LimitReader(gz, 500*1024)
-
-	decompressed, err := io.ReadAll(limitedReader)
+	decompressed, err := io.ReadAll(io.LimitReader(gz, maxDecompressedTokenSize+1))
 	if err != nil {
 		return compressed
 	}
 
-	if len(decompressed) == 0 {
+	if len(decompressed) == 0 || len(decompressed) > maxDecompressedTokenSize {
 		return compressed
 	}
 
@@ -1258,6 +1269,15 @@ func (sm *SessionManager) loadFromCombinedCookies(r *http.Request, sessionData *
 		return false
 	}
 
+	// Every chunk of one save carries the same id and payload digest. Cookies
+	// of earlier releases carry neither and expire with the cookie lifetime.
+	saveID, _ := firstChunk.Values["g"].(string)
+	digest, _ := firstChunk.Values["h"].(string)
+	if (saveID == "") != (digest == "") {
+		sm.logger.Debug("Combined cookie chunk 0 has an incomplete stamp")
+		return false
+	}
+
 	// Load all chunks
 	chunkSessions := make([]*sessions.Session, totalChunks)
 	chunkSessions[0] = firstChunk
@@ -1279,6 +1299,12 @@ func (sm *SessionManager) loadFromCombinedCookies(r *http.Request, sessionData *
 			sm.logger.Debugf("Combined cookie chunk %d has mismatched metadata (i=%v n=%v, want i=%d n=%d)", i, chunk.Values["i"], chunk.Values["n"], i, totalChunks)
 			return false
 		}
+		id, _ := chunk.Values["g"].(string)
+		sum, _ := chunk.Values["h"].(string)
+		if id != saveID || sum != digest {
+			sm.logger.Debugf("Combined cookie chunk %d belongs to another save", i)
+			return false
+		}
 		chunkSessions[i] = chunk
 		sessionData.combinedChunks[i] = chunk
 	}
@@ -1287,6 +1313,11 @@ func (sm *SessionManager) loadFromCombinedCookies(r *http.Request, sessionData *
 	compressed := assembleCombinedChunks(chunkSessions)
 	if compressed == "" {
 		sm.logger.Debug("Failed to assemble combined chunks")
+		return false
+	}
+
+	if digest != "" && chunkDigest(compressed) != digest {
+		sm.logger.Debug("Combined cookie chunks do not match their digest")
 		return false
 	}
 
@@ -1591,6 +1622,12 @@ func (sd *SessionData) saveCombined(r *http.Request, w http.ResponseWriter, opti
 
 	sd.manager.logger.Debugf("Combined session split into %d chunks", len(chunks))
 
+	saveID, err := generateSecureRandomString(16)
+	if err != nil {
+		return fmt.Errorf("failed to create session save id: %w", err)
+	}
+	digest := chunkDigest(compressed)
+
 	var firstErr error
 
 	// Save each chunk
@@ -1608,6 +1645,8 @@ func (sd *SessionData) saveCombined(r *http.Request, w http.ResponseWriter, opti
 		session.Values["d"] = chunkData   // "d" for data
 		session.Values["n"] = len(chunks) // "n" for total number of chunks
 		session.Values["i"] = i           // "i" for index
+		session.Values["g"] = saveID
+		session.Values["h"] = digest
 		session.Options = options
 
 		if err := session.Save(r, w); err != nil {
