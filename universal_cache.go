@@ -113,6 +113,7 @@ type CacheItem struct {
 // UniversalCache provides a single, unified cache implementation
 // that replaces all other cache types
 type UniversalCache struct {
+	untrusted     markerQuota
 	config        UniversalCacheConfig
 	ctx           context.Context
 	backend       backends.CacheBackend

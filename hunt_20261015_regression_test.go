@@ -122,8 +122,12 @@ func TestFrontchannelLogout_FloodCannotEvictSignedMarkers(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/fc?iss=https://idp.example.com&sid=flood-%d", i), nil)
 		rw := httptest.NewRecorder()
 		oidc.handleFrontchannelLogout(rw, req)
-		if rw.Code != http.StatusOK {
-			t.Fatalf("flood request %d: status %d", i, rw.Code)
+		want := http.StatusOK
+		if i >= maxFrontchannelMarkersPerSource {
+			want = http.StatusServiceUnavailable
+		}
+		if rw.Code != want {
+			t.Fatalf("flood request %d: status %d, want %d", i, rw.Code, want)
 		}
 	}
 
@@ -139,11 +143,8 @@ func TestFrontchannelLogout_FloodCannotEvictSignedMarkers(t *testing.T) {
 			held++
 		}
 	}
-	if held > maxFrontchannelMarkers {
-		t.Errorf("front-channel markers held = %d, want <= %d", held, maxFrontchannelMarkers)
-	}
-	if _, ok := cache.Get(oidc.buildSessionInvalidationKey("sid", "flood-5999")); !ok {
-		t.Error("most recent front-channel marker must remain")
+	if held != maxFrontchannelMarkersPerSource {
+		t.Errorf("front-channel markers held = %d, want %d", held, maxFrontchannelMarkersPerSource)
 	}
 }
 

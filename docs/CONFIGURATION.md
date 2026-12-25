@@ -200,7 +200,7 @@ clientSecret: your-client-secret
 | `stripAuthCookies` | bool | `false` | Strip OIDC session cookies from the hop to the backend (mitigates HTTP 431). |
 | `enableBackchannelLogout` | bool | `false` | Enable OIDC back-channel logout (IdP-initiated, server-to-server). |
 | `backchannelLogoutURL` | string | derived | Back-channel logout endpoint path. |
-| `enableFrontchannelLogout` | bool | `false` | Enable OIDC front-channel logout (browser iframe logout). |
+| `enableFrontchannelLogout` | bool | `false` | Enable OIDC front-channel logout (browser iframe logout). A request without the session cookie for its `sid` counts against a quota of 500 live records per client source and 10000 per process, and gets `503` over it. |
 | `frontchannelLogoutURL` | string | derived | Front-channel logout endpoint path. |
 | `tmbSessionURL` | string | none | Path of the token-mediating-backend endpoint, authenticated by the session cookie. `GET` returns user identifier, groups, roles, expiry, the claims listed in `tmbClaims` and the access token; `POST` forces a token refresh and returns the same. Setting it enables the endpoint. See [TMB.md](TMB.md). |
 | `tmbClaims` | []string | none | ID-token claim names returned in the endpoint's `claims` object. Empty by default: nothing extra is exposed. |

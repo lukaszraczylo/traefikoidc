@@ -377,6 +377,16 @@ func (c *CacheInterfaceWrapper) LostBefore() int64 {
 	return c.cache.LostBefore()
 }
 
+// AdmitUntrusted reports whether source may write one more marker key.
+func (c *CacheInterfaceWrapper) AdmitUntrusted(source, key string, ttl time.Duration) bool {
+	return c.cache.untrusted.admit(source, key, ttl, maxFrontchannelMarkersPerSource, maxFrontchannelMarkers)
+}
+
+// ReleaseUntrusted stops counting key against its source.
+func (c *CacheInterfaceWrapper) ReleaseUntrusted(key string) {
+	c.cache.untrusted.release(key)
+}
+
 // Delete removes a key
 func (c *CacheInterfaceWrapper) Delete(key string) {
 	c.cache.Delete(key)

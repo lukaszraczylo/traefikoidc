@@ -43,7 +43,7 @@ func frontchannelGET(t *testing.T, oidc *TraefikOidc, sid, remote, xff string) {
 	}
 	rw := httptest.NewRecorder()
 	oidc.handleFrontchannelLogout(rw, req)
-	if rw.Code != http.StatusOK {
+	if rw.Code != http.StatusOK && rw.Code != http.StatusServiceUnavailable {
 		t.Fatalf("sid %s: status %d", sid, rw.Code)
 	}
 }
@@ -115,14 +115,11 @@ func TestFrontchannelLogout_FloodCannotResurrectVictimSession(t *testing.T) {
 				t.Fatal("victim tombstone evicted: logged-out session resurrected")
 			}
 			held := heldSIDs(oidc, "flood", floods)
-			if held+1 > maxFrontchannelMarkers {
-				t.Errorf("markers held = %d, want <= %d", held+1, maxFrontchannelMarkers)
+			if held > maxFrontchannelMarkersPerSource {
+				t.Errorf("markers held = %d, want <= %d", held, maxFrontchannelMarkersPerSource)
 			}
-			if _, ok := oidc.sessionInvalidationCache.Get(oidc.buildSessionInvalidationKey("sid", "flood-0")); ok {
-				t.Error("flooder's own oldest marker must be evicted")
-			}
-			if _, ok := oidc.sessionInvalidationCache.Get(oidc.buildSessionInvalidationKey("sid", fmt.Sprintf("flood-%d", floods-1))); !ok {
-				t.Error("flooder's newest marker must remain")
+			if _, ok := oidc.sessionInvalidationCache.Get(oidc.buildSessionInvalidationKey("sid", "flood-0")); !ok {
+				t.Error("an admitted marker must never be removed")
 			}
 		})
 	}

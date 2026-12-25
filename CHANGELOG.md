@@ -51,6 +51,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   process and removes only expired ones. When a store is full and no shared
   backend takes the record, the middleware refuses every login and token made
   up to that moment. Users then sign in again.
+- **Anonymous front-channel logout requests cannot remove logout records.**
+  A flood from many addresses pushed out the records of other users. A full
+  quota now refuses the new record with `503` instead. A request with the
+  session cookie for its `sid` needs no quota. A `sid` over 512 bytes gets
+  `400`.
 
 ### Added
 
@@ -101,20 +106,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tokens from that source still get `429` before any verification. Such a
   request neither clears nor extends the penalty (`bearer_auth.go`).
 
-- **Front-channel logout markers are counted per source.** The quota stays
-  at 1000 markers. A signed back-channel logout for the same `sid` removes
-  the marker from the quota, so a flood can no longer delete it. On overflow the plugin evicts the oldest marker of the
-  source that holds the most markers, so a flood of random `sid` values
-  from one source removes only its own markers. When several sources hold
-  the most, it evicts from the one that reached that count first. An IPv4
-  source is one address. An IPv6 source is one /48, so a site that holds
-  many /64s counts as one source. The cost is that clients inside one /48
-  share a source, so a busy or hostile client there evicts its
-  neighbours' markers first. This raises the cost of the attack but does
-  not remove it: an attacker with about 1000 IPv4 addresses or IPv6 /48s
-  can still evict other sources' markers and make a logged-out session
-  valid again. The quota is per Traefik process, so the total across
-  replicas is 1000 times the replica count (`logout.go`).
+- **Front-channel logout markers are counted per source.** An IPv4 source is
+  one address. An IPv6 source is one /48, so clients inside one /48 share a
+  quota. A signed back-channel logout for the same `sid` removes the marker
+  from the quota. The limits are under Security above (`logout.go`).
 
 - **Each distinct Redis configuration gets its own cache manager.** The
   last release built one process-wide cache manager from the first

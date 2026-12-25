@@ -210,7 +210,12 @@ detected" when the same token hits different replicas. Two options:
 For IdP-initiated logout (back/front-channel) in multi-replica setups, Redis is
 **required** so a logout on one instance invalidates sessions on the others.
 Front-channel logout requests must include a matching `iss` query parameter;
-requests that omit it are rejected with `400`.
+requests that omit it are rejected with `400`, as is a `sid` over 512 bytes.
+A front-channel request that carries the session cookie for its `sid` is always
+recorded. Requests without it are limited to 500 live records per client source
+and 10000 per process. Over the limit the answer is `503` and no record is
+written or removed. Many sources can therefore block cookie-less front-channel
+logout until records expire. Back-channel logout has no such limit, so prefer it.
 
 ### Multiple middleware instances on the same host
 

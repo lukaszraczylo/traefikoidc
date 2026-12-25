@@ -133,11 +133,7 @@ func (t *TraefikOidc) markSessionLoggedOut(session *SessionData) {
 	if id == "" || t.sessionInvalidationCache == nil {
 		return
 	}
-	ttl := sessionInvalidationTTL
-	if t.sessionManager != nil && t.sessionManager.sessionMaxAge >= ttl {
-		ttl = t.sessionManager.sessionMaxAge + time.Hour
-	}
-	t.sessionInvalidationCache.Set(t.buildSessionInvalidationKey("logout", id), time.Now().Unix(), ttl)
+	t.sessionInvalidationCache.Set(t.buildSessionInvalidationKey("logout", id), time.Now().Unix(), t.invalidationTTL())
 }
 
 func (t *TraefikOidc) sessionLoggedOut(session *SessionData) bool {
