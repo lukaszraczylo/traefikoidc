@@ -285,7 +285,7 @@ func (t *TraefikOidc) validateOpaqueToken(token string) error {
 // provider, client and audience, like the verified-token cache.
 func (t *TraefikOidc) introspectionKey(token string) string {
 	if ns := t.tokenCache.Namespace(); ns != "" {
-		return ns + "|" + token
+		return t.trustID + ns + "|" + token
 	}
-	return token
+	return t.trustID + token
 }

@@ -289,9 +289,14 @@ func (cm *CacheManager) GetSharedTokenCache() *TokenCache {
 
 // GetSharedMetadataCache returns the shared metadata cache
 func (cm *CacheManager) GetSharedMetadataCache() *MetadataCache {
+	return cm.sharedMetadataCache("")
+}
+
+func (cm *CacheManager) sharedMetadataCache(trust string) *MetadataCache {
 	cm.mu.RLock()
 	defer cm.mu.RUnlock()
 	return &MetadataCache{
+		trust:  trust,
 		cache:  cm.manager.GetMetadataCache(),
 		logger: cm.manager.logger,
 	}
@@ -299,9 +304,13 @@ func (cm *CacheManager) GetSharedMetadataCache() *MetadataCache {
 
 // GetSharedJWKCache returns the shared JWK cache
 func (cm *CacheManager) GetSharedJWKCache() JWKCacheInterface {
+	return cm.sharedJWKCache("")
+}
+
+func (cm *CacheManager) sharedJWKCache(trust string) JWKCacheInterface {
 	cm.mu.RLock()
 	defer cm.mu.RUnlock()
-	return &JWKCache{cache: cm.manager.GetJWKCache(), lastForceRefresh: make(map[string]time.Time)}
+	return &JWKCache{trust: trust, cache: cm.manager.GetJWKCache(), lastForceRefresh: make(map[string]time.Time)}
 }
 
 // GetSharedIntrospectionCache returns the shared token introspection cache

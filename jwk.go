@@ -63,7 +63,9 @@ type JWKSet struct {
 // overhead. The singleflight pattern keeps the cold-cache cost O(1) HTTP
 // fetch regardless of how many requests are waiting.
 type JWKCache struct {
-	cache           *UniversalCache
+	cache *UniversalCache
+	// trust prefixes the cache keys, see tlsTrustID.
+	trust           string
 	inflightFetches sync.Map // map[jwksURL string]*jwksFetch
 
 	// forceMu guards lastForceRefresh: per-URL timestamps used to bound the
@@ -126,7 +128,7 @@ func NewJWKCache() *JWKCache {
 // HTTP fetch on cold cache is cheap, so cross-replica coherence buys nothing.
 func (c *JWKCache) GetJWKS(ctx context.Context, jwksURL string, httpClient *http.Client) (*JWKSet, error) {
 	// Fast path: cache hit.
-	if cachedValue, found := c.cache.GetLocal(jwksURL); found {
+	if cachedValue, found := c.cache.GetLocal(c.trust + jwksURL); found {
 		if jwks, ok := cachedValue.(*JWKSet); ok {
 			return jwks, nil
 		}
@@ -156,7 +158,7 @@ func (c *JWKCache) GetJWKS(ctx context.Context, jwksURL string, httpClient *http
 
 	// Re-check the cache in case a concurrent fetch completed between our
 	// initial miss and our LoadOrStore win.
-	if cachedValue, found := c.cache.GetLocal(jwksURL); found {
+	if cachedValue, found := c.cache.GetLocal(c.trust + jwksURL); found {
 		if jwks, ok := cachedValue.(*JWKSet); ok {
 			candidate.jwks = jwks
 			return jwks, nil
@@ -174,7 +176,7 @@ func (c *JWKCache) GetJWKS(ctx context.Context, jwksURL string, httpClient *http
 	}
 
 	// Cache for 1 hour.
-	_ = c.cache.SetLocal(jwksURL, jwks, 1*time.Hour) // Safe to ignore: cache failures are non-critical
+	_ = c.cache.SetLocal(c.trust+jwksURL, jwks, 1*time.Hour) // Safe to ignore: cache failures are non-critical
 
 	candidate.jwks = jwks
 	return jwks, nil
@@ -255,7 +257,7 @@ func (c *JWKCache) doLiveRefresh(ctx context.Context, jwksURL string, httpClient
 		c.recordFetchFailure(jwksURL)
 		return nil, candidate.err
 	}
-	_ = c.cache.SetLocal(jwksURL, jwks, 1*time.Hour) // Safe to ignore: cache failures are non-critical
+	_ = c.cache.SetLocal(c.trust+jwksURL, jwks, 1*time.Hour) // Safe to ignore: cache failures are non-critical
 	// Record the cooldown only AFTER a successful fetch. Recording it
 	// first meant a transient failure (5xx / network blip) consumed the
 	// whole cooldown window, so new-kid requests were served the stale
@@ -286,7 +288,7 @@ func (c *JWKCache) forceJWKSRefresh(ctx context.Context, jwksURL string, httpCli
 		// nothing cached, not only a recent success. Calling GetJWKS
 		// here would silently perform the very live fetch this cooldown
 		// exists to bound.
-		if cached, found := c.cache.GetLocal(jwksURL); found {
+		if cached, found := c.cache.GetLocal(c.trust + jwksURL); found {
 			if jwks, ok := cached.(*JWKSet); ok {
 				return jwks, false, nil // served cached set, not a live fetch
 			}
@@ -318,7 +320,7 @@ func (c *JWKCache) forceJWKSRefresh(ctx context.Context, jwksURL string, httpCli
 // 1-hour TTL. Instead, on a kid miss we force a bounded live refresh so
 // rotation is picked up on the first new-kid request.
 func (c *JWKCache) GetPublicKey(ctx context.Context, jwksURL, kid string, httpClient *http.Client) (crypto.PublicKey, error) {
-	parsedKey := jwksURL + parsedKeysSuffix
+	parsedKey := c.trust + jwksURL + parsedKeysSuffix
 	if v, found := c.cache.GetLocal(parsedKey); found {
 		if pj, ok := v.(*parsedJWKS); ok {
 			if k, ok := pj.keys[kid]; ok {
@@ -389,14 +391,14 @@ func (c *JWKCache) getPublicKeyFresh(ctx context.Context, jwksURL, kid string, h
 
 	if withinCooldown {
 		// Serve the cached keyset; do not fetch upstream again.
-		if v, found := c.cache.GetLocal(jwksURL + parsedKeysSuffix); found {
+		if v, found := c.cache.GetLocal(c.trust + jwksURL + parsedKeysSuffix); found {
 			if pj, ok := v.(*parsedJWKS); ok {
 				if k, ok := pj.keys[kid]; ok {
 					return k, nil
 				}
 			}
 		}
-		if cached, found := c.cache.GetLocal(jwksURL); found {
+		if cached, found := c.cache.GetLocal(c.trust + jwksURL); found {
 			if jwks, ok := cached.(*JWKSet); ok {
 				if k, ok := buildParsedJWKS(jwks).keys[kid]; ok {
 					return k, nil
@@ -417,7 +419,7 @@ func (c *JWKCache) getPublicKeyFresh(ctx context.Context, jwksURL, kid string, h
 	c.lastSignatureRefresh[jwksURL] = time.Now()
 	c.forceMu.Unlock()
 	pj := buildParsedJWKS(jwks)
-	parsedKey := jwksURL + parsedKeysSuffix
+	parsedKey := c.trust + jwksURL + parsedKeysSuffix
 	_ = c.cache.SetLocal(parsedKey, pj, 1*time.Hour) // Safe to ignore: cache failures are non-critical
 	if k, ok := pj.keys[kid]; ok {
 		return k, nil

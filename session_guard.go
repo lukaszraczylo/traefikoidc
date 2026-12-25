@@ -76,7 +76,7 @@ func (t *TraefikOidc) streamOpaqueAllowed(rs *requestState) bool {
 // checks signature, issuer and audience before exp.
 func (t *TraefikOidc) verifyIgnoringExpiry(token string) error {
 	sum := sha256.Sum256([]byte(token))
-	key := t.instanceCacheKey("stream-expired:" + hex.EncodeToString(sum[:]))
+	key := t.verdictKey("stream-expired:" + hex.EncodeToString(sum[:]))
 	if t.tokenTypeCache != nil {
 		if _, ok := t.tokenTypeCache.Get(key); ok {
 			return nil

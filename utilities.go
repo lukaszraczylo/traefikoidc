@@ -422,7 +422,7 @@ func (t *TraefikOidc) Close() error {
 		// Gate on stopIfLastInstance, matching singleton-token-cleanup above.
 		if t.providerURL != "" {
 			stopIfLastInstance(func() {
-				hash := sha256.Sum256([]byte(t.providerURL))
+				hash := sha256.Sum256([]byte(t.trustID + t.providerURL))
 				taskName := "singleton-metadata-refresh-" + hex.EncodeToString(hash[:])[0:6]
 				_ = rm.StopBackgroundTask(taskName) // Safe to ignore: best effort cleanup
 			})

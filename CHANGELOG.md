@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **Caches do not cross TLS trust settings.** An instance with strict TLS used
+  the metadata, keys and token verdicts that an instance with
+  `insecureSkipVerify` or another CA bundle fetched. Cache keys now contain a
+  fingerprint of these settings. Instances with the default settings keep their
+  keys.
 - **Logout by the identity provider reaches routes with another audience.**
   Back-channel and front-channel logout records were scoped by audience, so a
   sibling route with the same provider and client did not see them. Records now

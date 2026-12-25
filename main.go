@@ -197,6 +197,10 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	if err != nil {
 		return nil, fmt.Errorf("failed to load CA certificates: %w", err)
 	}
+	trustID, err := tlsTrustID(config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load CA certificates: %w", err)
+	}
 	if config.InsecureSkipVerify {
 		logger.Errorf("SECURITY WARNING: InsecureSkipVerify is enabled for the OIDC provider. TLS certificate verification is DISABLED. Do not use in production.")
 	}
@@ -252,8 +256,9 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		}(),
 		tokenBlacklist:     cacheManager.GetSharedTokenBlacklist(),
 		tokenTypeCache:     cacheManager.GetSharedTokenTypeCache(), // Cache for token type detection
-		jwkCache:           cacheManager.GetSharedJWKCache(),
-		metadataCache:      cacheManager.GetSharedMetadataCache(),
+		jwkCache:           cacheManager.sharedJWKCache(trustID),
+		trustID:            trustID,
+		metadataCache:      cacheManager.sharedMetadataCache(trustID),
 		introspectionCache: cacheManager.GetSharedIntrospectionCache(), // Cache for introspection results
 		clientID:           config.ClientID,
 		clientSecret:       config.ClientSecret,
@@ -571,6 +576,7 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	logger.Debugf("TraefikOidc.New: logoutURLPath configured as: %q", t.logoutURLPath)
 
 	t.providerURL = config.ProviderURL
+	t.tokenCache.trust = trustID
 	t.tokenCache.SetNamespace(t.tokenCacheNamespace())
 
 	// Use singleton resource manager for metadata initialization
@@ -1106,7 +1112,7 @@ func (t *TraefikOidc) startMetadataRefresh(providerURL string) {
 	rm := GetResourceManager()
 	// Use last 6 chars of provider URL hash to create unique task name per realm
 	// This fixes multi-realm support where different Keycloak realms need separate refresh tasks
-	hash := sha256.Sum256([]byte(providerURL))
+	hash := sha256.Sum256([]byte(t.trustID + providerURL))
 	taskName := "singleton-metadata-refresh-" + hex.EncodeToString(hash[:])[0:6]
 
 	// Create refresh function

@@ -326,6 +326,8 @@ type TokenCache struct {
 	// ns scopes entries to one middleware instance (issuer|client|audience)
 	// so a verdict cached by one instance cannot satisfy another.
 	ns atomic.Value
+	// trust prefixes the keys, see tlsTrustID. Set before the first use.
+	trust string
 	// cache is the underlying universal cache implementation
 	cache *UniversalCache
 }
@@ -349,9 +351,9 @@ func (tc *TokenCache) Namespace() string {
 
 func (tc *TokenCache) key(token string) string {
 	if ns, _ := tc.ns.Load().(string); ns != "" {
-		return "t-" + ns + "|" + token
+		return "t-" + tc.trust + ns + "|" + token
 	}
-	return "t-" + token
+	return "t-" + tc.trust + token
 }
 
 // NewTokenCache creates and initializes a new TokenCache.

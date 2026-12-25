@@ -228,7 +228,7 @@ func (t *TraefikOidc) detectTokenType(jwt *JWT, token string) bool {
 	// access token from the same issuer) would otherwise collide on the cache
 	// key and be mis-classified.
 	sum := sha256.Sum256([]byte(token))
-	cacheKey := t.instanceCacheKey(hex.EncodeToString(sum[:]))
+	cacheKey := t.verdictKey(hex.EncodeToString(sum[:]))
 
 	// Snapshot clientID under metadataMu: DCR rewrites it at runtime (R137).
 	clientID, _, _, _, _ := t.clientCredentials()
@@ -747,7 +747,7 @@ func (t *TraefikOidc) lookupCachedRefreshResult(sessionID string) (*TokenRespons
 	if t.refreshResultCache == nil {
 		return nil, false
 	}
-	key := t.instanceCacheKey(refreshResultCacheKey(sessionID))
+	key := t.verdictKey(refreshResultCacheKey(sessionID))
 	v, ok := t.refreshResultCache.Get(key)
 	if !ok {
 		return nil, false
@@ -771,7 +771,7 @@ func (t *TraefikOidc) cacheRefreshResult(sessionID string, resp *TokenResponse) 
 	if t.refreshResultCache == nil || resp == nil {
 		return
 	}
-	key := t.instanceCacheKey(refreshResultCacheKey(sessionID))
+	key := t.verdictKey(refreshResultCacheKey(sessionID))
 	if len(t.refreshSealKey) == 0 {
 		t.refreshResultCache.Set(key, resp, refreshResultCacheTTL)
 		return
@@ -791,6 +791,12 @@ func (t *TraefikOidc) instanceCacheKey(key string) string {
 		return ns + "|" + key
 	}
 	return key
+}
+
+// verdictKey is instanceCacheKey for results that depend on the TLS trust.
+// Revocations use instanceCacheKey, so every trust setting honors them.
+func (t *TraefikOidc) verdictKey(key string) string {
+	return t.trustID + t.instanceCacheKey(key)
 }
 
 // isTokenBlacklisted checks the signed content, which every signature text of
