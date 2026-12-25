@@ -143,6 +143,7 @@ func main() {
 	runCheck("middleware-erraborthandler-aborts-under-yaegi", checkErrAbortHandlerAbortsUnderYaegi)
 	runCheck("fix17-setifabsent-claims-once", checkSetIfAbsentUnderYaegi)
 	runCheck("issue162-websocket-forwards-header-templates", checkIssue162WebSocketHeaderTemplates)
+	runCheck("session-login-binding-and-logout", checkSessionGuard)
 	runCheck("tojson-header-template", checkToJsonHeaderTemplate)
 	runCheck("streaming-refresh-revoked-grant-rejected", checkStreamingRefreshRevokedGrant)
 	runCheck("tmb-endpoints-invalid-session", checkTMBEndpointsUnderYaegi)
@@ -792,11 +793,167 @@ func checkSSEFlushReachesNext() (string, error) {
 	return "", nil
 }
 
+// signingIdP starts a fake IdP and returns it with an ID token that its JWKS
+// verifies, for checks that take the streaming bypass.
+func signingIdP(clientID string, claims map[string]interface{}) (*servers.OIDCServer, string, error) {
+	fx, err := fixtures.NewTokenFixture()
+	if err != nil {
+		return nil, "", fmt.Errorf("NewTokenFixture: %w", err)
+	}
+	idpCfg := servers.DefaultConfig()
+	idpCfg.TokenFixture = fx
+	idp := servers.NewOIDCServer(idpCfg)
+	fx.Issuer = idp.Config.Issuer
+	fx.Audience = clientID
+	token, err := fx.ValidToken(claims)
+	if err != nil {
+		idp.Close()
+		return nil, "", fmt.Errorf("mint id token: %w", err)
+	}
+	return idp, token, nil
+}
+
+// checkSessionGuard drives the session checks under the interpreter: a real
+// login, the expiry tolerance of the streaming bypass, rejection by another
+// OIDC setup and rejection of the cookie after logout.
+func checkSessionGuard() (string, error) {
+	const clientID = "yaegi-check-guard-client"
+	fx, err := fixtures.NewTokenFixture()
+	if err != nil {
+		return "", fmt.Errorf("NewTokenFixture: %w", err)
+	}
+	idpCfg := servers.DefaultConfig()
+	idpCfg.TokenFixture = fx
+	idp := servers.NewOIDCServer(idpCfg)
+	defer idp.Close()
+	fx.Issuer = idp.Config.Issuer
+	fx.Audience = clientID
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+	build := func(name, claim string) (http.Handler, error) {
+		cfg := oidc.CreateConfig()
+		cfg.ProviderURL = idp.URL
+		cfg.ClientID = clientID
+		cfg.ClientSecret = "yaegi-check-guard-secret"
+		cfg.CallbackURL = "/oauth2/callback"
+		cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
+		cfg.UserIdentifierClaim = claim
+		return oidc.New(context.Background(), next, cfg, name)
+	}
+	home, err := build("yaegi-check-guard", "email")
+	if err != nil {
+		return "", fmt.Errorf("New: %w", err)
+	}
+	other, err := build("yaegi-check-guard-other", "sub")
+	if err != nil {
+		return "", fmt.Errorf("New: %w", err)
+	}
+	for _, h := range []http.Handler{home, other} {
+		if closer, ok := h.(interface{ Close() error }); ok {
+			defer closer.Close()
+		}
+	}
+
+	jar := map[string]*http.Cookie{}
+	do := func(h http.Handler, path string, upgrade bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", path, nil)
+		for _, c := range jar {
+			req.AddCookie(c)
+		}
+		if upgrade {
+			req.Header.Set("Upgrade", "websocket")
+			req.Header.Set("Connection", "Upgrade")
+		}
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req)
+		return rw
+	}
+	keep := func(rw *httptest.ResponseRecorder) {
+		for _, c := range rw.Result().Cookies() {
+			if c.MaxAge < 0 {
+				delete(jar, c.Name)
+			} else {
+				jar[c.Name] = c
+			}
+		}
+	}
+
+	rw := do(home, "/app", false)
+	keep(rw)
+	loc, err := url.Parse(rw.Header().Get("Location"))
+	if err != nil {
+		return "", fmt.Errorf("authorize URL: %w", err)
+	}
+	idTok, err := fx.ValidToken(map[string]interface{}{"nonce": loc.Query().Get("nonce")})
+	if err != nil {
+		return "", fmt.Errorf("mint id token: %w", err)
+	}
+	idp.Config.TokenResponse = map[string]interface{}{
+		"access_token": idTok, "id_token": idTok, "token_type": "Bearer", "expires_in": 3600,
+	}
+	rw = do(home, "/oauth2/callback?code=c&state="+url.QueryEscape(loc.Query().Get("state")), false)
+	keep(rw)
+	if rw.Code != http.StatusFound {
+		return "", fmt.Errorf("callback status = %d (%s)", rw.Code, rw.Body.String())
+	}
+	if code := do(home, "/ws", true).Code; code != http.StatusOK {
+		return "", fmt.Errorf("websocket after login = %d, want 200", code)
+	}
+	if code := do(other, "/ws", true).Code; code != http.StatusUnauthorized {
+		return "", fmt.Errorf("websocket on another setup = %d, want 401", code)
+	}
+
+	stolen := map[string]*http.Cookie{}
+	for k, v := range jar {
+		stolen[k] = v
+	}
+	keep(do(home, "/oauth2/callback/logout", false))
+	jar = stolen
+	if code := do(home, "/ws", true).Code; code != http.StatusUnauthorized {
+		return "", fmt.Errorf("websocket after logout = %d, want 401", code)
+	}
+
+	past := time.Now().Add(-time.Hour)
+	expired, err := fx.ValidToken(map[string]interface{}{"exp": past.Unix(), "iat": past.Add(-time.Hour).Unix(), "nbf": past.Add(-time.Hour).Unix()})
+	if err != nil {
+		return "", fmt.Errorf("mint expired token: %w", err)
+	}
+	sm, err := oidc.NewSessionManager("0123456789abcdef0123456789abcdef", true, "", "", time.Hour, oidc.NewLogger("error"))
+	if err != nil {
+		return "", fmt.Errorf("NewSessionManager: %w", err)
+	}
+	defer sm.Shutdown()
+	setupReq := httptest.NewRequest("GET", "/ws", nil)
+	session, err := sm.GetSession(setupReq)
+	if err != nil {
+		return "", fmt.Errorf("GetSession: %w", err)
+	}
+	if err := session.SetAuthenticated(true); err != nil {
+		return "", fmt.Errorf("SetAuthenticated: %w", err)
+	}
+	session.SetUserIdentifier("expired@example.com")
+	session.SetIDToken(expired)
+	rec := httptest.NewRecorder()
+	if err := session.Save(setupReq, rec); err != nil {
+		return "", fmt.Errorf("session.Save: %w", err)
+	}
+	session.ReturnToPool()
+	jar = map[string]*http.Cookie{}
+	keep(rec)
+	if code := do(home, "/ws", true).Code; code != http.StatusOK {
+		return "", fmt.Errorf("websocket with expired token = %d, want 200", code)
+	}
+	return "", nil
+}
+
 // checkIssue162WebSocketHeaderTemplates pins #162 under the interpreter: an
 // authenticated WebSocket upgrade takes the streaming bypass, which must
 // still render the configured headers (static and claim-derived) for next.
 func checkIssue162WebSocketHeaderTemplates() (string, error) {
-	discovery := servers.NewOIDCServer(nil)
+	discovery, idTok, err := signingIdP("yaegi-check-162-client", map[string]interface{}{"preferred_username": "alice"})
+	if err != nil {
+		return "", err
+	}
 	defer discovery.Close()
 
 	cfg := oidc.CreateConfig()
@@ -837,15 +994,7 @@ func checkIssue162WebSocketHeaderTemplates() (string, error) {
 		return "", fmt.Errorf("SetAuthenticated: %w", err)
 	}
 	session.SetUserIdentifier("alice@example.com")
-	// Unsigned JWT: the bypass reads cookie-sealed claims without signature
-	// verification. Built at runtime because a JWT literal trips the
-	// pre-commit secret scanner.
-	b64 := base64.RawURLEncoding.EncodeToString
-	sig := make([]byte, 32)
-	for i := range sig {
-		sig[i] = byte(i + 1)
-	}
-	session.SetIDToken(b64([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + b64([]byte(`{"preferred_username":"alice"}`)) + "." + b64(sig))
+	session.SetIDToken(idTok)
 	rec := httptest.NewRecorder()
 	if err := session.Save(setupReq, rec); err != nil {
 		return "", fmt.Errorf("session.Save: %w", err)
@@ -877,7 +1026,10 @@ func checkIssue162WebSocketHeaderTemplates() (string, error) {
 // interpreter: its (string, error) closure, json.Marshal of an object claim,
 // the nil/absent-claim skip and the validator's rejection of a whole-claims dump.
 func checkToJsonHeaderTemplate() (string, error) {
-	discovery := servers.NewOIDCServer(nil)
+	discovery, idTok, err := signingIdP("yaegi-check-tojson-client", map[string]interface{}{"tenant": map[string]interface{}{"id": "t-1", "plan": "pro"}, "groups": []string{"a", "b"}})
+	if err != nil {
+		return "", err
+	}
 	defer discovery.Close()
 
 	cfg := oidc.CreateConfig()
@@ -930,12 +1082,7 @@ func checkToJsonHeaderTemplate() (string, error) {
 		return "", fmt.Errorf("SetAuthenticated: %w", err)
 	}
 	session.SetUserIdentifier("alice@example.com")
-	b64 := base64.RawURLEncoding.EncodeToString
-	sig := make([]byte, 32)
-	for i := range sig {
-		sig[i] = byte(i + 1)
-	}
-	session.SetIDToken(b64([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + b64([]byte(`{"tenant":{"id":"t-1","plan":"pro"},"groups":["a","b"]}`)) + "." + b64(sig))
+	session.SetIDToken(idTok)
 	rec := httptest.NewRecorder()
 	if err := session.Save(setupReq, rec); err != nil {
 		return "", fmt.Errorf("session.Save: %w", err)
@@ -995,10 +1142,6 @@ func checkStreamingRefreshRevokedGrant() (string, error) {
 	if closer, ok := h.(interface{ Close() error }); ok {
 		defer closer.Close()
 	}
-	// The streaming bypass does not wait for provider metadata, so a normal
-	// request (which does) runs first to make the token endpoint known.
-	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
-
 	sm, err := oidc.NewSessionManager(cfg.SessionEncryptionKey, cfg.ForceHTTPS, cfg.CookieDomain, cfg.CookiePrefix, time.Duration(cfg.SessionMaxAge)*time.Second, oidc.NewLogger("error"))
 	if err != nil {
 		return "", fmt.Errorf("NewSessionManager: %w", err)
