@@ -1174,7 +1174,7 @@ func (t *TraefikOidc) attemptMetadataRecovery() {
 func createCaseInsensitiveStringMap(items []string) map[string]struct{} {
 	result := make(map[string]struct{})
 	for _, item := range items {
-		result[strings.ToLower(item)] = struct{}{}
+		result[lowerASCII(item)] = struct{}{}
 	}
 	return result
 }

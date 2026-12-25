@@ -8,18 +8,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **Allow lists fold ASCII letters only.** Unicode case folding maps `İ`
+  (U+0130) to `i` and the Kelvin sign (U+212A) to `k`, so another account could
+  match an `allowedUsers` or `allowedUserDomains` entry. An entry with a
+  non-ASCII letter now matches only the same case of that letter.
 - **A claim value with a delimiter no longer adds header list entries.** A list
   value such as `dev,admin` reached upstream as two groups through a header
   template. Templates now receive claims without list values and map keys that
   contain `,`, `;` or `|`, and without such scalar `groups` or `roles` claims.
   This also removes distinguished names, such as LDAP group names, from these
   headers. A template that writes every value through `toJson` keeps all values.
-
 - **`allowedUserDomains` trusts only `sub` for bearer tokens.** The domain rule
   matched any claim that `bearerIdentifierClaim` named, including claims that a
   user can edit. With another claim than `sub`, list the bearer identifiers in
   `allowedUsers`, or bearer requests get `403`.
-
 - **Authentication bypass on excluded paths (GHSA-cmqq-2cp6-g7x9).** A path
   such as `/favicon/..%3b/admin` matched an excluded prefix, but some
   upstreams resolve it to a protected resource. A path with a `.` or `..`
@@ -112,13 +114,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `400`.
 
 ### Added
-
 - **`tmbSessionURL` (default unset).** Token-mediating backend endpoint for
   single-page apps (draft-ietf-oauth-browser-based-apps). Setting a path
   enables it, authenticated by the session cookie: `GET` returns the user,
   groups, roles, the claims named in `tmbClaims` (default none) and the
   access token; `POST` forces a refresh first. See [TMB.md](docs/TMB.md).
-
 - **`allowUnauthenticatedPreflight` (default `false`).** Every `OPTIONS`
   request needs authentication by default, as in the last release. Set the
   option to `true` to let a genuine CORS preflight reach the backend
@@ -127,7 +127,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   plugin discards the backend's response body for it, because a browser
   never reads a preflight body (`settings.go`, `middleware.go`, FIX-02).
   See the option table in [CONFIGURATION.md](docs/CONFIGURATION.md).
-
 - **`streamingRefresh` (default `false`).** SSE and WebSocket requests do
   not check the token expiry, so a session stays usable for streaming until
   the session cookie expires. Set the option to `true` to refresh an expired
@@ -135,7 +134,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `invalid_grant`, the request gets `401`. If the IdP cannot be reached, the
   request is forwarded as before. The request waits for the full refresh, so
   a rotated refresh token is never lost (`middleware.go`).
-
 - **`trustedProxies` (default empty).** A list of CIDRs or IPs of the
   reverse proxies in front of Traefik. When the peer address is in the
   list, the per-source login limiter, the bearer failure throttle and the
@@ -152,19 +150,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   last release (`client_source.go`).
 
 ### Changed
-
 - **A boxed bearer source still passes with a known-good token.** When a
   source address is in the bearer failure penalty box, a request whose
   token already has a cached positive verdict enters the normal validation
   path. Blacklist, expiry, audience and logout checks still run. Unknown
   tokens from that source still get `429` before any verification. Such a
   request neither clears nor extends the penalty (`bearer_auth.go`).
-
 - **Front-channel logout markers are counted per source.** An IPv4 source is
   one address. An IPv6 source is one /48, so clients inside one /48 share a
   quota. A signed back-channel logout for the same `sid` removes the marker
   from the quota. The limits are under Security above (`logout.go`).
-
 - **Each distinct Redis configuration gets its own cache manager.** The
   last release built one process-wide cache manager from the first
   middleware instance. A later route with a different Redis address, DB,
@@ -179,7 +174,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Redis. The in-memory manager stays until Traefik restarts. The plugin logs the registry size when it adds or closes a
   manager and warns above 8 entries, at the `info` log level
   (`cache_manager.go`, `universal_cache_singleton.go`).
-
 - **Per-instance keys for jti, token-type and refresh-result cache
   entries.** These keys now start with the instance namespace
   (`issuer|clientID|audience`). jti values are unique only per issuer, so
@@ -187,7 +181,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Raw-token blacklist keys keep their old form, because a raw token is
   unique. The plugin still reads unscoped jti entries that older versions
   wrote (`token_manager.go`).
-
 - **Instances in one Traefik process share one DCR client.** Traefik builds
   one middleware instance per route and rebuilds every instance on each
   config reload. Each instance used to register its own client at the IdP,
@@ -208,7 +201,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   plugin always sets the prefix `traefikoidc:` when none is configured, so
   only a caller that builds its own backend can see the error
   (`internal/cache/backends/redis.go`).
-
 - **Opaque bearer tokens when all three bearer flags are set.** A deployment
   that sets `enableBearerAuth`, `requireTokenIntrospection` and
   `allowOpaqueTokens` now accepts opaque bearer tokens after RFC 7662
@@ -216,19 +208,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   plugin binds an accepted opaque token to the client through `client_id` or
   `aud`. It also applies the identifier, token-age, logout, revocation and
   `nbf` checks (`bearer_auth.go`).
-
 - **Sessions created before this upgrade can omit `post_logout_redirect_uri`
   on their first logout.** The plugin now builds that parameter only from the
   redirect-URI origin recorded at login, never from the logout request's
   host. Older sessions have no recorded origin, so those users stay on the
   IdP's logout page once (`helpers.go`).
-
 - **Shutdown waits up to 5 seconds for a token refresh in progress.** On
   shutdown, for example a Traefik reload, the refresh coordinator lets a
   refresh that already reached the IdP deliver its tokens, then returns
   (`shutdownRefreshDrainTimeout`, `refresh_coordinator.go`). A refresh that
   has not started does not start after shutdown.
-
 - **A panic after the request reaches the backend now aborts the
   connection.** The plugin re-panics it, for example the reverse proxy's
   `http.ErrAbortHandler` when an upstream drops the connection mid-body. Go's
@@ -236,7 +225,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   panic, so a truncated response could reach the client as a complete 200. A
   panic before the request reaches the backend still returns 500
   (`middleware.go`).
-
 - **private_key_jwt now rejects RSA signing keys under 2048 bits.**
   `validateAlgKeyMatch` stops `New()` with an error when a configured
   `private_key_jwt` RS\*/PS\* key is smaller than 2048 bits (RFC 7518 §3.3).
@@ -246,7 +234,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   using an RSA key under 2048 bits must generate a 2048-bit-or-larger key
   before upgrading. The rejection returns a matchable `ErrRSAKeyTooSmall`
   sentinel (`client_assertion.go`).
-
 - **A discovered `http://` endpoint is now dropped when `providerURL` is
   `https://`.** `validateDiscoveredEndpoint` refuses to accept an
   authorization, token, jwks_uri, revocation, end_session, introspection, or
@@ -261,7 +248,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   See [Discovered Endpoint
   Validation](docs/CONFIGURATION.md#discovered-endpoint-validation)
   (`url_helpers.go`, `main.go`).
-
 - **Blacklist entries in Redis use the `blacklist:` key prefix.** The
   blacklist cache now has its own cache type (`CacheTypeBlacklist`), so its
   Redis keys move from the shared `token:` prefix to `blacklist:` (R128).
@@ -274,7 +260,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not see revocations that an upgraded replica writes under `blacklist:`.
   A blacklist miss checks the legacy `token:` entry at most once per key in
   each 30 seconds, so the fallback adds little Redis traffic.
-
 - **Claim validation accepts four previously-rejected or silently-dropped
   claim shapes.** Each change below is intentional, matches a production
   change, and is pinned by an existing regression test.
@@ -302,7 +287,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     `claimScalarString`, R105).
 
 ### Fixed
-
 - **Dynamic Client Registration credentials are authenticated and
   per-instance.** The persisted record was keyed by provider URL only, so a
   second instance with different client metadata adopted the first
@@ -317,7 +301,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   instance registers one more client after the upgrade and overwrites its
   record. Replicas that share a record must share `sessionEncryptionKey`
   and the same client metadata (`dcr_integrity.go`, `internal/dcrstorage`).
-
 - **Provider metadata now recovers without a request (#147).** A discovery
   response of `404`, `429` or `5xx` is now retried during startup. Traefik
   answers `404` while the router of an IdP behind the same Traefik is not
@@ -356,7 +339,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   or `introspectionURL`) is not configured (`main.go`).
 
 ### Upgrade and rollback notes
-
 - **Findings 8, 10 and 11 of the December 2026 security review stay open
   by default behind a proxy.** Without `trustedProxies`, every client
   behind one load balancer or NAT shares one source address. The login

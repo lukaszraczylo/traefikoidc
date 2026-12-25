@@ -84,6 +84,18 @@ func (t *TraefikOidc) safeLogInfo(msg string) {
 	}
 }
 
+// Unicode case folding maps U+0130 and U+212A to ASCII letters, so another
+// identifier would match an allow list entry.
+var asciiLower = strings.NewReplacer(
+	"A", "a", "B", "b", "C", "c", "D", "d", "E", "e", "F", "f", "G", "g", "H", "h", "I", "i",
+	"J", "j", "K", "k", "L", "l", "M", "m", "N", "n", "O", "o", "P", "p", "Q", "q", "R", "r",
+	"S", "s", "T", "t", "U", "u", "V", "v", "W", "w", "X", "x", "Y", "y", "Z", "z",
+)
+
+func lowerASCII(s string) string {
+	return asciiLower.Replace(s)
+}
+
 // isAllowedUser checks if a user identifier is authorized based on the configured user identifier claim.
 // When using email as the identifier (default), it validates against allowedUsers and allowedUserDomains.
 // When using non-email identifiers (sub, oid, upn, etc.), it only validates against allowedUsers
@@ -102,7 +114,7 @@ func (t *TraefikOidc) isAllowedUser(userIdentifier string) bool {
 
 	// Check if user is explicitly allowed
 	if len(t.allowedUsers) > 0 {
-		_, userAllowed := t.allowedUsers[strings.ToLower(userIdentifier)]
+		_, userAllowed := t.allowedUsers[lowerASCII(userIdentifier)]
 		if userAllowed {
 			t.logger.Debugf("User identifier %s is explicitly allowed in allowedUsers", userIdentifier)
 			return true
@@ -136,7 +148,7 @@ func (t *TraefikOidc) isAllowedBearerUser(identifier string) bool {
 		(len(t.allowedUserDomains) == 0 && len(t.allowedUsers) == 0) {
 		return t.isAllowedUser(identifier)
 	}
-	_, ok := t.allowedUsers[strings.ToLower(identifier)]
+	_, ok := t.allowedUsers[lowerASCII(identifier)]
 	return ok
 }
 
@@ -154,7 +166,7 @@ func (t *TraefikOidc) isAllowedDomain(email string) bool {
 	}
 
 	if len(t.allowedUsers) > 0 {
-		_, userAllowed := t.allowedUsers[strings.ToLower(email)]
+		_, userAllowed := t.allowedUsers[lowerASCII(email)]
 		if userAllowed {
 			t.logger.Debugf("Email %s is explicitly allowed in allowedUsers", email)
 			return true
@@ -168,7 +180,7 @@ func (t *TraefikOidc) isAllowedDomain(email string) bool {
 			return false
 		}
 
-		domain := strings.ToLower(parts[1])
+		domain := lowerASCII(parts[1])
 		if t.domainAllowed(domain) {
 			t.logger.Debugf("Email domain %s is allowed", domain)
 			return true

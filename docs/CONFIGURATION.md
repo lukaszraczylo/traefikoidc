@@ -565,6 +565,7 @@ roleClaimName: "https://myapp.com/roles"  # For namespaced claims (Auth0)
 - If only `allowedUsers` is set: Only specified emails can access
 - If only `allowedUserDomains` is set: Only specified domains can access
 - If both are set: Access granted if email is in `allowedUsers` OR domain is in `allowedUserDomains`
+- Matching ignores the case of ASCII letters only
 - If neither is set: Any authenticated user can access
 
 ### Users Without Email (Azure AD)
