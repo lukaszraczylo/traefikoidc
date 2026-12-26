@@ -113,7 +113,7 @@ func TestStreamingBypassRefresh(t *testing.T) {
 			initComplete := make(chan struct{})
 			close(initComplete)
 			var seen http.Header
-			m := &TraefikOidc{
+			m := trustSessionTokens(&TraefikOidc{
 				logger:              GetSingletonNoOpLogger(),
 				name:                "test",
 				sessionManager:      sm,
@@ -128,7 +128,7 @@ func TestStreamingBypassRefresh(t *testing.T) {
 					seen = r.Header.Clone()
 					w.WriteHeader(http.StatusOK)
 				}),
-			}
+			})
 
 			req := streamingRefreshSession(t, sm, tc.exp, tc.refreshToken, tc.opaqueAccess)
 			rw := httptest.NewRecorder()

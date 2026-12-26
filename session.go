@@ -133,6 +133,10 @@ const (
 	// maxCombinedChunks is the maximum number of chunks allowed for combined session
 	maxCombinedChunks = 10
 
+	// Decompressed size caps; larger data is refused, never truncated.
+	maxCombinedPayloadSize   = 512 * 1024
+	maxDecompressedTokenSize = 500 * 1024
+
 	absoluteSessionTimeout = 24 * time.Hour
 
 	minEncryptionKeyLength = 32
@@ -229,11 +233,14 @@ func decompressCombinedPayload(compressed string, readers *sync.Pool) (*combined
 	}
 	defer readers.Put(gr)
 
-	// Limit decompressed size to prevent zip bombs
-	limitedReader := io.LimitReader(gr, 512*1024) // 512KB max
-	decompressed, err := io.ReadAll(limitedReader)
+	// One byte past the cap tells an oversized stream from a full one. Reading
+	// to the end also verifies the gzip checksum.
+	decompressed, err := io.ReadAll(io.LimitReader(gr, maxCombinedPayloadSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to decompress: %w", err)
+	}
+	if len(decompressed) > maxCombinedPayloadSize {
+		return nil, fmt.Errorf("combined payload exceeds %d bytes", maxCombinedPayloadSize)
 	}
 
 	var payload combinedSessionPayload
@@ -242,6 +249,12 @@ func decompressCombinedPayload(compressed string, readers *sync.Pool) (*combined
 	}
 
 	return &payload, nil
+}
+
+// chunkDigest is the digest every chunk of a set carries for the whole payload.
+func chunkDigest(data string) string {
+	sum := sha256.Sum256([]byte(data))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 // splitCombinedIntoChunks splits compressed data into chunks of maxCookieSize.
@@ -401,14 +414,12 @@ func decompressTokenInternal(compressed string) string {
 		}
 	}()
 
-	limitedReader := io.LimitReader(gz, 500*1024)
-
-	decompressed, err := io.ReadAll(limitedReader)
+	decompressed, err := io.ReadAll(io.LimitReader(gz, maxDecompressedTokenSize+1))
 	if err != nil {
 		return compressed
 	}
 
-	if len(decompressed) == 0 {
+	if len(decompressed) == 0 || len(decompressed) > maxDecompressedTokenSize {
 		return compressed
 	}
 
@@ -445,6 +456,7 @@ type SessionManager struct {
 	shutdownOnce   sync.Once
 	forceHTTPS     bool
 	cleanupDone    bool
+	hostOnly       bool
 }
 
 // NewSessionManager creates a new SessionManager instance with secure defaults.
@@ -921,7 +933,10 @@ func (sm *SessionManager) EnhanceSessionSecurity(options *sessions.Options, r *h
 	options.HttpOnly = true
 	options.Path = sm.effectiveCookiePath()
 
-	if sm.cookieDomain != "" {
+	if sm.hostOnly {
+		options.Secure = true
+		options.Domain = ""
+	} else if sm.cookieDomain != "" {
 		options.Domain = sm.cookieDomain
 		sm.logger.Debugf("Using configured cookie domain: %s", sm.cookieDomain)
 	} else if options.Domain == "" && r != nil {
@@ -987,6 +1002,47 @@ func (sm *SessionManager) getSessionOptions(isSecure bool) *sessions.Options {
 		Domain:   sm.cookieDomain,
 	}
 	return baseOptions
+}
+
+// hostCookiePrefix makes a browser accept a cookie only from the exact host,
+// with Secure, Path=/ and no Domain.
+const hostCookiePrefix = "__Host-"
+
+// useHostOnlyCookies switches to "__Host-" cookies. Call it before the first request.
+func (sm *SessionManager) useHostOnlyCookies() {
+	sm.hostOnly = true
+	sm.cookiePrefix = hostCookiePrefix + strings.TrimPrefix(sm.cookiePrefix, hostCookiePrefix)
+	// Some expiry paths write the store defaults, and a browser ignores a
+	// "__Host-" deletion without Secure.
+	if cs, ok := sm.store.(*sessions.CookieStore); ok {
+		cs.Options.Secure, cs.Options.Domain, cs.Options.Path = true, "", "/"
+	}
+}
+
+// hasDuplicateCookie reports whether req repeats a session cookie name.
+func (sm *SessionManager) hasDuplicateCookie(req *http.Request) bool {
+	seen := map[string]bool{}
+	for _, c := range req.Cookies() {
+		if !strings.HasPrefix(c.Name, sm.cookiePrefix) {
+			continue
+		}
+		if seen[c.Name] {
+			return true
+		}
+		seen[c.Name] = true
+	}
+	return false
+}
+
+// removeCookies drops the cookies whose names start with prefix from req.
+func removeCookies(req *http.Request, prefix string) {
+	cookies := req.Cookies()
+	req.Header.Del("Cookie")
+	for _, c := range cookies {
+		if !strings.HasPrefix(c.Name, prefix) {
+			req.AddCookie(c)
+		}
+	}
 }
 
 // effectiveCookiePath returns the path session cookies are written at: the
@@ -1138,6 +1194,14 @@ func (sm *SessionManager) newSession(r *http.Request) *SessionData {
 
 // - An error if session loading or validation fails.
 func (sm *SessionManager) GetSession(r *http.Request) (*SessionData, error) {
+	// A browser holds one "__Host-" cookie per name, so a repeat is forged.
+	// Without that guarantee a rejection could loop: a login cannot delete a
+	// cookie that another Domain or Path set.
+	if sm.hostOnly && sm.hasDuplicateCookie(r) {
+		sm.logger.Info("Ignoring session cookies: a cookie name occurs more than once")
+		removeCookies(r, sm.cookiePrefix)
+	}
+
 	sessionData, _ := sm.sessionPool.Get().(*SessionData) // Safe to ignore: pool return is best-effort
 	atomic.AddInt64(&sm.poolHits, 1)
 	atomic.AddInt64(&sm.activeSessions, 1)
@@ -1258,6 +1322,15 @@ func (sm *SessionManager) loadFromCombinedCookies(r *http.Request, sessionData *
 		return false
 	}
 
+	// Every chunk of one save carries the same id and payload digest. Cookies
+	// of earlier releases carry neither and expire with the cookie lifetime.
+	saveID, _ := firstChunk.Values["g"].(string)
+	digest, _ := firstChunk.Values["h"].(string)
+	if (saveID == "") != (digest == "") {
+		sm.logger.Debug("Combined cookie chunk 0 has an incomplete stamp")
+		return false
+	}
+
 	// Load all chunks
 	chunkSessions := make([]*sessions.Session, totalChunks)
 	chunkSessions[0] = firstChunk
@@ -1279,6 +1352,12 @@ func (sm *SessionManager) loadFromCombinedCookies(r *http.Request, sessionData *
 			sm.logger.Debugf("Combined cookie chunk %d has mismatched metadata (i=%v n=%v, want i=%d n=%d)", i, chunk.Values["i"], chunk.Values["n"], i, totalChunks)
 			return false
 		}
+		id, _ := chunk.Values["g"].(string)
+		sum, _ := chunk.Values["h"].(string)
+		if id != saveID || sum != digest {
+			sm.logger.Debugf("Combined cookie chunk %d belongs to another save", i)
+			return false
+		}
 		chunkSessions[i] = chunk
 		sessionData.combinedChunks[i] = chunk
 	}
@@ -1288,6 +1367,13 @@ func (sm *SessionManager) loadFromCombinedCookies(r *http.Request, sessionData *
 	if compressed == "" {
 		sm.logger.Debug("Failed to assemble combined chunks")
 		return false
+	}
+
+	// An earlier release rewrites d, n and i but keeps g and h, so during one
+	// release such a set counts as unstamped and only the gzip checksum applies.
+	// The release after it can reject the mismatch.
+	if digest != "" && chunkDigest(compressed) != digest {
+		sm.logger.Debug("Combined cookie chunks do not match their digest, treating them as unstamped")
 	}
 
 	payload, err := decompressCombinedPayload(compressed, &sm.gzipReaders)
@@ -1591,6 +1677,12 @@ func (sd *SessionData) saveCombined(r *http.Request, w http.ResponseWriter, opti
 
 	sd.manager.logger.Debugf("Combined session split into %d chunks", len(chunks))
 
+	saveID, err := generateSecureRandomString(16)
+	if err != nil {
+		return fmt.Errorf("failed to create session save id: %w", err)
+	}
+	digest := chunkDigest(compressed)
+
 	var firstErr error
 
 	// Save each chunk
@@ -1608,6 +1700,8 @@ func (sd *SessionData) saveCombined(r *http.Request, w http.ResponseWriter, opti
 		session.Values["d"] = chunkData   // "d" for data
 		session.Values["n"] = len(chunks) // "n" for total number of chunks
 		session.Values["i"] = i           // "i" for index
+		session.Values["g"] = saveID
+		session.Values["h"] = digest
 		session.Options = options
 
 		if err := session.Save(r, w); err != nil {

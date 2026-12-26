@@ -145,6 +145,7 @@ type TraefikOidc struct {
 	extractClaimsFunc            func(tokenString string) (map[string]any, error)
 	initiateAuthenticationFunc   func(rw http.ResponseWriter, req *http.Request, session *SessionData, redirectURL string)
 	metadataCache                *MetadataCache
+	trustID                      string
 	allowedRolesAndGroups        map[string]struct{}
 	allowedUsers                 map[string]struct{}
 	allowedUserDomains           map[string]struct{}
@@ -230,8 +231,8 @@ type TraefikOidc struct {
 	metadataMu                sync.RWMutex
 	dcrMu                     sync.Mutex
 	shutdownOnce              sync.Once
+	refreshSealKey            []byte // authenticates refresh results shared through Redis
 	sessionInvalidationCache  CacheInterface
-	frontchannelMarkers       markerQuota
 	refreshResultCache        CacheInterface
 	minimalHeaders            bool
 	stripAuthCookies          bool

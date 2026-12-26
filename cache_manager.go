@@ -289,9 +289,14 @@ func (cm *CacheManager) GetSharedTokenCache() *TokenCache {
 
 // GetSharedMetadataCache returns the shared metadata cache
 func (cm *CacheManager) GetSharedMetadataCache() *MetadataCache {
+	return cm.sharedMetadataCache("")
+}
+
+func (cm *CacheManager) sharedMetadataCache(trust string) *MetadataCache {
 	cm.mu.RLock()
 	defer cm.mu.RUnlock()
 	return &MetadataCache{
+		trust:  trust,
 		cache:  cm.manager.GetMetadataCache(),
 		logger: cm.manager.logger,
 	}
@@ -299,9 +304,13 @@ func (cm *CacheManager) GetSharedMetadataCache() *MetadataCache {
 
 // GetSharedJWKCache returns the shared JWK cache
 func (cm *CacheManager) GetSharedJWKCache() JWKCacheInterface {
+	return cm.sharedJWKCache("")
+}
+
+func (cm *CacheManager) sharedJWKCache(trust string) JWKCacheInterface {
 	cm.mu.RLock()
 	defer cm.mu.RUnlock()
-	return &JWKCache{cache: cm.manager.GetJWKCache(), lastForceRefresh: make(map[string]time.Time)}
+	return &JWKCache{trust: trust, cache: cm.manager.GetJWKCache(), lastForceRefresh: make(map[string]time.Time)}
 }
 
 // GetSharedIntrospectionCache returns the shared token introspection cache
@@ -370,6 +379,31 @@ func (c *CacheInterfaceWrapper) Get(key string) (interface{}, bool) {
 // (FIX-17).
 func (c *CacheInterfaceWrapper) SetIfAbsent(key string, value interface{}, ttl time.Duration) (bool, error) {
 	return c.cache.SetIfAbsent(key, value, ttl)
+}
+
+// LostBefore reports the cache's last refused entry. See UniversalCache.
+func (c *CacheInterfaceWrapper) LostBefore() int64 {
+	return c.cache.LostBefore()
+}
+
+// AdmitUntrusted reports whether source may write one more marker key.
+func (c *CacheInterfaceWrapper) AdmitUntrusted(source, key string, ttl time.Duration) bool {
+	return c.cache.untrusted.admit(source, key, ttl, maxFrontchannelMarkersPerSource, maxFrontchannelMarkers)
+}
+
+// AdmitLogout reports whether user may hold the records of another logout.
+func (c *CacheInterfaceWrapper) AdmitLogout(user, key string, ttl time.Duration) bool {
+	return c.cache.logouts.held.admit(user, key, ttl, maxLogoutsPerUser, maxRevocationMarkers)
+}
+
+// CutoffTTL returns how long user's cutoff must live.
+func (c *CacheInterfaceWrapper) CutoffTTL(user string, ttl time.Duration) time.Duration {
+	return c.cache.logouts.cutoffTTL(user, ttl)
+}
+
+// ReleaseUntrusted stops counting key against its source.
+func (c *CacheInterfaceWrapper) ReleaseUntrusted(key string) {
+	c.cache.untrusted.release(key)
 }
 
 // Delete removes a key

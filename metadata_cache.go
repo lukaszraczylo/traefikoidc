@@ -22,11 +22,13 @@ type MetadataCache struct {
 	cache  *UniversalCache
 	logger *Logger
 	wg     *sync.WaitGroup
+	// trust prefixes the cache keys, see tlsTrustID.
+	trust string
 }
 
 // versionedKey adds version prefix to cache keys
 func (mc *MetadataCache) versionedKey(key string) string {
-	return metadataCacheVersion + ":" + key
+	return metadataCacheVersion + ":" + mc.trust + key
 }
 
 // MetadataCacheEntry for compatibility

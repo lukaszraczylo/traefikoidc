@@ -182,8 +182,8 @@ clientSecret: your-client-secret
 | `postLogoutRedirectURI` | string | `/` | Redirect URL after logout |
 | `logLevel` | string | `info` | Logging verbosity (`debug`, `info`, `error`) |
 | `forceHTTPS` | bool | `true` | Force HTTPS for redirect URIs (set `false` only for plaintext HTTP local dev) |
-| `rateLimit` | int | `100` | Maximum requests per second |
-| `excludedURLs` | []string | none | Paths that bypass authentication, matched at a path-segment or file-extension boundary |
+| `rateLimit` | int | `100` | Maximum new token verifications per second. Only a token that verifies counts against it. |
+| `excludedURLs` | []string | none | Paths that bypass authentication, matched at a path-segment or file-extension boundary (last segment only). `/favicon` is always excluded. A path with a segment of only dots and spaces (also before `;`), `\`, a leftover `%`, an encoded `/`, control bytes, invalid UTF-8 or Unicode lookalikes of `.`, `/`, `\`, `%` or `;` never skips auth. |
 | `revocationURL` | string | auto-discovered | Token revocation endpoint. Takes precedence over the discovered value. See [Logout Behavior](#logout-behavior) for what happens at logout when this is set. |
 | `oidcEndSessionURL` | string | auto-discovered | Provider's end session endpoint. Takes precedence over the discovered value. |
 | `introspectionURL` | string | auto-discovered | RFC 7662 token introspection endpoint. Set this when your IdP omits `introspection_endpoint` from discovery. Takes precedence over the discovered value. |
@@ -196,11 +196,11 @@ clientSecret: your-client-secret
 | `clientAssertionAlg` | string | `RS256` | Signing algorithm for `private_key_jwt`. One of `RS256/384/512`, `PS256/384/512`, `ES256/384/512`. |
 | `extraAuthParams` | map | none | Extra query parameters appended to the authorization request (e.g. re-selective prompt). |
 | `perSourceLoginRateLimit` | int | `0` (off) | Throttle OIDC auth events (callback, login initiation and forced refreshes at the `tmbSessionURL` endpoint) per external client source, in auth events per minute. Keys and classifies the source by RemoteAddr only, never `X-Forwarded-For`, unless `trustedProxies` is set, so a client cannot spoof it. Without `trustedProxies`, internal/loopback sources are never throttled. RemoteAddr is the TCP peer. Behind a load balancer or CDN, the limiter keys on the proxy address: a private address is never throttled, and a public address puts every client in one shared bucket. |
-| `trustedProxies` | []string | `[]` | Reverse proxies in front of Traefik, as IPs or CIDRs. For requests from a trusted peer, the per-source login limiter, the bearer failure throttle and the front-channel logout marker quota use the rightmost `X-Forwarded-For` hop that is not trusted as the client source, and internal sources are no longer exempt from the login limiter. A hop with a port counts as its address. A hop that does not parse ends the walk, and the last parsed address is throttled, not exempt. List only proxies that always append `X-Forwarded-For`: a request from a trusted proxy without the header counts as the proxy itself and is exempt from the login limiter. Empty keeps RemoteAddr-only keying. Behind a load balancer or NAT, set this option: without it, all clients share one source for these three controls. |
-| `stripAuthCookies` | bool | `false` | Strip OIDC session cookies from the hop to the backend (mitigates HTTP 431). |
+| `trustedProxies` | []string | `[]` | Reverse proxies in front of Traefik, as IPs or CIDRs. For requests from a trusted peer, the per-source login limiter, the bearer failure throttle and the front-channel logout marker quota use the rightmost `X-Forwarded-For` hop that is not trusted as the client source, and internal sources are no longer exempt from the login limiter. A hop with a port counts as its address. A hop that does not parse ends the walk, and the last parsed address is throttled, not exempt. List only proxies that always append `X-Forwarded-For`: a request from a trusted proxy without the header counts as the proxy itself and is exempt from the login limiter. Empty keeps RemoteAddr-only keying. Behind a load balancer or NAT, set this option: without it, all clients share one source for the login limiter and the bearer throttle, and the front-channel quota has no per-client cap. |
+| `stripAuthCookies` | bool | `false` | Strip OIDC session cookies from every forwarded request, excluded paths and streams included (mitigates HTTP 431). |
 | `enableBackchannelLogout` | bool | `false` | Enable OIDC back-channel logout (IdP-initiated, server-to-server). |
 | `backchannelLogoutURL` | string | derived | Back-channel logout endpoint path. |
-| `enableFrontchannelLogout` | bool | `false` | Enable OIDC front-channel logout (browser iframe logout). |
+| `enableFrontchannelLogout` | bool | `false` | Enable OIDC front-channel logout (browser iframe logout). A request without the session cookie for its `sid` counts against a quota of 10000 live records per process, and gets `503` over it. With `trustedProxies`, each client source also has a cap of 500. Without it, one client can fill the whole quota. |
 | `frontchannelLogoutURL` | string | derived | Front-channel logout endpoint path. |
 | `tmbSessionURL` | string | none | Path of the token-mediating-backend endpoint, authenticated by the session cookie. `GET` returns user identifier, groups, roles, expiry, the claims listed in `tmbClaims` and the access token; `POST` forces a token refresh and returns the same. Setting it enables the endpoint. See [TMB.md](TMB.md). |
 | `tmbClaims` | []string | none | ID-token claim names returned in the endpoint's `claims` object. Empty by default: nothing extra is exposed. |
@@ -233,6 +233,20 @@ also revokes the session's tokens.
    that origin was recorded. The provider then decides where to send the
    user.
 
+The plugin refuses a request to `logoutURL` that the browser marks
+`Sec-Fetch-Site: cross-site` with `403`, so that another site cannot log a
+user out. Requests without the header still work.
+
+This also refuses a legitimate link from another site, for example an identity
+provider portal or an application on a different registrable domain:
+
+- For logout that the identity provider starts, configure
+  `frontchannelLogoutURL` or `backchannelLogoutURL` at the provider. These
+  paths accept cross-site requests. Do not register `logoutURL` there.
+- From another application, link to a page of this application that holds the
+  logout link. Hosts under the same registrable domain count as `same-site`
+  and can link to `logoutURL` directly.
+
 ### TLS Termination at Load Balancer
 
 `forceHTTPS` defaults to `true`, so redirect URIs always use `https://`. This is
@@ -242,6 +256,36 @@ overwrite it).
 
 Set `forceHTTPS: false` only when you serve OIDC over plaintext HTTP (local
 dev). Otherwise leave it at default.
+
+### Logout and Session Sharing
+
+Logout revokes the session tokens and rejects every cookie copy of that login,
+also after a token refresh. Configure Redis when you run several replicas, so
+that all of them see the logout.
+
+#### Revocation capacity
+
+Logout records live in two stores: revoked tokens, and logged-out logins and
+sessions. Each holds up to 50000 live records per process. A record leaves only
+when it expires, never to make room. When a store is full and Redis does not
+take the record, the middleware refuses every login and bearer token made up to
+that moment, so users sign in again. The trade-off is availability for
+security: many logouts within a day can force repeated sign-ins. Redis removes
+this limit for the records that it takes.
+
+One user holds records for at most 100 live logouts per process. A further
+logout ends every earlier login of that user, on every device, and refuses that
+user's earlier bearer tokens. The user is the `sub` of the ID token, so another
+user with the same identifier stays signed in. A session without a `sub` is
+matched by its identifier and `userIdentifierClaim`, so users who share that
+value share the cutoff. A login in the same second as such a logout is refused.
+If the provider clock runs ahead, bearer tokens issued within that difference
+are refused too. An opaque bearer token is refused only when introspection
+gives the same `sub`. A token without a `sub` keeps its own record.
+
+Middlewares share a session only when `providerURL`, `clientID`, `audience` and
+`userIdentifierClaim` are identical. Give middlewares that differ their own
+`cookiePrefix`.
 
 ### Streaming Endpoints (SSE and WebSocket)
 
@@ -260,9 +304,10 @@ handled implicitly. However, the bypass is **not** unauthenticated:
   rejected (the connection cannot proceed to the backend).
 - The session cookie is sealed with `sessionEncryptionKey`, so the
   `authenticated` flag cannot be forged.
-- Validation is cookie-only — no JWK fetch / signature verification — so
-  streaming endpoints keep working when the OIDC provider is briefly
-  unavailable.
+- The session tokens must be unrevoked and must verify against this
+  middleware (signature, issuer, audience). An expired token still passes. A
+  replica that has not seen the token needs the provider keys, and the request
+  gets `503` while provider metadata is unavailable.
 - The user identifier from the session is forwarded as `X-Forwarded-User`
   (and `X-Auth-Request-User` unless `minimalHeaders: true`).
 
@@ -282,7 +327,7 @@ SSE / WebSocket connection.
 | `resource` | string | none | RFC 8707 resource indicator, alternative to `audience` for supporting IdPs — see [docs/RFC8707.md](RFC8707.md) |
 | `strictAudienceValidation` | bool | `false` | Reject sessions with audience mismatch |
 | `allowOpaqueTokens` | bool | `false` | Enable opaque token support via RFC 7662 |
-| `requireTokenIntrospection` | bool | `false` | Require introspection for opaque tokens |
+| `requireTokenIntrospection` | bool | `false` | Require introspection for opaque tokens. A response with a `token_use` or `typ` that names an ID, refresh, offline or logout token is rejected |
 
 #### Production Security Configuration
 
@@ -367,6 +412,17 @@ an `https://` `providerURL`, fix the discovery document (for example, a
 TLS-terminating proxy in front of the IdP that does not forward
 `X-Forwarded-Proto`) rather than relying on the plugin to relax the check.
 
+### Outbound Redirects
+
+The plugin checks every redirect that it follows on a request to the provider:
+
+- `https` never redirects to `http`.
+- A redirect to another host or port must pass the rules for discovered
+  endpoints above.
+- A `POST` or a request with `Authorization` never follows a redirect to
+  another host or port, because it carries client credentials. Configure the
+  final URL at the provider or in `revocationURL`.
+
 ### Bearer-token (M2M) authentication
 
 Opt-in path that accepts `Authorization: Bearer <jwt>` instead of the cookie
@@ -377,7 +433,7 @@ guidance.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `enableBearerAuth` | bool | `false` | Master switch. Startup fails if true with empty `audience` or with `bearerIdentifierClaim=email`. |
-| `bearerIdentifierClaim` | string | `"sub"` | JWT claim used as the principal identifier. `"email"` is rejected at startup. |
+| `bearerIdentifierClaim` | string | `"sub"` | JWT claim used as the principal identifier. `"email"` is rejected at startup. `allowedUserDomains` applies to bearer tokens only if the value is `"sub"`. For another claim, list the identifiers in `allowedUsers`. |
 | `stripAuthorizationHeader` | bool | `true` | Strip `Authorization` from forwarded requests after successful bearer auth. |
 | `bearerEmitWWWAuthenticate` | bool | `true` | Emit RFC 6750 `WWW-Authenticate: Bearer error="..."` hints on 401. |
 | `bearerOverridesCookie` | bool | `false` | Cookie wins when both bearer and cookie are present (default). Set true for bearer-wins. |
@@ -399,6 +455,29 @@ guidance.
 | `cookieDomain` | string | auto-detected | Domain for session cookies |
 | `cookiePrefix` | string | `_oidc_raczylo_` | Prefix for cookie names |
 | `cookiePath` | string | `/` | Path prefix for session cookies. Set it to the middleware's path (for example `/app`) so the browser does not send OIDC cookies to unprotected paths (avoids HTTP 431). |
+| `hostOnlyCookies` | bool | `false` | Name the session cookies `__Host-<cookiePrefix>...` and send them without a `Domain`. Cannot be combined with `cookieDomain` or a `cookiePath` other than `/`. |
+
+### Cookie Tossing
+
+By default the session cookies carry a `Domain`: `cookieDomain`, or the
+request host. The browser then sends them to subdomains of that domain, and
+any host under the parent domain can set a cookie with the same name. A
+hostile sibling can use this to put its own session into a victim's browser.
+
+If you do not share sessions between hosts, set:
+
+```yaml
+hostOnlyCookies: true
+```
+
+- The application must use HTTPS. Browsers discard `__Host-` cookies over
+  plain HTTP, and every login then loops.
+- Turning the option on changes the cookie names, so users sign in again.
+  The old cookies are ignored and expire by themselves.
+- A request that repeats a session cookie name has its session cookies
+  ignored. This check is not active without the option: a stale cookie with
+  another `Domain` or `Path` cannot always be deleted, so a rejection could
+  loop at login.
 
 ### Multi-Subdomain Setup
 
@@ -496,6 +575,7 @@ roleClaimName: "https://myapp.com/roles"  # For namespaced claims (Auth0)
 - If only `allowedUsers` is set: Only specified emails can access
 - If only `allowedUserDomains` is set: Only specified domains can access
 - If both are set: Access granted if email is in `allowedUsers` OR domain is in `allowedUserDomains`
+- Matching ignores the case of ASCII letters only
 - If neither is set: Any authenticated user can access
 
 ### Users Without Email (Azure AD)
@@ -524,6 +604,11 @@ The middleware sets these headers for downstream services:
 | `X-Auth-Request-Redirect` | Original request URI |
 | `X-Auth-Request-User` | User's email address |
 | `X-Auth-Request-Token` | User's ID token |
+
+The middleware removes client values for these headers and for the names in
+`headers` on every forwarding path, in headers and request trailers. It treats
+`_`, `.` and other punctuation in a name as `-`, so `X_User_Groups` is removed
+too. `Authorization` follows `stripAuthorizationHeader`.
 
 ### Minimal Headers Mode
 
@@ -577,6 +662,12 @@ context (`{{.}}`, `{{$}}`) or the whole claims map (`{{.Claims}}`), any claim no
 on the list, functions other than `get`/`default`/`toJson`, and `range`/`with` that do not
 target a specific listed claim (e.g. `{{range .Claims}}` is rejected; `{{range
 .Claims.groups}}` is allowed).
+
+**Delimiters in claim values.** A header template receives no list value or map
+key that contains `,`, `;` or `|`. It also receives no scalar `groups`, `roles`,
+`role`, `groupClaimName` or `roleClaimName` claim with these characters. Other
+scalar claims stay unchanged. If every output of a template goes through
+`toJson` and the template has no `range`, it receives all values.
 
 **`allowedClaims`** extends the whitelist for claims your provider issues that
 are not built in:

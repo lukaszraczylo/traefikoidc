@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ErrDiscoveredEndpointSchemeDowngrade is returned (wrapped) by
@@ -18,6 +20,31 @@ import (
 // detect this specific rejection with errors.Is and escalate it beyond the
 // generic per-endpoint log line (FIX-26; see CHANGELOG.md).
 var ErrDiscoveredEndpointSchemeDowngrade = errors.New("discovered endpoint uses plaintext http while the provider is https; refusing scheme downgrade")
+
+// lookalikes are runes that some upstreams fold to ".", "/", "\\", "%" or ";".
+const lookalikes = "\u2024\u2025\u2026\u2044\u2215\u2216\ufe19\ufe30\ufe52\uff05\uff0e\uff0f\uff1b\uff3c"
+
+// ambiguousPath reports whether an upstream can resolve u to another resource
+// than the one matched here: servlet containers drop ";param" before they
+// resolve dot segments, others treat "\" as a separator, decode a second time,
+// keep "%2F" inside one segment, trim spaces, cut at a control byte or
+// normalize Unicode. Such a path must never skip authentication.
+func ambiguousPath(u *url.URL) bool {
+	if strings.ContainsAny(u.Path, `\%`) || strings.Contains(strings.ToLower(u.RawPath), "%2f") {
+		return true
+	}
+	if !utf8.ValidString(u.Path) || strings.ContainsAny(u.Path, lookalikes) || strings.IndexFunc(u.Path, unicode.IsControl) >= 0 {
+		return true
+	}
+	for _, segment := range strings.Split(u.Path, "/") {
+		name, _, hasParam := strings.Cut(segment, ";")
+		dotsOnly := strings.Contains(name, ".") && strings.TrimSpace(strings.ReplaceAll(name, ".", "")) == ""
+		if dotsOnly || (hasParam && name == "") {
+			return true
+		}
+	}
+	return false
+}
 
 // determineExcludedURL checks if a URL path should bypass OIDC authentication.
 // It compares the request path against configured excluded URL prefixes.
@@ -38,7 +65,7 @@ func (t *TraefikOidc) determineExcludedURL(currentRequest string) bool {
 
 // pathExcluded reports whether requestPath is covered by an excluded prefix at a
 // natural boundary: an exact match, a sub-path ("/public" → "/public/x"), or a
-// file extension ("/favicon" → "/favicon.ico"). It deliberately does NOT match
+// file extension on the last segment ("/favicon" → "/favicon.ico"). It deliberately does NOT match
 // an unrelated sibling such as "/publicsecret", so a configured exclusion can no
 // longer be widened into an authentication bypass on a different resource.
 func pathExcluded(requestPath, excluded string) bool {
@@ -48,6 +75,7 @@ func pathExcluded(requestPath, excluded string) bool {
 	// an "/public" exclusion even though the real resource is "/admin". path.Clean
 	// resolves this to "/admin" before the boundary check. "." (empty or bare)
 	// maps back to "" preserving the original root-match semantics.
+	directory := strings.HasSuffix(requestPath, "/")
 	requestPath = path.Clean(requestPath)
 	if requestPath == "." {
 		requestPath = ""
@@ -64,8 +92,10 @@ func pathExcluded(requestPath, excluded string) bool {
 		return false
 	}
 	switch requestPath[len(excluded)] {
-	case '/', '.':
+	case '/':
 		return true
+	case '.':
+		return !directory && !strings.Contains(requestPath[len(excluded):], "/")
 	default:
 		return false
 	}

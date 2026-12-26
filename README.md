@@ -108,11 +108,11 @@ Full reference in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | Parameter | Default | Purpose |
 |-----------|---------|---------|
 | `forceHTTPS` | `true` | Forces `https://` in redirect URIs. Leave at default behind any TLS-terminating LB (AWS ALB, GCP LB, Azure App Gateway). Set `false` only for plaintext HTTP local dev. |
-| `logoutURL` | `callbackURL + "/logout"` | RP-initiated logout path. |
+| `logoutURL` | `callbackURL + "/logout"` | RP-initiated logout path. Cross-site requests get `403`, see [Logout Behavior](docs/CONFIGURATION.md#logout-behavior). |
 | `postLogoutRedirectURI` | `/` | Where to send users after logout. |
 | `scopes` | appended to `openid profile email` | Extra OAuth scopes. Set `overrideScopes: true` to replace defaults. |
 | `extraAuthParams` | none | Map of extra query parameters appended to the authorization request (e.g. `screen_hint: signup`, `login_hint`, `ui_locales`, `prompt`). Plugin-managed params (`client_id`, `state`, `nonce`, `redirect_uri`, `code_challenge`, `scope`, `response_type`, …) cannot be overridden. |
-| `excludedURLs` | none | Paths that bypass auth, matched at a path-segment or file-extension boundary (e.g. `/public` matches `/public`, `/public/sub` and `/public.json`, but **not** `/publicsecret`). |
+| `excludedURLs` | none | Paths that bypass auth, matched at a path-segment or file-extension boundary (last segment only) (e.g. `/public` matches `/public`, `/public/sub` and `/public.json`, but **not** `/publicsecret`). `/favicon` is always excluded. A path with a segment of only dots and spaces (also before `;`), `\`, a leftover `%`, an encoded `/`, control bytes, invalid UTF-8 or Unicode lookalikes of `.`, `/`, `\`, `%` or `;` never skips auth. |
 | `allowedUserDomains` | none | Restrict to email domains. |
 | `allowedUsers` | none | Restrict to specific addresses (or claim values when `userIdentifierClaim != email`). |
 | `allowedRolesAndGroups` | none | Require any of these roles/groups from ID-token claims. |
@@ -121,13 +121,14 @@ Full reference in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | `enablePKCE` | `false` | PKCE on the auth code flow. |
 | `cookieDomain` | auto | Set explicitly for multi-subdomain setups (`.example.com`). |
 | `cookiePrefix` | `_oidc_raczylo_` | Unique prefix per middleware instance to isolate sessions. |
+| `hostOnlyCookies` | `false` | Use `__Host-` cookies without a Domain, so a sibling subdomain cannot plant session cookies. Needs HTTPS. Turning it on ends existing sessions. See [Cookie Tossing](docs/CONFIGURATION.md#cookie-tossing). |
 | `cookiePath` | `/` | Restrict cookies to a path prefix. Set to the middleware's path (e.g. `/app`) to prevent the browser from sending OIDC cookies to unprotected paths, avoiding 431 "Request Header Or Cookie Too Large" errors on mixed-use domains. |
 | `sessionMaxAge` | `86400` | Session lifetime in seconds. |
 | `refreshGracePeriodSeconds` | `60` | Proactively refresh tokens this many seconds before expiry. |
 | `maxRefreshTokenAgeSeconds` | `21600` | Heuristic max stored refresh-token lifetime (6h). Past this, the plugin treats the RT as expired without contacting the IdP — returns 401 to AJAX, full re-auth on navigations. Set `0` to disable. Tune to match your IdP's RT TTL. |
-| `rateLimit` | `100` | Requests/sec. Min `10`. |
+| `rateLimit` | `100` | New token verifications per second. Only a token that verifies counts against it. Min `10`. |
 | `perSourceLoginRateLimit` | `0` (off) | Throttle OIDC auth events (authorization-code callback, login initiation and forced refreshes at the `tmbSessionURL` endpoint) per external client source, auth events per minute. Keys and classifies the source by RemoteAddr only, never `X-Forwarded-For`, unless `trustedProxies` is set, so a client cannot spoof it. Without `trustedProxies`, internal/loopback sources (proxies, in-cluster) are never throttled. `0` disables. RemoteAddr is the TCP peer. Behind a load balancer or CDN, the limiter keys on the proxy address: a private address is never throttled, and a public address puts every client in one shared bucket. |
-| `trustedProxies` | `[]` | Reverse proxies in front of Traefik, as IPs or CIDRs. For requests from a trusted peer, the per-source login limiter, the bearer failure throttle and the front-channel logout marker quota use the rightmost `X-Forwarded-For` hop that is not trusted as the client source, and internal sources are no longer exempt from the login limiter. A hop with a port counts as its address. A hop that does not parse ends the walk, and the last parsed address is throttled, not exempt. List only proxies that always append `X-Forwarded-For`: a request from a trusted proxy without the header counts as the proxy itself and is exempt from the login limiter. Empty keeps RemoteAddr-only keying. Behind a load balancer or NAT, set this option: without it, all clients share one source for these three controls. |
+| `trustedProxies` | `[]` | Reverse proxies in front of Traefik, as IPs or CIDRs. For requests from a trusted peer, the per-source login limiter, the bearer failure throttle and the front-channel logout marker quota use the rightmost `X-Forwarded-For` hop that is not trusted as the client source, and internal sources are no longer exempt from the login limiter. A hop with a port counts as its address. A hop that does not parse ends the walk, and the last parsed address is throttled, not exempt. List only proxies that always append `X-Forwarded-For`: a request from a trusted proxy without the header counts as the proxy itself and is exempt from the login limiter. Empty keeps RemoteAddr-only keying. Behind a load balancer or NAT, set this option: without it, all clients share one source for the login limiter and the bearer throttle, and the front-channel quota has no per-client cap. |
 | `logLevel` | `info` | `debug`, `info`, `error`. |
 | `audience` | `clientID`, or `resource` if set | Custom access-token audience (Auth0 custom APIs). |
 | `resource` | none | RFC 8707 resource indicator, alternative to `audience` for supporting IdPs (see [docs/RFC8707.md](docs/RFC8707.md)). |
@@ -142,7 +143,7 @@ Full reference in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | `allowUnauthenticatedPreflight` | `false` | Bypass auth for a genuine CORS preflight (`OPTIONS` + `Origin` + `Access-Control-Request-Method`); the response body is still discarded. Default requires auth for every `OPTIONS` request, preflight or not. |
 | `streamingRefresh` | `false` | Refresh an expired session on SSE/WebSocket requests. Reject the request when the IdP revokes the grant. |
 | `minimalHeaders` | `false` | Reduce forwarded headers (mitigates HTTP 431). |
-| `stripAuthCookies` | `false` | Strip OIDC cookies from backend hop (mitigates HTTP 431). |
+| `stripAuthCookies` | `false` | Strip OIDC cookies from every forwarded request, excluded paths and streams included (mitigates HTTP 431). |
 | `caCertPath` / `caCertPEM` | none | Trust an internal CA for the provider's TLS. |
 | `insecureSkipVerify` | `false` | **Local dev only.** Disables TLS verification, logs a security warning. |
 | `clientAuthMethod` | `client_secret_post` | Client auth method. Set `private_key_jwt` for RFC 7523 JWT assertions (Entra ID, Okta, Auth0, Keycloak). See [Client authentication via private key JWT](#client-authentication-via-private-key-jwt). |
@@ -210,7 +211,14 @@ detected" when the same token hits different replicas. Two options:
 For IdP-initiated logout (back/front-channel) in multi-replica setups, Redis is
 **required** so a logout on one instance invalidates sessions on the others.
 Front-channel logout requests must include a matching `iss` query parameter;
-requests that omit it are rejected with `400`.
+requests that omit it are rejected with `400`, as is a `sid` over 512 bytes.
+A front-channel request that carries the session cookie for its `sid` is always
+recorded. Requests without it are limited to 10000 live records per process,
+and with `trustedProxies` also to 500 per client source. Over a limit the answer
+is `503` and no record is written or removed. Without `trustedProxies`, one
+client can therefore block cookie-less front-channel logout for everyone until
+records expire. With it, that takes 20 client sources. Set `trustedProxies`, or
+use back-channel logout, which has no such limit.
 
 ### Multiple middleware instances on the same host
 
@@ -230,7 +238,7 @@ principal headers — no cookie session is created.
 enableBearerAuth: true
 audience: https://api.example.com   # REQUIRED when bearer is enabled
 # optional, defaults shown:
-bearerIdentifierClaim: sub          # claim used as X-Forwarded-User
+bearerIdentifierClaim: sub          # claim used as X-Forwarded-User; allowedUserDomains needs "sub"
 stripAuthorizationHeader: true      # drop the raw token before forwarding
 bearerEmitWWWAuthenticate: true     # RFC 6750 hint on 401s
 bearerOverridesCookie: false        # cookie wins when both are present (safer)
@@ -305,6 +313,20 @@ mappers, Google's opaque-token quirk) are documented in
 Full threat model, configuration matrix, and follow-up gaps in
 [docs/BEARER_AUTH.md](docs/BEARER_AUTH.md).
 
+### Logout
+
+Logout revokes the session tokens and rejects every cookie copy of that login,
+also after a token refresh. Other logins of the same user stay valid. These
+records live in the shared cache: configure Redis when you run several
+replicas.
+
+### Sharing sessions between routes
+
+A session records the `providerURL`, `clientID`, `audience` and
+`userIdentifierClaim` of the login. Middlewares share it only when all four are
+identical. Give middlewares that differ their own `cookiePrefix`, or each one
+makes the user log in again.
+
 ### SSE and WebSocket endpoints
 
 Browser clients cannot follow an OIDC `302` redirect on an SSE stream or a
@@ -317,11 +339,17 @@ WebSocket upgrade. The middleware handles this automatically:
   (i.e. the user logged in via a normal HTTP page first).
 - `X-Forwarded-User` and the configured `headers` are forwarded from the
   session. Header templates render from the claims in the session cookie.
-- Validation is cookie-only (no JWK fetch), so streaming keeps working during
-  brief IdP outages. Back-channel and front-channel logout still apply: a
-  session that the IdP logged out is rejected.
-- By default, the token expiry is not checked, so a session stays usable
-  for streaming until the session cookie expires. Set `streamingRefresh: true`
+- Client values for those headers never reach the backend, in any spelling
+  (`X_User_Groups` as well as `X-User-Groups`) and also not as trailers.
+- The session tokens must be unrevoked and must verify against this
+  middleware (signature, issuer, audience). A logged-out cookie gets `401`.
+  Back-channel and front-channel logout also apply.
+- Verification uses the same token cache and JWKS cache as normal requests. A
+  replica that has not seen the token needs the provider keys. These requests
+  wait for provider initialization and get `503` while metadata is unavailable.
+- By default, an expired token still passes, so a session stays usable for
+  streaming until the session cookie expires. An expired token stops passing
+  when the provider removes its signing key. Set `streamingRefresh: true`
   to refresh an expired token on the request. If the IdP rejects the refresh
   (`invalid_grant`), the request gets `401`. If the IdP cannot be reached,
   the request is forwarded as before. On a WebSocket upgrade, the refreshed

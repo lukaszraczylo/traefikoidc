@@ -31,6 +31,7 @@ func TestApplyBypassUserHeaders_ClearsForgedIdentityHeaders(t *testing.T) {
 		t.Fatalf("SetAuthenticated: %v", err)
 	}
 	session.SetUserIdentifier("user@company.com")
+	session.SetIDToken(tokenWithGroups(t, map[string]interface{}{"sub": "user"}))
 	if err := session.Save(base, baseRec); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -48,10 +49,10 @@ func TestApplyBypassUserHeaders_ClearsForgedIdentityHeaders(t *testing.T) {
 	req.Header.Set("X-Forwarded-User", "forged")
 	req.Header.Set("X-Auth-Request-User", "forged")
 
-	oidc := &TraefikOidc{
+	oidc := trustSessionTokens(&TraefikOidc{
 		sessionManager: sm,
 		logger:         NewLogger("debug"),
-	}
+	})
 
 	if ok, _ := oidc.applyBypassUserHeaders(httptest.NewRecorder(), req, "test"); !ok {
 		t.Fatalf("applyBypassUserHeaders returned false; bypass should be honored")
@@ -94,6 +95,7 @@ func TestApplyBypassUserHeaders_UnsafeIdentifierClearsForgedValue(t *testing.T) 
 		t.Fatalf("SetAuthenticated: %v", err)
 	}
 	session.SetUserIdentifier("user\nX-Injected: yes") // unsafe -> dropped
+	session.SetIDToken(tokenWithGroups(t, map[string]interface{}{"sub": "user"}))
 	if err := session.Save(base, baseRec); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -105,10 +107,10 @@ func TestApplyBypassUserHeaders_UnsafeIdentifierClearsForgedValue(t *testing.T) 
 	req.Header.Set("X-Forwarded-User", "forged")
 	req.Header.Set("X-Auth-Request-User", "forged")
 
-	oidc := &TraefikOidc{
+	oidc := trustSessionTokens(&TraefikOidc{
 		sessionManager: sm,
 		logger:         NewLogger("debug"),
-	}
+	})
 
 	if ok, _ := oidc.applyBypassUserHeaders(httptest.NewRecorder(), req, "test"); !ok {
 		t.Fatalf("applyBypassUserHeaders returned false; bypass should be honored")

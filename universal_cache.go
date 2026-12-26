@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,6 +64,14 @@ type UniversalCacheConfig struct {
 	//     this by preferring the local value while the key is marked
 	//     backend-stale (see UniversalCache.staleBackend).
 	MonotonicMarkers bool
+
+	// RetainUnexpired never evicts a live entry for capacity. A full cache
+	// drops expired entries and then refuses new keys; see LostBefore.
+	RetainUnexpired bool
+
+	// HashKeys stores a digest in place of each key. It is set where keys are
+	// raw tokens, so that neither Redis nor memory holds them.
+	HashKeys bool
 }
 
 // TokenCacheConfig provides token-specific cache configuration
@@ -104,6 +113,8 @@ type CacheItem struct {
 // UniversalCache provides a single, unified cache implementation
 // that replaces all other cache types
 type UniversalCache struct {
+	untrusted     markerQuota
+	logouts       logoutQuota
 	config        UniversalCacheConfig
 	ctx           context.Context
 	backend       backends.CacheBackend
@@ -118,8 +129,14 @@ type UniversalCache struct {
 	hits          int64
 	misses        int64
 	evictions     int64
-	mu            sync.RWMutex
-	ownsBackend   bool
+	// lostAt and lostUntil record the last entry a RetainUnexpired cache could
+	// not keep anywhere. Atomic, so they stay with the other 64-bit counters
+	// for alignment on 32-bit hosts.
+	lostAt      int64
+	lostUntil   int64
+	mu          sync.RWMutex
+	ownsBackend bool
+	lastPurge   time.Time // guarded by mu
 
 	// staleBackend marks keys whose backend entry is known to be older than
 	// the local one: Set skipped the post-failure Delete for this key
@@ -279,13 +296,25 @@ func applyTypeDefaults(config *UniversalCacheConfig) {
 	}
 }
 
+// storeKey is the name an entry for key is held under.
+func (c *UniversalCache) storeKey(key string) string {
+	if !c.config.HashKeys {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "h:" + hex.EncodeToString(sum[:])
+}
+
 // Set stores a value in the cache
 func (c *UniversalCache) Set(key string, value interface{}, ttl time.Duration) error {
+	key = c.storeKey(key)
 	// Only use default TTL if ttl is exactly zero (not specified)
 	// Negative TTL means the item should expire in the past
 	if ttl == 0 {
 		ttl = c.config.DefaultTTL
 	}
+
+	stored := false
 
 	// If we have a backend, use it for distributed caching
 	if c.backend != nil {
@@ -334,11 +363,41 @@ func (c *UniversalCache) Set(key string, value interface{}, ttl time.Duration) e
 				c.markBackendStale(key)
 			}
 		} else {
+			stored = true
 			c.clearBackendStale(key)
 		}
 	}
 
-	return c.setLocal(key, value, ttl)
+	err := c.setLocal(key, value, ttl)
+	if err == errCacheFull && !stored {
+		c.recordLoss(ttl)
+	}
+	return err
+}
+
+// errCacheFull is returned when a RetainUnexpired cache has no room. Compared
+// with ==: see errSetIfAbsentUnsupported.
+var errCacheFull = errors.New("cache is full of unexpired entries")
+
+func (c *UniversalCache) recordLoss(ttl time.Duration) {
+	if ttl <= 0 {
+		return
+	}
+	now := time.Now()
+	atomic.StoreInt64(&c.lostAt, now.Unix())
+	if until := now.Add(ttl).Unix(); until > atomic.LoadInt64(&c.lostUntil) {
+		atomic.StoreInt64(&c.lostUntil, until)
+	}
+	c.logger.Errorf("UniversalCache[%s]: full at %d entries, a new entry was not kept; refusing logins made up to now", c.config.Type, c.config.MaxSize)
+}
+
+// LostBefore returns the unix time of the last refused entry while that entry
+// would still be live, else 0. Anything issued up to then may be revoked.
+func (c *UniversalCache) LostBefore() int64 {
+	if until := atomic.LoadInt64(&c.lostUntil); until == 0 || time.Now().Unix() >= until {
+		return 0
+	}
+	return atomic.LoadInt64(&c.lostAt)
 }
 
 // SetLocal stores a value only in the in-memory LRU, bypassing any
@@ -348,6 +407,7 @@ func (c *UniversalCache) Set(key string, value interface{}, ttl time.Duration) e
 // caches independently; correctness must not depend on cross-replica
 // coherence for these keys.
 func (c *UniversalCache) SetLocal(key string, value interface{}, ttl time.Duration) error {
+	key = c.storeKey(key)
 	if ttl == 0 {
 		ttl = c.config.DefaultTTL
 	}
@@ -359,8 +419,32 @@ func (c *UniversalCache) SetLocal(key string, value interface{}, ttl time.Durati
 func (c *UniversalCache) setLocal(key string, value interface{}, ttl time.Duration) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.hasRoomLocked(key) {
+		return errCacheFull
+	}
 	c.setLocalLocked(key, value, ttl)
 	return nil
+}
+
+// hasRoomLocked reports whether key may be written. Only a RetainUnexpired
+// cache says no. Caller holds c.mu.
+func (c *UniversalCache) hasRoomLocked(key string) bool {
+	if !c.config.RetainUnexpired {
+		return true
+	}
+	if _, held := c.items[key]; held || len(c.items) < c.config.MaxSize {
+		return true
+	}
+	// A full scan per refused write would stall every reader.
+	if now := time.Now(); now.Sub(c.lastPurge) >= time.Second {
+		c.lastPurge = now
+		for k, item := range c.items {
+			if now.After(item.ExpiresAt) {
+				c.removeItem(k, item)
+			}
+		}
+	}
+	return len(c.items) < c.config.MaxSize
 }
 
 // setLocalLocked performs the in-memory write. Caller must already hold
@@ -380,12 +464,12 @@ func (c *UniversalCache) setLocalLocked(key string, value interface{}, ttl time.
 		growth = size - existing.Size
 	}
 
-	if c.rejectOversized(key, size) {
+	if !c.config.RetainUnexpired && c.rejectOversized(key, size) {
 		return
 	}
 
 	// Check memory limits
-	if c.config.MaxMemoryBytes > 0 {
+	if !c.config.RetainUnexpired && c.config.MaxMemoryBytes > 0 {
 		// Evict items if necessary to make room
 		for c.currentMemory+growth > c.config.MaxMemoryBytes && c.lruList.Len() > 0 {
 			c.evictOldest()
@@ -397,7 +481,7 @@ func (c *UniversalCache) setLocalLocked(key string, value interface{}, ttl time.
 	// unrelated live LRU entry and leave the cache one below capacity (cache
 	// thrashes under sustained traffic at MaxSize). Mirror of the shard
 	// backend fix (R139 F2).
-	if _, present := c.items[key]; !present && c.lruList.Len() >= c.config.MaxSize {
+	if _, present := c.items[key]; !present && !c.config.RetainUnexpired && c.lruList.Len() >= c.config.MaxSize {
 		c.evictOldest()
 	}
 
@@ -498,6 +582,7 @@ var errSetIfAbsentUnsupported = errors.New("cache backend does not support atomi
 // process, and silently taking it for an attached distributed backend lets
 // two replicas both observe "absent" and both claim.
 func (c *UniversalCache) SetIfAbsent(key string, value interface{}, ttl time.Duration) (bool, error) {
+	key = c.storeKey(key)
 	if ttl == 0 {
 		ttl = c.config.DefaultTTL
 	}
@@ -552,12 +637,17 @@ func (c *UniversalCache) setIfAbsentLocal(key string, value interface{}, ttl tim
 		return false, nil
 	}
 
+	if !c.hasRoomLocked(key) {
+		return false, errCacheFull
+	}
 	c.setLocalLocked(key, value, ttl)
 	return true, nil
 }
 
 // Get retrieves a value from the cache
 func (c *UniversalCache) Get(key string) (interface{}, bool) {
+	given := key
+	key = c.storeKey(given)
 	// Try backend first if available (for distributed consistency)
 	if c.backend != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -642,7 +732,7 @@ func (c *UniversalCache) Get(key string) (interface{}, bool) {
 			// does NOT see revocations an upgraded replica writes during
 			// the same rolling deploy. Writes stay on the new namespace
 			// only (see Set/prefixKey).
-			if blacklisted, ok := c.checkLegacyBlacklistMarker(ctx, key); ok {
+			if blacklisted, ok := c.checkLegacyBlacklistMarker(ctx, given); ok {
 				atomic.AddInt64(&c.hits, 1)
 				_ = c.updateLocalCache(key, blacklisted, c.config.DefaultTTL)
 				return blacklisted, true
@@ -657,7 +747,7 @@ func (c *UniversalCache) Get(key string) (interface{}, bool) {
 // distributed backend. Pair with SetLocal for values that aren't safe to
 // serialize (see SetLocal docstring).
 func (c *UniversalCache) GetLocal(key string) (interface{}, bool) {
-	return c.getLocal(key)
+	return c.getLocal(c.storeKey(key))
 }
 
 // getLocal returns the in-memory entry for key honoring expiry, grace
@@ -756,6 +846,7 @@ func (c *UniversalCache) getLocal(key string) (interface{}, bool) {
 
 // Delete removes a key from the cache
 func (c *UniversalCache) Delete(key string) bool {
+	key = c.storeKey(key)
 	// Delete from backend if available
 	if c.backend != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -954,7 +1045,7 @@ func (c *UniversalCache) SetMaxSize(newSize int) {
 	c.config.MaxSize = newSize
 
 	// If the new size is smaller, evict items until we meet the new limit
-	if newSize < oldSize {
+	if newSize < oldSize && !c.config.RetainUnexpired {
 		for c.lruList.Len() > newSize {
 			c.evictOldest()
 		}
@@ -1124,7 +1215,7 @@ func (c *UniversalCache) SetWithMetadata(key string, value interface{}, ttl time
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if item, exists := c.items[key]; exists {
+	if item, exists := c.items[c.storeKey(key)]; exists {
 		for k, v := range metadata {
 			item.Metadata[k] = v
 		}
@@ -1300,29 +1391,23 @@ var legacyBlacklistTrueMarker = []byte{0x01, 't', 'r', 'u', 'e'}
 // after the upgrade (R4 cache review round 2, minor, universal_cache.go:1193).
 var legacyBlacklistTrueMarkerNoTypeByte = legacyBlacklistTrueMarker[1:]
 
-// checkLegacyBlacklistMarker reads a blacklist marker under the pre-R128
-// "token:" namespace. Only a stored boolean true counts as blacklisted — a
-// CacheTypeToken entry for the same raw token is a cached claims map, never
-// the boolean revocation marker, and must not be misread as one (FIX-16).
+// checkLegacyBlacklistMarker reads the revocation markers that earlier releases
+// name by the raw key: "blacklist:" and the older "token:". Only a stored
+// boolean true counts, because "token:" also held claims maps (FIX-16). A miss
+// is remembered, so a marker a previous-release replica writes during a rolling
+// upgrade can take legacyBlacklistMissCacheTTL to apply.
 func (c *UniversalCache) checkLegacyBlacklistMarker(ctx context.Context, key string) (bool, bool) {
 	if c.legacyBlacklistRecentlyMissed(key) {
 		return false, false
 	}
 
-	data, _, exists, err := c.backend.Get(ctx, legacyBlacklistPrefix+key)
-	if err != nil || !exists {
-		c.recordLegacyBlacklistMiss(key)
-		return false, false
+	for _, name := range []string{c.prefixKey(key), legacyBlacklistPrefix + key} {
+		data, _, exists, err := c.backend.Get(ctx, name)
+		if err == nil && exists && (bytesEqual(data, legacyBlacklistTrueMarker) || bytesEqual(data, legacyBlacklistTrueMarkerNoTypeByte)) {
+			return true, true
+		}
 	}
 
-	if bytesEqual(data, legacyBlacklistTrueMarker) || bytesEqual(data, legacyBlacklistTrueMarkerNoTypeByte) {
-		return true, true
-	}
-
-	// Anything else is not the boolean marker — most commonly a
-	// CacheTypeToken claims map for this same raw token, always larger than
-	// the 5-byte marker could ever be. Remember the miss either way so the
-	// next check for this key skips the round trip too.
 	c.recordLegacyBlacklistMiss(key)
 	return false, false
 }
@@ -1552,6 +1637,11 @@ func (c *UniversalCache) updateLocalCache(key string, value interface{}, ttl tim
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	// A full RetainUnexpired cache skips the copy; the backend still holds it.
+	if !c.hasRoomLocked(key) {
+		return nil
+	}
+
 	// Evict against NET growth for an existing key (the replace below frees the
 	// old size), so the memory cap isn't over-triggered and live entries aren't
 	// needlessly evicted. See setLocal.
@@ -1560,12 +1650,12 @@ func (c *UniversalCache) updateLocalCache(key string, value interface{}, ttl tim
 		growth = size - existing.Size
 	}
 
-	if c.rejectOversized(key, size) {
+	if !c.config.RetainUnexpired && c.rejectOversized(key, size) {
 		return nil
 	}
 
 	// Check memory limits
-	if c.config.MaxMemoryBytes > 0 {
+	if !c.config.RetainUnexpired && c.config.MaxMemoryBytes > 0 {
 		for c.currentMemory+growth > c.config.MaxMemoryBytes && c.lruList.Len() > 0 {
 			c.evictOldest()
 		}
@@ -1575,7 +1665,7 @@ func (c *UniversalCache) updateLocalCache(key string, value interface{}, ttl tim
 	// update adds no net entry (the replace below frees the old size), so
 	// evicting would drop an unrelated live LRU entry and leave the cache
 	// one below capacity. See setLocal (R141).
-	if _, present := c.items[key]; !present && c.lruList.Len() >= c.config.MaxSize {
+	if _, present := c.items[key]; !present && !c.config.RetainUnexpired && c.lruList.Len() >= c.config.MaxSize {
 		c.evictOldest()
 	}
 

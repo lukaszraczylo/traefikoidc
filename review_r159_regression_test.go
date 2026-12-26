@@ -20,6 +20,7 @@ import (
 func TestR159_RefreshResultDedupAcrossSerializingCache(t *testing.T) {
 	tObj := &TraefikOidc{
 		refreshResultCache: &serializingCache{m: map[string]interface{}{}},
+		refreshSealKey:     deriveRefreshSealKey("0123456789abcdef0123456789abcdef"),
 	}
 
 	tObj.cacheRefreshResult("session-1", &TokenResponse{

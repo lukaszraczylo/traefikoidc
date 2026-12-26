@@ -22,6 +22,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -35,6 +36,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -143,7 +145,9 @@ func main() {
 	runCheck("middleware-erraborthandler-aborts-under-yaegi", checkErrAbortHandlerAbortsUnderYaegi)
 	runCheck("fix17-setifabsent-claims-once", checkSetIfAbsentUnderYaegi)
 	runCheck("issue162-websocket-forwards-header-templates", checkIssue162WebSocketHeaderTemplates)
+	runCheck("session-login-binding-and-logout", checkSessionGuard)
 	runCheck("tojson-header-template", checkToJsonHeaderTemplate)
+	runCheck("header-list-delimiters-and-revoked-signature-text", checkHeaderListsAndRevocationUnderYaegi)
 	runCheck("streaming-refresh-revoked-grant-rejected", checkStreamingRefreshRevokedGrant)
 	runCheck("tmb-endpoints-invalid-session", checkTMBEndpointsUnderYaegi)
 	runCheck("tmb-endpoint-get-and-forced-refresh", checkTMBSuccessUnderYaegi)
@@ -152,6 +156,10 @@ func main() {
 	runCheck("cache-registry-per-config", checkCacheRegistryPerConfigUnderYaegi)
 	runCheck("dcr-persist-authenticated", checkDCRPersistAuthenticatedUnderYaegi)
 	runCheck("dcr-flight-one-client-per-process", checkDCRFlightUnderYaegi)
+	runCheck("owned-header-spellings-and-trailers", checkOwnedHeaderSpellings)
+	runCheck("outbound-redirect-guard", checkRedirectGuardUnderYaegi)
+	// Last: it fills the shared revocation store.
+	runCheck("bearer-limits-and-full-revocation-store", checkBearerLimitsUnderYaegi)
 	fmt.Println("OK: all yaegi regression checks passed")
 }
 
@@ -165,6 +173,93 @@ func runCheck(name string, fn func() (string, error)) {
 		os.Exit(1)
 	}
 	fmt.Printf("PASS %s%s\n", name, detail)
+}
+
+// checkOwnedHeaderSpellings sends spoofed header spellings and trailers
+// through an excluded path, so the body wrapper runs under the interpreter.
+func checkOwnedHeaderSpellings() (string, error) {
+	cfg := oidc.CreateConfig()
+	cfg.ProviderURL = "https://127.0.0.1:1/realm"
+	cfg.ClientID, cfg.ClientSecret, cfg.CallbackURL = "client", "secret", "/callback"
+	cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
+	cfg.ExcludedURLs = []string{"/public"}
+	seen := make(chan string, 1)
+	next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		seen <- fmt.Sprintf("body=%s err=%v header=%q trailer=%q sum=%q", body, err,
+			r.Header.Get("X_user_groups"), r.Trailer.Get("X-Forwarded-User"), r.Trailer.Get("X-Checksum"))
+	})
+	h, err := oidc.New(context.Background(), next, cfg, "yaegi-spellings")
+	if err != nil {
+		return "", err
+	}
+	defer closeHandler(h)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	conn, err := net.DialTimeout("tcp", srv.Listener.Addr().String(), 5*time.Second)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(conn, "POST /public/x HTTP/1.1\r\nHost: app.test\r\nConnection: close\r\n"+
+		"X_User_Groups: admin\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n"+
+		"X-Forwarded-User: admin\r\nX-Checksum: kept\r\n\r\n"); err != nil {
+		return "", err
+	}
+	if _, err := io.ReadAll(conn); err != nil {
+		return "", err
+	}
+	select {
+	case got := <-seen:
+		if want := `body=hi err=<nil> header="" trailer="" sum="kept"`; got != want {
+			return "", fmt.Errorf("upstream saw %s, want %s", got, want)
+		}
+	default:
+		return "", errors.New("request not forwarded")
+	}
+	return "", nil
+}
+
+// checkRedirectGuardUnderYaegi redirects discovery to another host, once over
+// https (followed) and once down to http (refused).
+func checkRedirectGuardUnderYaegi() (string, error) {
+	for _, c := range []struct {
+		name     string
+		tls      bool
+		followed bool
+	}{{"https", true, true}, {"http", false, false}} {
+		var hits int32
+		target := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			atomic.AddInt32(&hits, 1)
+			_, _ = io.WriteString(w, "{}")
+		}))
+		if c.tls {
+			target.StartTLS()
+		} else {
+			target.Start()
+		}
+		front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL, http.StatusFound)
+		}))
+		cfg := oidc.CreateConfig()
+		cfg.ProviderURL = front.URL
+		cfg.ClientID, cfg.ClientSecret, cfg.CallbackURL = "client", "secret", "/callback"
+		cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
+		cfg.InsecureSkipVerify = true
+		h, err := newCheckHandler(cfg, "yaegi-redirect-"+c.name)
+		if err != nil {
+			return "", err
+		}
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "https://app.test/app", nil))
+		closeHandler(h)
+		front.Close()
+		target.Close()
+		if followed := atomic.LoadInt32(&hits) > 0; followed != c.followed {
+			return "", fmt.Errorf("%s redirect followed=%v, want %v", c.name, followed, c.followed)
+		}
+	}
+	return "", nil
 }
 
 // circuitStateName renders a CircuitBreakerState for FAIL messages.
@@ -792,11 +887,192 @@ func checkSSEFlushReachesNext() (string, error) {
 	return "", nil
 }
 
+// signingIdP starts a fake IdP and returns it with an ID token that its JWKS
+// verifies, for checks that take the streaming bypass.
+func signingIdP(clientID string, claims map[string]interface{}) (*servers.OIDCServer, string, error) {
+	fx, err := fixtures.NewTokenFixture()
+	if err != nil {
+		return nil, "", fmt.Errorf("NewTokenFixture: %w", err)
+	}
+	idpCfg := servers.DefaultConfig()
+	idpCfg.TokenFixture = fx
+	idp := servers.NewOIDCServer(idpCfg)
+	fx.Issuer = idp.Config.Issuer
+	fx.Audience = clientID
+	token, err := fx.ValidToken(claims)
+	if err != nil {
+		idp.Close()
+		return nil, "", fmt.Errorf("mint id token: %w", err)
+	}
+	return idp, token, nil
+}
+
+// checkSessionGuard drives the session checks under the interpreter: a real
+// login, the expiry tolerance of the streaming bypass, rejection by another
+// OIDC setup and rejection of the cookie after logout.
+func checkSessionGuard() (string, error) {
+	const clientID = "yaegi-check-guard-client"
+	fx, err := fixtures.NewTokenFixture()
+	if err != nil {
+		return "", fmt.Errorf("NewTokenFixture: %w", err)
+	}
+	idpCfg := servers.DefaultConfig()
+	idpCfg.TokenFixture = fx
+	idp := servers.NewOIDCServer(idpCfg)
+	defer idp.Close()
+	fx.Issuer = idp.Config.Issuer
+	fx.Audience = clientID
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+	build := func(name, claim string) (http.Handler, error) {
+		cfg := oidc.CreateConfig()
+		cfg.ProviderURL = idp.URL
+		cfg.ClientID = clientID
+		cfg.ClientSecret = "yaegi-check-guard-secret"
+		cfg.CallbackURL = "/oauth2/callback"
+		cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
+		cfg.UserIdentifierClaim = claim
+		return oidc.New(context.Background(), next, cfg, name)
+	}
+	home, err := build("yaegi-check-guard", "email")
+	if err != nil {
+		return "", fmt.Errorf("New: %w", err)
+	}
+	other, err := build("yaegi-check-guard-other", "sub")
+	if err != nil {
+		return "", fmt.Errorf("New: %w", err)
+	}
+	for _, h := range []http.Handler{home, other} {
+		if closer, ok := h.(interface{ Close() error }); ok {
+			defer closer.Close()
+		}
+	}
+
+	jar := map[string]*http.Cookie{}
+	do := func(h http.Handler, path string, upgrade bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", path, nil)
+		for _, c := range jar {
+			req.AddCookie(c)
+		}
+		if upgrade {
+			req.Header.Set("Upgrade", "websocket")
+			req.Header.Set("Connection", "Upgrade")
+		}
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req)
+		return rw
+	}
+	keep := func(rw *httptest.ResponseRecorder) {
+		for _, c := range rw.Result().Cookies() {
+			if c.MaxAge < 0 {
+				delete(jar, c.Name)
+			} else {
+				jar[c.Name] = c
+			}
+		}
+	}
+
+	login := func() error {
+		jar = map[string]*http.Cookie{}
+		rw := do(home, "/app", false)
+		keep(rw)
+		loc, err := url.Parse(rw.Header().Get("Location"))
+		if err != nil {
+			return fmt.Errorf("authorize URL: %w", err)
+		}
+		idTok, err := fx.ValidToken(map[string]interface{}{"sub": "guard-user", "nonce": loc.Query().Get("nonce")})
+		if err != nil {
+			return fmt.Errorf("mint id token: %w", err)
+		}
+		idp.Config.TokenResponse = map[string]interface{}{
+			"access_token": idTok, "id_token": idTok, "token_type": "Bearer", "expires_in": 3600,
+		}
+		rw = do(home, "/oauth2/callback?code=c&state="+url.QueryEscape(loc.Query().Get("state")), false)
+		keep(rw)
+		if rw.Code != http.StatusFound {
+			return fmt.Errorf("callback status = %d (%s)", rw.Code, rw.Body.String())
+		}
+		return nil
+	}
+	if err := login(); err != nil {
+		return "", err
+	}
+	second := jar
+	if err := login(); err != nil {
+		return "", err
+	}
+	if code := do(home, "/ws", true).Code; code != http.StatusOK {
+		return "", fmt.Errorf("websocket after login = %d, want 200", code)
+	}
+	if code := do(other, "/ws", true).Code; code != http.StatusUnauthorized {
+		return "", fmt.Errorf("websocket on another setup = %d, want 401", code)
+	}
+
+	stolen := map[string]*http.Cookie{}
+	for k, v := range jar {
+		stolen[k] = v
+	}
+	// With the user at the cap, this logout must end the other login too.
+	counter, ok := oidc.GetGlobalCacheManager(nil).GetSharedSessionInvalidationCache().(interface {
+		AdmitLogout(string, string, time.Duration) bool
+	})
+	if !ok {
+		return "", fmt.Errorf("session invalidation cache does not count logouts")
+	}
+	for i := 0; i < 100; i++ {
+		counter.AdmitLogout("session-sub|guard-user", fmt.Sprintf("held-%d", i), time.Hour)
+	}
+	keep(do(home, "/oauth2/callback/logout", false))
+	jar = stolen
+	if code := do(home, "/ws", true).Code; code != http.StatusUnauthorized {
+		return "", fmt.Errorf("websocket after logout = %d, want 401", code)
+	}
+	jar = second
+	if code := do(home, "/ws", true).Code; code != http.StatusUnauthorized {
+		return "", fmt.Errorf("other login after a capped logout = %d, want 401", code)
+	}
+
+	past := time.Now().Add(-time.Hour)
+	expired, err := fx.ValidToken(map[string]interface{}{"exp": past.Unix(), "iat": past.Add(-time.Hour).Unix(), "nbf": past.Add(-time.Hour).Unix()})
+	if err != nil {
+		return "", fmt.Errorf("mint expired token: %w", err)
+	}
+	sm, err := oidc.NewSessionManager("0123456789abcdef0123456789abcdef", true, "", "", time.Hour, oidc.NewLogger("error"))
+	if err != nil {
+		return "", fmt.Errorf("NewSessionManager: %w", err)
+	}
+	defer sm.Shutdown()
+	setupReq := httptest.NewRequest("GET", "/ws", nil)
+	session, err := sm.GetSession(setupReq)
+	if err != nil {
+		return "", fmt.Errorf("GetSession: %w", err)
+	}
+	if err := session.SetAuthenticated(true); err != nil {
+		return "", fmt.Errorf("SetAuthenticated: %w", err)
+	}
+	session.SetUserIdentifier("expired@example.com")
+	session.SetIDToken(expired)
+	rec := httptest.NewRecorder()
+	if err := session.Save(setupReq, rec); err != nil {
+		return "", fmt.Errorf("session.Save: %w", err)
+	}
+	session.ReturnToPool()
+	jar = map[string]*http.Cookie{}
+	keep(rec)
+	if code := do(home, "/ws", true).Code; code != http.StatusOK {
+		return "", fmt.Errorf("websocket with expired token = %d, want 200", code)
+	}
+	return "", nil
+}
+
 // checkIssue162WebSocketHeaderTemplates pins #162 under the interpreter: an
 // authenticated WebSocket upgrade takes the streaming bypass, which must
 // still render the configured headers (static and claim-derived) for next.
 func checkIssue162WebSocketHeaderTemplates() (string, error) {
-	discovery := servers.NewOIDCServer(nil)
+	discovery, idTok, err := signingIdP("yaegi-check-162-client", map[string]interface{}{"preferred_username": "alice"})
+	if err != nil {
+		return "", err
+	}
 	defer discovery.Close()
 
 	cfg := oidc.CreateConfig()
@@ -837,15 +1113,7 @@ func checkIssue162WebSocketHeaderTemplates() (string, error) {
 		return "", fmt.Errorf("SetAuthenticated: %w", err)
 	}
 	session.SetUserIdentifier("alice@example.com")
-	// Unsigned JWT: the bypass reads cookie-sealed claims without signature
-	// verification. Built at runtime because a JWT literal trips the
-	// pre-commit secret scanner.
-	b64 := base64.RawURLEncoding.EncodeToString
-	sig := make([]byte, 32)
-	for i := range sig {
-		sig[i] = byte(i + 1)
-	}
-	session.SetIDToken(b64([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + b64([]byte(`{"preferred_username":"alice"}`)) + "." + b64(sig))
+	session.SetIDToken(idTok)
 	rec := httptest.NewRecorder()
 	if err := session.Save(setupReq, rec); err != nil {
 		return "", fmt.Errorf("session.Save: %w", err)
@@ -877,7 +1145,10 @@ func checkIssue162WebSocketHeaderTemplates() (string, error) {
 // interpreter: its (string, error) closure, json.Marshal of an object claim,
 // the nil/absent-claim skip and the validator's rejection of a whole-claims dump.
 func checkToJsonHeaderTemplate() (string, error) {
-	discovery := servers.NewOIDCServer(nil)
+	discovery, idTok, err := signingIdP("yaegi-check-tojson-client", map[string]interface{}{"tenant": map[string]interface{}{"id": "t-1", "plan": "pro"}, "groups": []string{"a", "b"}})
+	if err != nil {
+		return "", err
+	}
 	defer discovery.Close()
 
 	cfg := oidc.CreateConfig()
@@ -930,12 +1201,7 @@ func checkToJsonHeaderTemplate() (string, error) {
 		return "", fmt.Errorf("SetAuthenticated: %w", err)
 	}
 	session.SetUserIdentifier("alice@example.com")
-	b64 := base64.RawURLEncoding.EncodeToString
-	sig := make([]byte, 32)
-	for i := range sig {
-		sig[i] = byte(i + 1)
-	}
-	session.SetIDToken(b64([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + b64([]byte(`{"tenant":{"id":"t-1","plan":"pro"},"groups":["a","b"]}`)) + "." + b64(sig))
+	session.SetIDToken(idTok)
 	rec := httptest.NewRecorder()
 	if err := session.Save(setupReq, rec); err != nil {
 		return "", fmt.Errorf("session.Save: %w", err)
@@ -995,54 +1261,131 @@ func checkStreamingRefreshRevokedGrant() (string, error) {
 	if closer, ok := h.(interface{ Close() error }); ok {
 		defer closer.Close()
 	}
-	// The streaming bypass does not wait for provider metadata, so a normal
-	// request (which does) runs first to make the token endpoint known.
-	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
-
 	sm, err := oidc.NewSessionManager(cfg.SessionEncryptionKey, cfg.ForceHTTPS, cfg.CookieDomain, cfg.CookiePrefix, time.Duration(cfg.SessionMaxAge)*time.Second, oidc.NewLogger("error"))
 	if err != nil {
 		return "", fmt.Errorf("NewSessionManager: %w", err)
 	}
 	defer sm.Shutdown()
 
-	setupReq := httptest.NewRequest("GET", "/ws", nil)
-	session, err := sm.GetSession(setupReq)
+	// More users than the refresh breaker's failure limit: a rejected grant of
+	// one user must not stop the refresh of the next, whose session would then
+	// be forwarded.
+	for user := 0; user < 6; user++ {
+		reached = false
+		setupReq := httptest.NewRequest("GET", "/ws", nil)
+		session, err := sm.GetSession(setupReq)
+		if err != nil {
+			return "", fmt.Errorf("GetSession: %w", err)
+		}
+		if err := session.SetAuthenticated(true); err != nil {
+			return "", fmt.Errorf("SetAuthenticated: %w", err)
+		}
+		session.SetUserIdentifier("alice@example.com")
+		// Built at runtime because a JWT literal trips the pre-commit secret scanner.
+		b64 := base64.RawURLEncoding.EncodeToString
+		sig := make([]byte, 32)
+		for i := range sig {
+			sig[i] = byte(i + 1)
+		}
+		payload := fmt.Sprintf(`{"email":"alice@example.com","exp":%d}`, time.Now().Add(-time.Minute).Unix())
+		session.SetAccessToken(b64([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + b64([]byte(payload)) + "." + b64(sig))
+		session.SetRefreshToken(fmt.Sprintf("yaegi-check-refresh-token-%d", user))
+		rec := httptest.NewRecorder()
+		if err := session.Save(setupReq, rec); err != nil {
+			return "", fmt.Errorf("session.Save: %w", err)
+		}
+		session.ReturnToPool()
+
+		req := httptest.NewRequest("GET", "/ws", nil)
+		for _, c := range rec.Result().Cookies() {
+			req.AddCookie(c)
+		}
+		req.Header.Set("Upgrade", "websocket")
+		req.Header.Set("Connection", "Upgrade")
+		rw := httptest.NewRecorder()
+		before := idp.GetRequestCount()
+		h.ServeHTTP(rw, req)
+
+		if idp.GetRequestCount() == before {
+			return "", fmt.Errorf("user %d: the refresh did not reach the provider", user)
+		}
+		if reached {
+			return "", fmt.Errorf("user %d: next reached for a revoked grant (status %d)", user, rw.Code)
+		}
+		if rw.Code != http.StatusUnauthorized {
+			return "", fmt.Errorf("user %d: status = %d, want %d", user, rw.Code, http.StatusUnauthorized)
+		}
+	}
+	return "", nil
+}
+
+// checkHeaderListsAndRevocationUnderYaegi sends a bearer token with a comma in
+// a group, then revokes it and presents the same signature in other text. The
+// last request has a signature of ES256 length, which takes the ECDSA lookup.
+func checkHeaderListsAndRevocationUnderYaegi() (string, error) {
+	const audience = "https://api.yaegi.example"
+	idp, token, err := signingIdP(audience, map[string]interface{}{"aud": audience, "sub": "svc", "groups": []string{"dev", "x,admin"}, "scope": "api", "nonce": nil})
 	if err != nil {
-		return "", fmt.Errorf("GetSession: %w", err)
+		return "", err
 	}
-	if err := session.SetAuthenticated(true); err != nil {
-		return "", fmt.Errorf("SetAuthenticated: %w", err)
-	}
-	session.SetUserIdentifier("alice@example.com")
-	// Built at runtime because a JWT literal trips the pre-commit secret scanner.
-	b64 := base64.RawURLEncoding.EncodeToString
-	sig := make([]byte, 32)
-	for i := range sig {
-		sig[i] = byte(i + 1)
-	}
-	payload := fmt.Sprintf(`{"email":"alice@example.com","exp":%d}`, time.Now().Add(-time.Minute).Unix())
-	session.SetAccessToken(b64([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + b64([]byte(payload)) + "." + b64(sig))
-	session.SetRefreshToken("yaegi-check-refresh-token")
-	rec := httptest.NewRecorder()
-	if err := session.Save(setupReq, rec); err != nil {
-		return "", fmt.Errorf("session.Save: %w", err)
-	}
-	session.ReturnToPool()
+	defer idp.Close()
 
-	req := httptest.NewRequest("GET", "/ws", nil)
-	for _, c := range rec.Result().Cookies() {
-		req.AddCookie(c)
+	cfg := oidc.CreateConfig()
+	cfg.ProviderURL = idp.URL
+	cfg.ClientID = "yaegi-check-lists-client"
+	cfg.ClientSecret = "yaegi-check-lists-secret"
+	cfg.Audience = audience
+	cfg.CallbackURL = "/oauth2/callback"
+	cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
+	cfg.EnableBearerAuth = true
+	cfg.Headers = []oidc.TemplatedHeader{
+		{Name: "X-Joined", Value: "{{range $i, $e := .Claims.groups}}{{if $i}},{{end}}{{$e}}{{end}}"},
+		{Name: "X-Json", Value: "{{ toJson .Claims.groups }}"},
 	}
-	req.Header.Set("Upgrade", "websocket")
-	req.Header.Set("Connection", "Upgrade")
-	rw := httptest.NewRecorder()
-	h.ServeHTTP(rw, req)
 
-	if reached {
-		return "", fmt.Errorf("next reached for a revoked grant (status %d)", rw.Code)
+	var seen http.Header
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Clone()
+	})
+	h, err := oidc.New(context.Background(), next, cfg, "yaegi-check-lists")
+	if err != nil {
+		return "", fmt.Errorf("New: %w", err)
 	}
-	if rw.Code != http.StatusUnauthorized {
-		return "", fmt.Errorf("status = %d, want %d", rw.Code, http.StatusUnauthorized)
+	defer closeHandler(h)
+
+	serve := func(bearer string) int {
+		seen = nil
+		req := httptest.NewRequest("GET", "/api", nil)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req)
+		return rw.Code
+	}
+	if code := serve(token); code != http.StatusOK || seen == nil {
+		return "", fmt.Errorf("bearer request: status %d", code)
+	}
+	if got := seen.Get("X-Joined"); got != "dev" {
+		return "", fmt.Errorf("X-Joined = %q, want dev", got)
+	}
+	if got := seen.Get("X-Json"); got != `["dev","x,admin"]` {
+		return "", fmt.Errorf("X-Json = %q", got)
+	}
+
+	revoker, ok := h.(*oidc.TraefikOidc)
+	if !ok {
+		return "", fmt.Errorf("handler has no RevokeToken")
+	}
+	revoker.RevokeToken(token)
+
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	last := strings.IndexByte(alphabet, token[len(token)-1])
+	variant := token[:len(token)-1] + string(alphabet[last^1])
+	if code := serve(variant); code != http.StatusUnauthorized {
+		return "", fmt.Errorf("revoked token in other signature text: status %d", code)
+	}
+	short := token[:strings.LastIndexByte(token, '.')+1] + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{1}, 64))
+	if code := serve(short); code != http.StatusUnauthorized {
+		return "", fmt.Errorf("ES256 length signature: status %d", code)
 	}
 	return "", nil
 }
@@ -1561,14 +1904,14 @@ func checkTrustedProxiesThrottleUnderYaegi() (string, error) {
 }
 
 // checkFrontchannelFloodFairnessUnderYaegi asserts that one source flooding
-// the unauthenticated front-channel endpoint with unique sids only evicts its
-// own markers: a victim's marker from another source survives, the flooder's
-// earliest marker is gone. Markers are read from the shared invalidation cache.
+// the unauthenticated front-channel endpoint with unique sids is refused at its
+// quota and removes no marker, its own or another source's.
 func checkFrontchannelFloodFairnessUnderYaegi() (string, error) {
 	const (
 		clientID = "yaegi-check-fc-client"
 		path     = "/frontchannel-logout"
-		flood    = 1500
+		flood    = 600
+		quota    = 500
 	)
 	idp := servers.NewOIDCServer(servers.DefaultConfig())
 	defer idp.Close()
@@ -1582,6 +1925,7 @@ func checkFrontchannelFloodFairnessUnderYaegi() (string, error) {
 	cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
 	cfg.EnableFrontchannelLogout = true
 	cfg.FrontchannelLogoutURL = path
+	cfg.TrustedProxies = []string{"192.0.2.0/24"} // the clients connect directly
 
 	h, err := newCheckHandler(cfg, "yaegi-check-fc")
 	if err != nil {
@@ -1604,8 +1948,12 @@ func checkFrontchannelFloodFairnessUnderYaegi() (string, error) {
 		return "", fmt.Errorf("victim logout: status = %d, want 200", code)
 	}
 	for i := 0; i < flood; i++ {
-		if code := logout("198.51.100.2", fmt.Sprintf("flood-%d", i)); code != http.StatusOK {
-			return "", fmt.Errorf("flood %d: status = %d, want 200", i, code)
+		want := http.StatusOK
+		if i >= quota {
+			want = http.StatusServiceUnavailable
+		}
+		if code := logout("198.51.100.2", fmt.Sprintf("flood-%d", i)); code != want {
+			return "", fmt.Errorf("flood %d: status = %d, want %d", i, code, want)
 		}
 	}
 
@@ -1616,11 +1964,11 @@ func checkFrontchannelFloodFairnessUnderYaegi() (string, error) {
 	if _, ok := cache.Get(markerKey("victim")); !ok {
 		return "", fmt.Errorf("victim marker evicted by another source's flood")
 	}
-	if _, ok := cache.Get(markerKey(fmt.Sprintf("flood-%d", flood-1))); !ok {
-		return "", fmt.Errorf("newest flood marker missing (key format drifted?)")
+	if _, ok := cache.Get(markerKey("flood-0")); !ok {
+		return "", fmt.Errorf("admitted marker missing (key format drifted?)")
 	}
-	if _, ok := cache.Get(markerKey("flood-0")); ok {
-		return "", fmt.Errorf("flooder's earliest marker still held; quota not enforced")
+	if _, ok := cache.Get(markerKey(fmt.Sprintf("flood-%d", flood-1))); ok {
+		return "", fmt.Errorf("refused marker was stored")
 	}
 	return "", nil
 }
@@ -1912,4 +2260,85 @@ func checkDCRFlightUnderYaegi() (string, error) {
 		return "", fmt.Errorf("a reloaded instance registered again: %d clients, want 1", got)
 	}
 	return fmt.Sprintf(" registers=%d", atomic.LoadInt32(&registers)), nil
+}
+
+// checkBearerLimitsUnderYaegi drives the bearer admission wait, the shared
+// verification limit and the fail-closed answer of a full revocation store.
+func checkBearerLimitsUnderYaegi() (string, error) {
+	const (
+		clientID  = "yaegi-check-bearer-client"
+		threshold = 3
+		burst     = 20
+	)
+	defer oidc.ResetUniversalCacheManagerForTesting()
+	// An audience other than the client id marks an access token.
+	const audience = "yaegi-check-bearer-api"
+	idp, token, err := signingIdP(audience, map[string]interface{}{"scope": "api", "nonce": nil})
+	if err != nil {
+		return "", err
+	}
+	defer idp.Close()
+
+	cfg := oidc.CreateConfig()
+	cfg.ProviderURL = idp.URL
+	cfg.ClientID = clientID
+	cfg.ClientSecret = "yaegi-check-bearer-secret"
+	cfg.Audience = audience
+	cfg.CallbackURL = "/oauth2/callback"
+	cfg.SessionEncryptionKey = "0123456789abcdef0123456789abcdef"
+	cfg.EnableBearerAuth = true
+	cfg.BearerFailureThreshold = threshold
+	cfg.RateLimit = 10
+
+	h, err := newCheckHandler(cfg, "yaegi-check-bearer")
+	if err != nil {
+		return "", err
+	}
+	defer closeHandler(h)
+
+	status := func(source, bearer string) int {
+		req := httptest.NewRequest("GET", "/api", nil)
+		req.RemoteAddr = source + ":1234"
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req)
+		return rw.Code
+	}
+	// A valid header and payload with a foreign signature.
+	forged := token[:strings.LastIndex(token, ".")+1] + "Zm9yZ2Vk"
+
+	var wg sync.WaitGroup
+	codes := make([]int, burst)
+	for i := 0; i < burst; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			codes[n] = status("203.0.113.5", forged)
+		}(i)
+	}
+	wg.Wait()
+	verified := 0
+	for _, code := range codes {
+		if code == http.StatusUnauthorized {
+			verified++
+		}
+	}
+	if verified != threshold {
+		return "", fmt.Errorf("concurrent forged tokens verified = %d, want %d", verified, threshold)
+	}
+	for i := 0; i < 30; i++ {
+		status(fmt.Sprintf("198.51.100.%d", i), forged)
+	}
+	if code := status("192.0.2.1", token); code != http.StatusOK {
+		return "", fmt.Errorf("valid token after forged flood = %d, want 200", code)
+	}
+
+	blacklist := oidc.GetGlobalCacheManager(nil).GetSharedTokenBlacklist()
+	blacklist.SetMaxSize(1)
+	blacklist.Set("first", true, time.Hour)
+	blacklist.Set("second", true, time.Hour)
+	if code := status("192.0.2.1", token); code != http.StatusUnauthorized {
+		return "", fmt.Errorf("token with a full revocation store = %d, want 401", code)
+	}
+	return "", nil
 }

@@ -48,7 +48,7 @@ func TestLogoutBlacklistsSessionTokens(t *testing.T) {
 	// The access token (and the others) must now be blacklisted so a captured
 	// copy cannot be reused after logout.
 	for _, tok := range []string{ValidAccessToken, ValidIDToken, ValidRefreshToken} {
-		if _, found := tOidc.tokenBlacklist.Get(tok); !found {
+		if !tOidc.isTokenBlacklisted(tok) {
 			t.Errorf("token %q must be blacklisted after logout", tok)
 		}
 	}

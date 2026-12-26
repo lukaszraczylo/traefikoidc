@@ -82,11 +82,11 @@ func TestRevokeToken_BlacklistDurationCoversTokenExp(t *testing.T) {
 	oidc := &TraefikOidc{tokenBlacklist: bl, tokenCache: NewTokenCache(), logger: NewLogger("debug")}
 
 	// Long-lived token: exp 72h away. Blacklist must outlast 24h for both
-	// the raw token and its jti.
+	// the signed content and its jti.
 	now := time.Now()
 	longToken := makeJWTForTest(map[string]any{"exp": float64(now.Add(72 * time.Hour).Unix()), "jti": "jt-long"})
 	oidc.RevokeToken(longToken)
-	if d := bl.ttls[longToken]; d <= 24*time.Hour {
+	if d := bl.ttls[signedContentKey(longToken)]; d <= 24*time.Hour {
 		t.Fatalf("blacklist TTL for exp=72h token = %v, want > 24h", d)
 	}
 	if d := bl.ttls["jt-long"]; d <= 24*time.Hour {
@@ -96,7 +96,7 @@ func TestRevokeToken_BlacklistDurationCoversTokenExp(t *testing.T) {
 	// Token already expiring soon: 24h floor still covers it.
 	shortToken := makeJWTForTest(map[string]any{"exp": float64(now.Add(6 * time.Hour).Unix())})
 	oidc.RevokeToken(shortToken)
-	if d := bl.ttls[shortToken]; d < 24*time.Hour {
+	if d := bl.ttls[signedContentKey(shortToken)]; d < 24*time.Hour {
 		t.Fatalf("blacklist TTL for exp=6h token = %v, want >= 24h floor", d)
 	}
 }

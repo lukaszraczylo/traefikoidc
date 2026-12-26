@@ -20,7 +20,11 @@ type IntrospectionResponse struct {
 	ClientID  string `json:"client_id,omitempty"`
 	Username  string `json:"username,omitempty"`
 	TokenType string `json:"token_type,omitempty"`
-	Sub       string `json:"sub,omitempty"`
+	// TokenUse and Typ are provider extensions that name the token kind, for
+	// example Cognito "token_use" and Keycloak "typ".
+	TokenUse string `json:"token_use,omitempty"`
+	Typ      string `json:"typ,omitempty"`
+	Sub      string `json:"sub,omitempty"`
 	// Sid is the session identifier the introspection response ties the
 	// token to. RFC 7662 does not define it, but some providers (notably
 	// those also implementing OIDC front-channel/back-channel logout)
@@ -38,6 +42,18 @@ type IntrospectionResponse struct {
 	Iat    int64       `json:"iat,omitempty"`
 	Nbf    int64       `json:"nbf,omitempty"`
 	Active bool        `json:"active"`
+}
+
+// otherTokenKind reports whether the provider marks the token as something else
+// than an access token. Unknown values pass, because providers differ.
+func (r *IntrospectionResponse) otherTokenKind() bool {
+	for _, kind := range []string{r.TokenUse, r.Typ} {
+		switch lowerASCII(kind) {
+		case "id", "id_token", "refresh", "refresh_token", "offline", "logout", "logout+jwt":
+			return true
+		}
+	}
+	return false
 }
 
 // introspectToken performs OAuth 2.0 Token Introspection (RFC 7662) for an opaque token.
@@ -245,6 +261,9 @@ func (t *TraefikOidc) validateOpaqueToken(token string) error {
 	if resp.TokenType != "" && resp.TokenType != "access_token" && resp.TokenType != "Bearer" {
 		return fmt.Errorf("token type %q is not a bearer access token", resp.TokenType)
 	}
+	if resp.otherTokenKind() {
+		return fmt.Errorf("token_use %q, typ %q: not an access token", resp.TokenUse, resp.Typ)
+	}
 
 	// Validate expiration if present
 	if resp.Exp > 0 {
@@ -285,7 +304,7 @@ func (t *TraefikOidc) validateOpaqueToken(token string) error {
 // provider, client and audience, like the verified-token cache.
 func (t *TraefikOidc) introspectionKey(token string) string {
 	if ns := t.tokenCache.Namespace(); ns != "" {
-		return ns + "|" + token
+		return t.trustID + ns + "|" + token
 	}
-	return token
+	return t.trustID + token
 }

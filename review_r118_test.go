@@ -92,13 +92,13 @@ func TestApplyBypassUserHeaders_AccessTokenGroupFallback(t *testing.T) {
 		req.AddCookie(c)
 	}
 
-	oidc := &TraefikOidc{
+	oidc := trustSessionTokens(&TraefikOidc{
 		sessionManager:        sm,
 		logger:                NewLogger("debug"),
 		extractClaimsFunc:     extractClaims,
 		groupClaimName:        "groups", // default; set explicitly for direct construction
 		allowedRolesAndGroups: map[string]struct{}{"team-a": {}},
-	}
+	})
 
 	ok, status := oidc.applyBypassUserHeaders(httptest.NewRecorder(), req, "test")
 	if !ok {

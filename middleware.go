@@ -201,8 +201,9 @@ func isWebSocketUpgrade(req *http.Request) bool {
 // reason lets ServeHTTP apply any side-effects that are unique to the bypass
 // kind (e.g. propagating user headers).
 //
-// This must be called BEFORE waiting on t.initComplete so excluded, SSE and
-// WebSocket traffic is never blocked by a slow/broken provider.
+// This must be called BEFORE waiting on t.initComplete so excluded traffic is
+// never blocked by a slow/broken provider. SSE and WebSocket requests wait
+// later, in applyBypassUserHeaders, because their tokens need verification.
 func (t *TraefikOidc) shouldBypassAuth(req *http.Request) (bool, string) {
 	// The token-mediating endpoint authenticates itself, so no bypass (excluded
 	// URL, SSE, WebSocket, preflight) may forward a request to the backend
@@ -210,7 +211,7 @@ func (t *TraefikOidc) shouldBypassAuth(req *http.Request) (bool, string) {
 	if t.isTMBPath(req.URL.Path) {
 		return false, ""
 	}
-	if t.determineExcludedURL(req.URL.Path) {
+	if !ambiguousPath(req.URL) && t.determineExcludedURL(req.URL.Path) {
 		return true, bypassReasonExcluded
 	}
 	// The released behavior requires authentication for every OPTIONS
@@ -258,36 +259,11 @@ func (t *TraefikOidc) shouldBypassAuth(req *http.Request) (bool, string) {
 // prevent unauthenticated traffic from reaching the backend just by setting
 // `Accept: text/event-stream` or sending a WebSocket upgrade.
 //
-// The check is cookie-only: the session cookie is sealed by our encryption
-// key, so the authenticated flag cannot be forged. We do NOT run full token
-// signature verification here so that SSE/WS keeps working when the OIDC
-// provider is briefly unavailable for JWK fetches.
-// The second return value (0 when forwarding) is the HTTP status to send
-// when the request is rejected, letting the caller distinguish a 401
-// (unauthenticated) from a 403 (authenticated but not permitted).
-// identityHeaders are the headers this middleware owns upstream. It
-// unconditionally strips any inbound values with these names before
-// forwarding — both on authenticated and bypassed requests — so forged
-// values (e.g. X-Forwarded-User: admin on a public path) can never
-// reach the backend and be trusted for downstream authorization.
-var identityHeaders = []string{
-	"X-Forwarded-User",
-	"X-User-Groups",
-	"X-User-Roles",
-	"X-Auth-Request-User",
-	"X-Auth-Request-Redirect",
-	"X-Auth-Request-Token",
-}
-
-// stripIdentityHeaders removes any inbound identity headers from req. The
-// middleware re-injects its own authoritative values afterwards where
-// appropriate. See identityHeaders.
-func stripIdentityHeaders(req *http.Request) {
-	for _, h := range identityHeaders {
-		req.Header.Del(h)
-	}
-}
-
+// The sealed cookie alone is not enough: its tokens must be unrevoked and
+// authentic for this instance (see streamTokensValid).
+// The second return value is the HTTP status to send when the request is
+// rejected (401 unauthenticated, 403 not permitted). It is 0 when forwarding,
+// and also when the response is already written.
 func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.Request, reason string) (bool, int) {
 	if t.sessionManager == nil {
 		return false, http.StatusUnauthorized
@@ -302,6 +278,17 @@ func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.R
 
 	if !session.GetAuthenticated() {
 		t.logger.Debugf("%s bypass: rejecting request without authenticated session", reason)
+		return false, http.StatusUnauthorized
+	}
+
+	// The session checks need the client id, which dynamic registration sets
+	// during initialization.
+	if !t.awaitProvider(rw, req) {
+		return false, 0
+	}
+
+	if t.sessionRejected(session) {
+		t.logger.Debugf("%s bypass: rejecting logged-out or foreign session", reason)
 		return false, http.StatusUnauthorized
 	}
 
@@ -322,17 +309,17 @@ func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.R
 		}
 	}
 
+	if !t.streamTokensValid(session) {
+		t.logger.Infof("User %s session token is revoked or not valid here (%s bypass)", userIdentifier, reason)
+		return false, http.StatusUnauthorized
+	}
+
 	// Mirror the normal path's IdP-initiated logout check: this path forwards
 	// configured headers (often a shared proxy secret), so a logged-out cookie
 	// must not keep opening streams until the absolute session timeout.
-	if t.enableBackchannelLogout || t.enableFrontchannelLogout {
-		if idToken := session.GetIDToken(); idToken != "" {
-			sid, sub, _ := t.extractSessionInfo(idToken)
-			if t.isSessionInvalidated(sid, sub, t.sessionCreatedAtForInvalidation(idToken, session)) {
-				t.logger.Infof("User %s session invalidated via IdP-initiated logout (bypass)", userIdentifier)
-				return false, http.StatusUnauthorized
-			}
-		}
+	if t.loggedOutByIdP(session) {
+		t.logger.Infof("User %s session invalidated via IdP-initiated logout (bypass)", userIdentifier)
+		return false, http.StatusUnauthorized
 	}
 
 	// Enforce the user allowlist, mirroring the normal path's authorization
@@ -391,7 +378,7 @@ func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.R
 	// which commonly trusts them for downstream authorization. Must precede
 	// the sanitize gate so forged values are cleared even when the
 	// identifier is dropped as unsafe (R100).
-	stripIdentityHeaders(req)
+	t.stripOwnedHeaders(req)
 
 	// Sanitize the claim-derived identifier before it is injected as a
 	// header, matching forwardAuthorized (which uses safeIdentifier). The
@@ -410,8 +397,7 @@ func (t *TraefikOidc) applyBypassUserHeaders(rw http.ResponseWriter, req *http.R
 	}
 
 	// Backends that authenticate the proxy via configured headers (shared
-	// secret, user/groups) need them on the upgrade too (#162). Claims are
-	// cookie-sealed but not re-verified here; see the doc comment above.
+	// secret, user/groups) need them on the upgrade too (#162).
 	if len(t.headerTemplates) > 0 {
 		if claimsErr != nil {
 			t.logger.Debugf("%s bypass: rendering header templates without claims: %v", reason, claimsErr)
@@ -515,6 +501,78 @@ func skipRefreshForTokens(accessToken, idToken string, grace time.Duration) bool
 	}
 	expTimeObj := time.Unix(int64(expClaim), 0)
 	return !expTimeObj.Before(time.Now().Add(grace))
+}
+
+// awaitProvider blocks until provider metadata is ready. When it cannot be, it
+// answers the request and returns false.
+func (t *TraefikOidc) awaitProvider(rw http.ResponseWriter, req *http.Request) bool {
+	// Log waiting for initialization to help diagnose hanging requests
+	t.logger.Debug("Waiting for OIDC provider initialization...")
+
+	if atomic.AddInt32(&t.initWaiters, 1) > maxInitWaiters {
+		atomic.AddInt32(&t.initWaiters, -1)
+		rw.Header().Set("Retry-After", initWaitRetryAfter)
+		t.sendErrorResponse(rw, req, "OIDC provider initialization in progress - please try again later", http.StatusServiceUnavailable)
+		return false
+	}
+
+	// time.NewTimer + Stop avoids leaking a goroutine+channel for 30s on every
+	// request when initComplete fires quickly (would happen with time.After).
+	initTimer := time.NewTimer(30 * time.Second)
+	defer initTimer.Stop()
+
+	select {
+	case <-t.initComplete:
+		atomic.AddInt32(&t.initWaiters, -1)
+		// Read issuerURL via atomic snapshot when available — replaces the
+		// metadataMu.RLock that previously fired on every non-bypass request.
+		// Under Yaegi each RLock acquisition costs 1-5ms of interpreter
+		// dispatch; the snapshot is a single atomic.Value.Load. Falls back
+		// to the legacy field+RLock for paths that haven't published a
+		// snapshot yet (notably some test setups that initialize the struct
+		// fields directly).
+		var issuerURL string
+		if snap := t.metadataSnap(); snap != nil {
+			issuerURL = snap.IssuerURL
+		} else {
+			t.metadataMu.RLock()
+			issuerURL = t.issuerURL
+			t.metadataMu.RUnlock()
+		}
+
+		if issuerURL == "" {
+			// Provider metadata initialization failed - try to recover.
+			// Retry every 30 seconds to allow automatic recovery. Lock-free
+			// throttle via CAS on lastMetadataRetryNano: one goroutine wins
+			// the window, others see shouldRetry=false.
+			nowNano := time.Now().UnixNano()
+			last := atomic.LoadInt64(&t.lastMetadataRetryNano)
+			shouldRetry := time.Duration(nowNano-last) >= 30*time.Second &&
+				atomic.CompareAndSwapInt64(&t.lastMetadataRetryNano, last, nowNano)
+
+			if shouldRetry && t.providerURL != "" {
+				t.logger.Info("Attempting to recover OIDC provider metadata...")
+				go t.attemptMetadataRecovery()
+			}
+
+			t.logger.Error("OIDC provider metadata initialization failed or incomplete")
+			rw.Header().Set("Retry-After", metadataUnavailableRetryAfter)
+			t.sendErrorResponse(rw, req, "OIDC provider metadata initialization failed - please check provider availability and configuration", http.StatusServiceUnavailable)
+			return false
+		}
+	case <-req.Context().Done():
+		atomic.AddInt32(&t.initWaiters, -1)
+		t.logger.Debug("Request canceled while waiting for OIDC initialization")
+		t.sendErrorResponse(rw, req, "Request canceled", http.StatusRequestTimeout)
+		return false
+	case <-initTimer.C:
+		atomic.AddInt32(&t.initWaiters, -1)
+		t.logger.Error("Timeout waiting for OIDC initialization")
+		rw.Header().Set("Retry-After", metadataUnavailableRetryAfter)
+		t.sendErrorResponse(rw, req, "Timeout waiting for OIDC provider initialization - please try again later", http.StatusServiceUnavailable)
+		return false
+	}
+	return true
 }
 
 func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
@@ -657,9 +715,8 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	}
 
 	// Evaluate auth-bypass once, before waiting for initialization. Excluded
-	// URLs, SSE and WebSocket upgrade requests must not block on provider
-	// init. For SSE/WebSocket we ALSO require an authenticated session
-	// (cookie-only check, no JWK fetch) and otherwise return 401 — clients
+	// URLs must not block on provider init. For SSE/WebSocket we require an
+	// authenticated session with verified tokens and otherwise return 401 — clients
 	// of in-flight streams can't follow an OIDC redirect, so forwarding
 	// unauthenticated traffic would silently expose the backend.
 	if bypass, reason := t.shouldBypassAuth(req); bypass {
@@ -682,7 +739,8 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			// These are public paths; still strip any client-forged
 			// identity headers so X-Forwarded-User / X-User-Groups etc.
 			// on a public endpoint can't be trusted downstream (R102).
-			stripIdentityHeaders(req)
+			t.stripOwnedHeaders(req)
+			t.stripSessionCookies(req)
 			t.next.ServeHTTP(downstreamWriter(rw), req)
 		case bypassReasonSSE, bypassReasonWebSocket:
 			// Skip the OIDC redirect dance (clients can't follow it
@@ -691,6 +749,9 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			// just by setting Accept: text/event-stream or sending a
 			// WebSocket upgrade.
 			if ok, status := t.applyBypassUserHeaders(rw, req, reason); !ok {
+				if status == 0 {
+					return
+				}
 				msg := "Authentication required"
 				if status == http.StatusForbidden {
 					msg = "Access denied"
@@ -698,6 +759,8 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 				t.sendErrorResponse(rw, req, msg, status)
 				return
 			}
+			// The session check above needs the cookies.
+			t.stripSessionCookies(req)
 			t.next.ServeHTTP(downstreamWriter(rw), req)
 		case bypassReasonOptions:
 			// Only reached when AllowUnauthenticatedPreflight is true
@@ -710,7 +773,8 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			// unauthenticated path (FIX-02). optionsPreflightWriter forwards
 			// status and headers but discards the body; a browser never
 			// reads a preflight body, so real CORS answers keep working.
-			stripIdentityHeaders(req)
+			t.stripOwnedHeaders(req)
+			t.stripSessionCookies(req)
 			t.next.ServeHTTP(&optionsPreflightWriter{ResponseWriter: downstreamWriter(rw)}, req)
 		default:
 			t.next.ServeHTTP(downstreamWriter(rw), req)
@@ -718,70 +782,7 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// Log waiting for initialization to help diagnose hanging requests
-	t.logger.Debug("Waiting for OIDC provider initialization...")
-
-	if atomic.AddInt32(&t.initWaiters, 1) > maxInitWaiters {
-		atomic.AddInt32(&t.initWaiters, -1)
-		rw.Header().Set("Retry-After", initWaitRetryAfter)
-		t.sendErrorResponse(rw, req, "OIDC provider initialization in progress - please try again later", http.StatusServiceUnavailable)
-		return
-	}
-
-	// time.NewTimer + Stop avoids leaking a goroutine+channel for 30s on every
-	// request when initComplete fires quickly (would happen with time.After).
-	initTimer := time.NewTimer(30 * time.Second)
-	defer initTimer.Stop()
-
-	select {
-	case <-t.initComplete:
-		atomic.AddInt32(&t.initWaiters, -1)
-		// Read issuerURL via atomic snapshot when available — replaces the
-		// metadataMu.RLock that previously fired on every non-bypass request.
-		// Under Yaegi each RLock acquisition costs 1-5ms of interpreter
-		// dispatch; the snapshot is a single atomic.Value.Load. Falls back
-		// to the legacy field+RLock for paths that haven't published a
-		// snapshot yet (notably some test setups that initialize the struct
-		// fields directly).
-		var issuerURL string
-		if snap := t.metadataSnap(); snap != nil {
-			issuerURL = snap.IssuerURL
-		} else {
-			t.metadataMu.RLock()
-			issuerURL = t.issuerURL
-			t.metadataMu.RUnlock()
-		}
-
-		if issuerURL == "" {
-			// Provider metadata initialization failed - try to recover.
-			// Retry every 30 seconds to allow automatic recovery. Lock-free
-			// throttle via CAS on lastMetadataRetryNano: one goroutine wins
-			// the window, others see shouldRetry=false.
-			nowNano := time.Now().UnixNano()
-			last := atomic.LoadInt64(&t.lastMetadataRetryNano)
-			shouldRetry := time.Duration(nowNano-last) >= 30*time.Second &&
-				atomic.CompareAndSwapInt64(&t.lastMetadataRetryNano, last, nowNano)
-
-			if shouldRetry && t.providerURL != "" {
-				t.logger.Info("Attempting to recover OIDC provider metadata...")
-				go t.attemptMetadataRecovery()
-			}
-
-			t.logger.Error("OIDC provider metadata initialization failed or incomplete")
-			rw.Header().Set("Retry-After", metadataUnavailableRetryAfter)
-			t.sendErrorResponse(rw, req, "OIDC provider metadata initialization failed - please check provider availability and configuration", http.StatusServiceUnavailable)
-			return
-		}
-	case <-req.Context().Done():
-		atomic.AddInt32(&t.initWaiters, -1)
-		t.logger.Debug("Request canceled while waiting for OIDC initialization")
-		t.sendErrorResponse(rw, req, "Request canceled", http.StatusRequestTimeout)
-		return
-	case <-initTimer.C:
-		atomic.AddInt32(&t.initWaiters, -1)
-		t.logger.Error("Timeout waiting for OIDC initialization")
-		rw.Header().Set("Retry-After", metadataUnavailableRetryAfter)
-		t.sendErrorResponse(rw, req, "Timeout waiting for OIDC provider initialization - please try again later", http.StatusServiceUnavailable)
+	if !t.awaitProvider(rw, req) {
 		return
 	}
 
@@ -915,7 +916,12 @@ func (t *TraefikOidc) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	// Token validation reads session via the captured snapshot — saves ~21
 	// sd.sessionMutex.RLock acquisitions (Yaegi-dispatched, ~1-5ms each)
 	// across the validation path.
-	authenticated, needsRefresh, expired := t.isUserAuthenticatedRS(rs)
+	// A logged-out or foreign session takes the expired path: no refresh, new
+	// login.
+	authenticated, needsRefresh, expired := false, false, true
+	if !t.sessionRejected(session) {
+		authenticated, needsRefresh, expired = t.isUserAuthenticatedRS(rs)
+	}
 
 	if expired {
 		// AJAX / sub-resource requests must not follow a 302 into the IdP:
@@ -1393,11 +1399,15 @@ func (t *TraefikOidc) applyHeaderTemplates(req *http.Request, p *principal) {
 		"IDToken":      p.IDToken,
 		"IdToken":      p.IDToken, // documented spelling (README/CONFIGURATION); alias so {{.IdToken}} renders (issue #149 review)
 		"RefreshToken": p.RefreshToken,
-		"Claims":       p.Claims,
 	}
+	safeClaims := t.listSafeClaims(p.Claims)
 
 	for headerName, tmpl := range t.headerTemplates {
 		dropInboundTemplated(req, headerName)
+		templateData["Claims"] = safeClaims
+		if tmpl.Tree != nil && jsonOnlyTemplate(tmpl.Tree.Root) {
+			templateData["Claims"] = p.Claims
+		}
 		var buf bytes.Buffer
 		if err := tmpl.Execute(&buf, templateData); err != nil {
 			t.logger.Errorf("Failed to execute template for header %s: %v", headerName, err)
@@ -1451,7 +1461,7 @@ func (t *TraefikOidc) forwardAuthorized(rw http.ResponseWriter, req *http.Reques
 	// a header-template skip), would otherwise survive through to the
 	// backend and be trusted for downstream authorization. Clearing here —
 	// before any conditional Set — makes the values we emit authoritative.
-	stripIdentityHeaders(req)
+	t.stripOwnedHeaders(req)
 
 	var (
 		groups, roles []string
@@ -1503,7 +1513,7 @@ func (t *TraefikOidc) forwardAuthorized(rw http.ResponseWriter, req *http.Reques
 	// via buildPrincipalFromBearerToken with no earlier isAllowedUser check;
 	// without this, a valid bearer whose subject is absent from the
 	// allowlist would still be forwarded, making the restriction a no-op.
-	if p.Source == sourceBearer && !t.isAllowedUser(p.Identifier) {
+	if p.Source == sourceBearer && !t.isAllowedBearerUser(p.Identifier) {
 		t.logger.Infof("Bearer user %s is not in allowed users or domains", p.Identifier)
 		errorMsg := fmt.Sprintf("Access denied: User not allowed. To log out, visit: %s", t.logoutURLPath)
 		t.sendErrorResponse(rw, req, errorMsg, http.StatusForbidden)
@@ -1579,23 +1589,26 @@ func (t *TraefikOidc) forwardAuthorized(rw http.ResponseWriter, req *http.Reques
 
 	t.applyHeaderTemplates(req, p)
 
-	// Strip OIDC session cookies before forwarding to the backend to prevent
-	// HTTP 431 "Request Header Fields Too Large" errors (GitHub issue #122).
-	if t.stripAuthCookies && t.sessionManager != nil {
-		prefix := t.sessionManager.GetCookiePrefix()
-		filtered := make([]*http.Cookie, 0, len(req.Cookies()))
-		for _, c := range req.Cookies() {
-			if !strings.HasPrefix(c.Name, prefix) {
-				filtered = append(filtered, c)
-			}
-		}
-		req.Header.Del("Cookie")
-		for _, c := range filtered {
-			req.AddCookie(c)
-		}
-	}
+	t.stripSessionCookies(req)
 
 	t.logger.Debugf("Request authorized for user %s (source=%d), forwarding to next handler", p.Identifier, p.Source)
 
 	t.next.ServeHTTP(downstreamWriter(rw), req)
+}
+
+// stripSessionCookies removes this middleware's cookies from a request before
+// it is forwarded, when stripAuthCookies is set. Large session cookies also
+// make backends answer 431 (#122).
+func (t *TraefikOidc) stripSessionCookies(req *http.Request) {
+	if !t.stripAuthCookies || t.sessionManager == nil {
+		return
+	}
+	// Cookies without "__Host-" can remain from before hostOnlyCookies.
+	prefix := strings.TrimPrefix(t.sessionManager.GetCookiePrefix(), hostCookiePrefix)
+	// Leave the Cookie header as received when it holds no session cookie.
+	if !strings.Contains(strings.Join(req.Header["Cookie"], ";"), prefix) {
+		return
+	}
+	removeCookies(req, prefix)
+	removeCookies(req, hostCookiePrefix+prefix)
 }

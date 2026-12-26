@@ -197,6 +197,10 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	if err != nil {
 		return nil, fmt.Errorf("failed to load CA certificates: %w", err)
 	}
+	trustID, err := tlsTrustID(config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load CA certificates: %w", err)
+	}
 	if config.InsecureSkipVerify {
 		logger.Errorf("SECURITY WARNING: InsecureSkipVerify is enabled for the OIDC provider. TLS certificate verification is DISABLED. Do not use in production.")
 	}
@@ -252,8 +256,9 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		}(),
 		tokenBlacklist:     cacheManager.GetSharedTokenBlacklist(),
 		tokenTypeCache:     cacheManager.GetSharedTokenTypeCache(), // Cache for token type detection
-		jwkCache:           cacheManager.GetSharedJWKCache(),
-		metadataCache:      cacheManager.GetSharedMetadataCache(),
+		jwkCache:           cacheManager.sharedJWKCache(trustID),
+		trustID:            trustID,
+		metadataCache:      cacheManager.sharedMetadataCache(trustID),
 		introspectionCache: cacheManager.GetSharedIntrospectionCache(), // Cache for introspection results
 		clientID:           config.ClientID,
 		clientSecret:       config.ClientSecret,
@@ -373,6 +378,7 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		frontchannelLogoutPath:        normalizeLogoutPath(config.FrontchannelLogoutURL),
 		sessionInvalidationCache:      cacheManager.GetSharedSessionInvalidationCache(),
 		refreshResultCache:            cacheManager.GetSharedRefreshResultCache(),
+		refreshSealKey:                deriveRefreshSealKey(config.SessionEncryptionKey),
 		enableBearerAuth:              config.EnableBearerAuth,
 		stripAuthorizationHeader:      config.StripAuthorizationHeader,
 		bearerEmitWWWAuthenticate:     config.BearerEmitWWWAuthenticate,
@@ -414,6 +420,12 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 			return 60 * time.Second
 		}(),
 	}
+	t.httpClient = t.guardRedirects(t.httpClient)
+	t.tokenHTTPClient = t.guardRedirects(t.tokenHTTPClient)
+
+	if config.EnableFrontchannelLogout && trustedProxies == nil {
+		t.logger.Warnf("enableFrontchannelLogout without trustedProxies: no per-client cap, so one client can fill the %d front-channel logout records", maxFrontchannelMarkers)
+	}
 
 	// Log audience configuration
 	if config.Audience != "" && config.Audience != config.ClientID {
@@ -445,6 +457,9 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		if !config.StrictAudienceValidation {
 			t.logger.Infof("EnableBearerAuth=true with StrictAudienceValidation=false: recommend enabling strict audience validation for hardening")
 		}
+		if len(t.allowedUserDomains) > 0 && t.bearerIdentifierClaim != "sub" {
+			t.logger.Infof("allowedUserDomains does not apply to bearer tokens with bearerIdentifierClaim=%q: list them in allowedUsers", t.bearerIdentifierClaim)
+		}
 		t.bearerFailureTracker = newBearerFailureTracker(
 			t.bearerFailureThreshold, t.bearerFailureWindow, t.bearerFailurePenalty,
 		)
@@ -463,6 +478,9 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	if config.CookiePath != "" {
 		t.sessionManager.cookiePath = config.CookiePath
 		t.logger.Debugf("Using configured cookie path: %s", config.CookiePath)
+	}
+	if config.HostOnlyCookies {
+		t.sessionManager.useHostOnlyCookies()
 	}
 	t.errorRecoveryManager = NewErrorRecoveryManager(t.logger)
 
@@ -562,6 +580,7 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	logger.Debugf("TraefikOidc.New: logoutURLPath configured as: %q", t.logoutURLPath)
 
 	t.providerURL = config.ProviderURL
+	t.tokenCache.trust = trustID
 	t.tokenCache.SetNamespace(t.tokenCacheNamespace())
 
 	// Use singleton resource manager for metadata initialization
@@ -1097,7 +1116,7 @@ func (t *TraefikOidc) startMetadataRefresh(providerURL string) {
 	rm := GetResourceManager()
 	// Use last 6 chars of provider URL hash to create unique task name per realm
 	// This fixes multi-realm support where different Keycloak realms need separate refresh tasks
-	hash := sha256.Sum256([]byte(providerURL))
+	hash := sha256.Sum256([]byte(t.trustID + providerURL))
 	taskName := "singleton-metadata-refresh-" + hex.EncodeToString(hash[:])[0:6]
 
 	// Create refresh function
@@ -1165,7 +1184,7 @@ func (t *TraefikOidc) attemptMetadataRecovery() {
 func createCaseInsensitiveStringMap(items []string) map[string]struct{} {
 	result := make(map[string]struct{})
 	for _, item := range items {
-		result[strings.ToLower(item)] = struct{}{}
+		result[lowerASCII(item)] = struct{}{}
 	}
 	return result
 }

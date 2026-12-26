@@ -80,6 +80,7 @@ func (c Config) configToMap() map[string]interface{} {
 	result["minimalHeaders"] = c.MinimalHeaders
 	result["stripAuthCookies"] = c.StripAuthCookies
 	result["cookiePath"] = c.CookiePath
+	result["hostOnlyCookies"] = c.HostOnlyCookies
 	result["enableBackchannelLogout"] = c.EnableBackchannelLogout
 	result["enableFrontchannelLogout"] = c.EnableFrontchannelLogout
 	result["tmbSessionURL"] = c.TMBSessionURL

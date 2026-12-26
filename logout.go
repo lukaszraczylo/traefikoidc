@@ -4,7 +4,6 @@
 package traefikoidc
 
 import (
-	"container/list"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -53,141 +52,124 @@ const (
 	// Should be at least as long as your session max age
 	sessionInvalidationTTL = 25 * time.Hour
 
-	// maxFrontchannelMarkers caps the sid markers the unauthenticated
-	// front-channel endpoint may keep in the shared invalidation cache, so
-	// a flood cannot LRU-evict signed backchannel and jti replay markers.
-	// Residual risk: an attacker with 1000 IPv4 addresses or IPv6 /48s can
-	// still hold many single-marker sources and displace other markers.
-	maxFrontchannelMarkers = 1000
+	// maxFrontchannelMarkers and maxFrontchannelMarkersPerSource cap the sid
+	// markers that anonymous front-channel requests may hold at once. A full
+	// quota refuses new markers and never removes one, so whoever fills it
+	// blocks anonymous front-channel logout until markers expire.
+	maxFrontchannelMarkers          = 10000
+	maxFrontchannelMarkersPerSource = 500
+
+	// maxSessionIDLength bounds the unauthenticated sid stored in a marker.
+	maxSessionIDLength = 512
+
+	// markerPruneInterval limits how often a full quota scans for expiry.
+	markerPruneInterval = time.Second
 
 	// markerIPv6PrefixBits groups IPv6 marker sources by /48, a common
 	// single-site allocation, so one site's many /64s count as one source.
 	markerIPv6PrefixBits = 48
 )
 
-// markerQuota tracks cache keys written on behalf of untrusted sources and
-// bounds their total. On overflow it evicts from the source holding the most
-// keys, so a flood only displaces its own markers. The zero value is ready
-// to use.
+// markerQuota bounds the marker keys written for untrusted sources. The zero
+// value is ready to use.
 type markerQuota struct {
-	held     map[string]*quotaSource // key -> holding source
-	bySrc    map[string]*quotaSource
-	byCount  map[int]*list.List // key count -> source names, earliest arrival first
-	maxCount int
-	mu       sync.Mutex
+	held      map[string]quotaEntry
+	bySrc     map[string]int
+	nextPrune time.Time
+	mu        sync.Mutex
 }
 
-type quotaSource struct {
-	name string
-	keys []string // FIFO, oldest first
-	elem *list.Element
+type quotaEntry struct {
+	expiresAt time.Time
+	source    string
 }
 
-// admit records key under source and returns the key to drop once more than
-// limit keys are held, or "" when none must go. Re-admitting a held key is a
-// no-op. The victim is the admitting source's oldest key when it already
-// holds the most keys, else the oldest key of the source that reached the
-// top count first. Arrival order, never map order or source names, breaks
-// ties, so a client cannot steer which neighbor loses a marker.
-func (q *markerQuota) admit(source, key string, limit int) string {
+// admit reports whether source may write key. A held key is always admitted.
+// The empty source has only the total cap.
+func (q *markerQuota) admit(source, key string, ttl time.Duration, perSource, total int) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.held == nil {
-		q.held = make(map[string]*quotaSource)
-		q.bySrc = make(map[string]*quotaSource)
-		q.byCount = make(map[int]*list.List)
+		q.held = make(map[string]quotaEntry)
+		q.bySrc = make(map[string]int)
 	}
-	if _, ok := q.held[key]; ok {
-		return ""
+	now := time.Now()
+	if e, ok := q.held[key]; ok {
+		e.expiresAt = now.Add(ttl)
+		q.held[key] = e
+		return true
 	}
-	src := q.bySrc[source]
-	if src == nil {
-		src = &quotaSource{name: source}
-		q.bySrc[source] = src
+	capped := source != ""
+	if (len(q.held) >= total || capped && q.bySrc[source] >= perSource) && !now.Before(q.nextPrune) {
+		q.nextPrune = now.Add(markerPruneInterval)
+		for k, e := range q.held {
+			if now.After(e.expiresAt) {
+				q.drop(k, e.source)
+			}
+		}
 	}
-	q.held[key] = src
-	src.keys = append(src.keys, key)
-	q.refile(src, len(src.keys)-1, len(src.keys))
-	if limit < 1 || len(q.held) <= limit {
-		return ""
+	if len(q.held) >= total || capped && q.bySrc[source] >= perSource {
+		return false
 	}
-
-	// Overflow implies at least two held keys, and refile keeps maxCount on
-	// a non-empty bucket. A source holding one key is never its own victim,
-	// so the front of the top bucket is another source in that case.
-	victim := src
-	if len(src.keys) < 2 || len(src.keys) < q.maxCount {
-		name, _ := q.byCount[q.maxCount].Front().Value.(string)
-		victim = q.bySrc[name]
-	}
-	evicted := victim.keys[0]
-	victim.keys = victim.keys[1:]
-	delete(q.held, evicted)
-	q.refile(victim, len(victim.keys)+1, len(victim.keys))
-	return evicted
+	q.held[key] = quotaEntry{expiresAt: now.Add(ttl), source: source}
+	q.bySrc[source]++
+	return true
 }
 
-// release stops tracking key without deleting it from the cache, so a
-// marker that a signed back-channel logout rewrote is never evicted on behalf
-// of the unauthenticated front-channel endpoint.
+// release stops counting key, once a signed logout token vouches for it.
 func (q *markerQuota) release(key string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	src, ok := q.held[key]
-	if !ok {
-		return
+	if e, ok := q.held[key]; ok {
+		q.drop(key, e.source)
 	}
+}
+
+func (q *markerQuota) drop(key, source string) {
 	delete(q.held, key)
-	for i := 0; i < len(src.keys); i++ {
-		if src.keys[i] != key {
-			continue
-		}
-		src.keys = append(append([]string(nil), src.keys[:i]...), src.keys[i+1:]...)
-		q.refile(src, len(src.keys)+1, len(src.keys))
-		return
+	q.bySrc[source]--
+	if q.bySrc[source] <= 0 {
+		delete(q.bySrc, source)
 	}
 }
 
-// refile moves src from the oldCount bucket to the newCount bucket (0 means
-// gone) and keeps maxCount at the highest non-empty bucket. oldCount is read
-// only when src is already filed.
-func (q *markerQuota) refile(src *quotaSource, oldCount, newCount int) {
-	if src.elem != nil {
-		bucket := q.byCount[oldCount]
-		bucket.Remove(src.elem)
-		if bucket.Len() == 0 {
-			delete(q.byCount, oldCount)
-		}
-		src.elem = nil
-	}
-	if newCount == 0 {
-		delete(q.bySrc, src.name)
-	} else {
-		bucket := q.byCount[newCount]
-		if bucket == nil {
-			bucket = list.New()
-			q.byCount[newCount] = bucket
-		}
-		src.elem = bucket.PushBack(src.name)
-	}
-	if newCount > q.maxCount {
-		q.maxCount = newCount
-	}
-	for q.maxCount > 0 && q.byCount[q.maxCount] == nil {
-		q.maxCount--
-	}
+// untrustedMarkerStore is a marker cache that meters anonymous writes. The
+// quota lives with the cache, which every route shares.
+type untrustedMarkerStore interface {
+	AdmitUntrusted(source, key string, ttl time.Duration) bool
+	ReleaseUntrusted(key string)
 }
 
-func (q *markerQuota) len() int {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return len(q.held)
+// frontchannelAllowed reports whether req may write the marker for sid. A
+// session cookie for that sid proves the logout and needs no quota.
+func (t *TraefikOidc) frontchannelAllowed(req *http.Request, sid string) bool {
+	store, ok := t.sessionInvalidationCache.(untrustedMarkerStore)
+	if !ok || t.cookieHoldsSID(req, sid) {
+		return true
+	}
+	// Without trustedProxies, or when the address is a proxy itself, one
+	// address can stand for every user, so it gets no cap of its own.
+	source := ""
+	if t.trustedProxies != nil {
+		if ip, isProxy := resolveClientSource(req, t.trustedProxies); !isProxy {
+			source = prefixKey(ip, markerIPv6PrefixBits)
+		}
+	}
+	return store.AdmitUntrusted(source,
+		t.buildSessionInvalidationKey("sid", sid), t.invalidationTTL())
 }
 
-func (q *markerQuota) sources() int {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return len(q.bySrc)
+func (t *TraefikOidc) cookieHoldsSID(req *http.Request, sid string) bool {
+	if !t.hasSessionCookie(req) {
+		return false
+	}
+	session, err := t.sessionManager.GetSession(req)
+	if err != nil {
+		return false
+	}
+	defer session.returnToPoolSafely()
+	held, _, _ := t.extractSessionInfo(session.GetIDToken())
+	return held == sid
 }
 
 // LogoutTokenClaims represents the claims in an OIDC logout token
@@ -264,7 +246,9 @@ func (t *TraefikOidc) handleBackchannelLogout(rw http.ResponseWriter, req *http.
 		return
 	}
 	if claims.SessionID != "" {
-		t.frontchannelMarkers.release(t.buildSessionInvalidationKey("sid", claims.SessionID))
+		if store, ok := t.sessionInvalidationCache.(untrustedMarkerStore); ok {
+			store.ReleaseUntrusted(t.buildSessionInvalidationKey("sid", claims.SessionID))
+		}
 	}
 
 	t.logger.Infof("Backchannel logout: successfully invalidated session (sid=%s, sub=%s)",
@@ -324,16 +308,23 @@ func (t *TraefikOidc) handleFrontchannelLogout(rw http.ResponseWriter, req *http
 		return
 	}
 
+	if len(sid) > maxSessionIDLength {
+		t.logger.Error("Front-channel logout: sid parameter too long")
+		http.Error(rw, "Invalid sid", http.StatusBadRequest)
+		return
+	}
+
+	if !t.frontchannelAllowed(req, sid) {
+		t.logger.Error("Front-channel logout: marker quota full, logout not recorded")
+		http.Error(rw, "Logout not recorded", http.StatusServiceUnavailable)
+		return
+	}
+
 	// Invalidate the session
 	if err := t.invalidateSession(sid, ""); err != nil {
 		t.logger.Errorf("Front-channel logout: failed to invalidate session: %v", err)
 		http.Error(rw, "Failed to invalidate session", http.StatusInternalServerError)
 		return
-	}
-
-	clientIP, _ := resolveClientSource(req, t.trustedProxies)
-	if evicted := t.frontchannelMarkers.admit(prefixKey(clientIP, markerIPv6PrefixBits), t.buildSessionInvalidationKey("sid", sid), maxFrontchannelMarkers); evicted != "" {
-		t.sessionInvalidationCache.Delete(evicted)
 	}
 
 	t.logger.Infof("Front-channel logout: successfully invalidated session (sid=%s)", sid)
@@ -485,7 +476,13 @@ func (t *TraefikOidc) checkAndMarkLogoutJTIProcessed(jti string, issuedAt int64)
 	if jti == "" || t.sessionInvalidationCache == nil {
 		return nil
 	}
-	key := t.buildSessionInvalidationKey("jti", jti)
+	keys := t.invalidationLookupKeys("jti", jti)
+	key := keys[0]
+	if len(keys) > 1 {
+		if _, found := t.sessionInvalidationCache.Get(keys[1]); found {
+			return fmt.Errorf("logout token replay: jti %s already processed", jti)
+		}
+	}
 
 	if atomicCache, ok := t.sessionInvalidationCache.(AtomicSetIfAbsentCache); ok {
 		claimed, err := atomicCache.SetIfAbsent(key, issuedAt, sessionInvalidationTTL)
@@ -620,15 +617,7 @@ func (t *TraefikOidc) invalidateSession(sid, sub string) error {
 
 	now := time.Now().Unix()
 
-	// The default 25h invalidation lives longer than the default 24h
-	// session, but a configured sessionMaxAge longer than 25h would let
-	// the invalidation expire while a still-valid old cookie survives, so a
-	// replayed dead cookie is accepted again. Derive the TTL from the
-	// session's actual max age (with margin) when it exceeds the default.
-	ttl := sessionInvalidationTTL
-	if t.sessionManager != nil && t.sessionManager.sessionMaxAge > ttl {
-		ttl = t.sessionManager.sessionMaxAge + time.Hour
-	}
+	ttl := t.invalidationTTL()
 
 	// Store by session ID
 	if sid != "" {
@@ -645,6 +634,15 @@ func (t *TraefikOidc) invalidateSession(sid, sub string) error {
 	}
 
 	return nil
+}
+
+// invalidationTTL outlives the longest session: a marker that expires first
+// lets an old cookie work again.
+func (t *TraefikOidc) invalidationTTL() time.Duration {
+	if t.sessionManager != nil && t.sessionManager.sessionMaxAge >= sessionInvalidationTTL {
+		return t.sessionManager.sessionMaxAge + time.Hour
+	}
+	return sessionInvalidationTTL
 }
 
 // isSessionInvalidated checks if a session has been invalidated via backchannel
@@ -689,35 +687,29 @@ func (t *TraefikOidc) isSessionInvalidated(sid, sub string, sessionCreatedAt tim
 	sessionCreatedAtSec := sessionCreatedAt.Truncate(time.Second)
 
 	// Check by session ID first (more specific)
-	if sid != "" {
-		key := t.buildSessionInvalidationKey("sid", sid)
-		if val, found := t.sessionInvalidationCache.Get(key); found {
-			if invalidatedAt, ok := sessionInvalidationTime(val); ok {
-				// Session was invalidated at or after it was created
-				invalidationTime := time.Unix(invalidatedAt, 0)
-				if !invalidationTime.Before(sessionCreatedAtSec) {
-					t.logger.Debugf("Session invalidated by sid: %s", sid)
-					return true
-				}
-			}
-		}
+	if sid != "" && t.invalidatedSince("sid", sid, sessionCreatedAtSec) {
+		t.logger.Debugf("Session invalidated by sid: %s", sid)
+		return true
 	}
 
 	// Check by subject (all sessions for this user)
-	if sub != "" {
-		key := t.buildSessionInvalidationKey("sub", sub)
+	if sub != "" && t.invalidatedSince("sub", sub, sessionCreatedAtSec) {
+		t.logger.Debugf("Session invalidated by sub: %s", sub)
+		return true
+	}
+
+	return false
+}
+
+// invalidatedSince reports whether a marker was written at or after createdAt.
+func (t *TraefikOidc) invalidatedSince(keyType, value string, createdAt time.Time) bool {
+	for _, key := range t.invalidationLookupKeys(keyType, value) {
 		if val, found := t.sessionInvalidationCache.Get(key); found {
-			if invalidatedAt, ok := sessionInvalidationTime(val); ok {
-				// Sessions for this subject created at or before invalidation are invalid
-				invalidationTime := time.Unix(invalidatedAt, 0)
-				if !invalidationTime.Before(sessionCreatedAtSec) {
-					t.logger.Debugf("Session invalidated by sub: %s", sub)
-					return true
-				}
+			if invalidatedAt, ok := sessionInvalidationTime(val); ok && !time.Unix(invalidatedAt, 0).Before(createdAt) {
+				return true
 			}
 		}
 	}
-
 	return false
 }
 
@@ -725,45 +717,71 @@ func (t *TraefikOidc) isSessionInvalidated(sid, sub string, sessionCreatedAt tim
 func (t *TraefikOidc) buildSessionInvalidationKey(keyType, value string) string {
 	// sub, sid and jti are unique only within an issuer; the cache is shared by
 	// every instance, so scope the key to this instance's provider and client.
+	// The audience is not part of the scope: a sibling route can use another one.
 	if ns := t.tokenCache.Namespace(); ns != "" {
-		return fmt.Sprintf("session_invalidation:%s|%s:%s", ns, keyType, value)
+		// The client takes the audience position, so an instance with the
+		// default audience has the same key as in earlier releases.
+		scope := ns[:strings.LastIndexByte(ns, '|')]
+		client := scope[strings.LastIndexByte(scope, '|')+1:]
+		return fmt.Sprintf("session_invalidation:%s|%s|%s:%s", scope, client, keyType, value)
 	}
 	return fmt.Sprintf("session_invalidation:%s:%s", keyType, value)
 }
 
-// sessionCreatedAtForInvalidation returns the session creation time to use
-// for the backchannel/front-channel logout invalidation check. It prefers
-// the ID token's iat claim; when iat is absent, it falls back to the
-// session's own created_at (recorded at login) rather than time.Now().
-// Using time.Now() here meant a session whose ID token lacks iat was
-// always treated as created "now" (after any logout), so invalidation
-// never matched and IdP-initiated logout silently had no effect (R98).
+// invalidationLookupKeys adds the audience-scoped key that earlier releases
+// write.
+func (t *TraefikOidc) invalidationLookupKeys(keyType, value string) []string {
+	key := t.buildSessionInvalidationKey(keyType, value)
+	if ns := t.tokenCache.Namespace(); ns != "" {
+		if old := fmt.Sprintf("session_invalidation:%s|%s:%s", ns, keyType, value); old != key {
+			return []string{key, old}
+		}
+	}
+	return []string{key}
+}
+
+// sessionCreatedAtForInvalidation returns the login time to compare with IdP
+// logout records. It prefers the session's created_at, which refresh keeps: a
+// refreshed ID token has a new iat that postdates the logout. The iat is the
+// fallback for a session without created_at.
 func (t *TraefikOidc) sessionCreatedAtForInvalidation(idToken string, session *SessionData) time.Time {
+	if ca := session.getCreatedAtUnsafe(); ca > 0 {
+		return time.Unix(ca, 0)
+	}
 	if jwt, err := parseJWT(idToken); err == nil {
 		if iat, ok := jwt.Claims["iat"].(float64); ok {
 			return time.Unix(int64(iat), 0)
 		}
 	}
-	if ca := session.getCreatedAtUnsafe(); ca > 0 {
-		return time.Unix(ca, 0)
-	}
 	return time.Time{} // zero: treated as invalidated -> safe re-auth
 }
 
-// invalidationInputs returns sid, sub and the creation time for the IdP-logout
-// check from one parseJWT call, with the same results as extractSessionInfo
-// and sessionCreatedAtForInvalidation called separately.
+// invalidationInputs returns sid, sub and the login time for the IdP-logout
+// check, with the same results as extractSessionInfo and
+// sessionCreatedAtForInvalidation called separately.
 func (t *TraefikOidc) invalidationInputs(idToken string, session *SessionData) (sid, sub string, createdAt time.Time) {
+	createdAt = t.sessionCreatedAtForInvalidation(idToken, session)
 	jwt, err := parseJWT(idToken)
 	if err != nil {
-		return "", "", t.sessionCreatedAtForInvalidation("", session)
+		return "", "", createdAt
 	}
 	sid, _ = jwt.Claims["sid"].(string)
 	sub, _ = jwt.Claims["sub"].(string)
-	if iat, ok := jwt.Claims["iat"].(float64); ok {
-		return sid, sub, time.Unix(int64(iat), 0)
+	return sid, sub, createdAt
+}
+
+// loggedOutByIdP reports whether back-channel or front-channel logout covers
+// the session.
+func (t *TraefikOidc) loggedOutByIdP(session *SessionData) bool {
+	if !t.enableBackchannelLogout && !t.enableFrontchannelLogout {
+		return false
 	}
-	return sid, sub, t.sessionCreatedAtForInvalidation("", session)
+	idToken := session.GetIDToken()
+	if idToken == "" {
+		return false
+	}
+	sid, sub, createdAt := t.invalidationInputs(idToken, session)
+	return t.isSessionInvalidated(sid, sub, createdAt)
 }
 
 // extractSessionInfo extracts sid and sub from an ID token for session tracking

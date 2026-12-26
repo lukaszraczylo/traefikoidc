@@ -5,12 +5,15 @@ package traefikoidc
 
 import (
 	"context"
+	"crypto/elliptic"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -127,10 +130,6 @@ func (t *TraefikOidc) verifyTokenWithOpts(token string) error {
 		}
 	}
 
-	if !t.limiter.Allow() {
-		return fmt.Errorf("%w", ErrRateLimitExceeded)
-	}
-
 	jwt := parsedJWT
 
 	if err := t.VerifyJWTSignatureAndClaims(jwt, token); err != nil {
@@ -138,6 +137,12 @@ func (t *TraefikOidc) verifyTokenWithOpts(token string) error {
 			t.safeLogErrorf("%s token verification failed: %v", tokenType, err)
 		}
 		return err
+	}
+
+	// Charged after verification: the limiter is shared, so a token that fails
+	// must not spend it.
+	if !t.limiter.Allow() {
+		return fmt.Errorf("%w", ErrRateLimitExceeded)
 	}
 
 	t.cacheVerifiedToken(token, jwt.Claims)
@@ -223,7 +228,7 @@ func (t *TraefikOidc) detectTokenType(jwt *JWT, token string) bool {
 	// access token from the same issuer) would otherwise collide on the cache
 	// key and be mis-classified.
 	sum := sha256.Sum256([]byte(token))
-	cacheKey := t.instanceCacheKey(hex.EncodeToString(sum[:]))
+	cacheKey := t.verdictKey(hex.EncodeToString(sum[:]))
 
 	// Snapshot clientID under metadataMu: DCR rewrites it at runtime (R137).
 	clientID, _, _, _, _ := t.clientCredentials()
@@ -491,6 +496,14 @@ func (t *TraefikOidc) refreshToken(rw http.ResponseWriter, req *http.Request, se
 		return false
 	}
 
+	// A logout must not be undone by a provider that still honors the token.
+	// The IdP check must run first: the refresh replaces the sid and sub source.
+	if t.isTokenBlacklisted(initialRefreshToken) || t.sessionRejected(session) || t.loggedOutByIdP(session) {
+		t.logger.Info("Refusing to refresh a logged-out or foreign session")
+		t.discardSession(rw, req, session)
+		return false
+	}
+
 	if t.isGoogleProvider() {
 		t.logger.Debug("Google OIDC provider detected for token refresh operation")
 	} else if t.isAzureProvider() {
@@ -508,21 +521,7 @@ func (t *TraefikOidc) refreshToken(rw http.ResponseWriter, req *http.Request, se
 		errMsg := err.Error()
 		if strings.Contains(errMsg, "invalid_grant") || strings.Contains(errMsg, "token expired") {
 			t.logger.Debug("Refresh token expired or revoked: %v", err)
-			// Clear all tokens and authentication state when refresh token is invalid
-			if err := session.SetAuthenticated(false); err != nil {
-				t.logger.Errorf("Failed to set authenticated to false: %v", err)
-			}
-			session.SetRefreshToken("")
-			session.SetAccessToken("")
-			session.SetIDToken("")
-			session.SetUserIdentifier("")
-			// Clear CSRF tokens as well to prevent any replay attacks
-			session.SetCSRF("")
-			session.SetNonce("")
-			session.SetCodeVerifier("")
-			if err = session.Save(req, rw); err != nil {
-				t.logger.Errorf("Failed to clear session after invalid refresh token: %v", err)
-			}
+			t.discardSession(rw, req, session)
 		} else if strings.Contains(errMsg, "invalid_client") {
 			t.logger.Errorf("Client credentials rejected: %v - check client_id and client_secret configuration", err)
 		} else if t.isGoogleProvider() && strings.Contains(errMsg, "invalid_request") {
@@ -655,6 +654,24 @@ func (t *TraefikOidc) refreshToken(rw http.ResponseWriter, req *http.Request, se
 	return true
 }
 
+// discardSession removes every token and the authentication state.
+func (t *TraefikOidc) discardSession(rw http.ResponseWriter, req *http.Request, session *SessionData) {
+	if err := session.SetAuthenticated(false); err != nil {
+		t.logger.Errorf("Failed to set authenticated to false: %v", err)
+	}
+	session.SetRefreshToken("")
+	session.SetAccessToken("")
+	session.SetIDToken("")
+	session.SetUserIdentifier("")
+	// Clear CSRF tokens as well to prevent any replay attacks
+	session.SetCSRF("")
+	session.SetNonce("")
+	session.SetCodeVerifier("")
+	if err := session.Save(req, rw); err != nil {
+		t.logger.Errorf("Failed to clear session: %v", err)
+	}
+}
+
 // coordinatedTokenRefresh routes a refresh-token grant through the
 // RefreshCoordinator so that concurrent requests sharing the same refresh
 // token coalesce into a single upstream call. This prevents the thundering
@@ -730,41 +747,18 @@ func (t *TraefikOidc) lookupCachedRefreshResult(sessionID string) (*TokenRespons
 	if t.refreshResultCache == nil {
 		return nil, false
 	}
-	v, ok := t.refreshResultCache.Get(t.instanceCacheKey(refreshResultCacheKey(sessionID)))
-	if !ok || v == nil {
+	key := t.verdictKey(refreshResultCacheKey(sessionID))
+	v, ok := t.refreshResultCache.Get(key)
+	if !ok {
 		return nil, false
 	}
-	// Cross-backend decode (R159): UniversalCache stores the value locally
-	// as the raw *TokenResponse (stored by cacheRefreshResult) but
-	// serializes it to JSON for any shared backend (e.g. Redis) via
-	// deserialize, which unmarshals into a generic map. The old code only
-	// ever type-asserted *TokenResponse, so every backend read — the
-	// entire cross-replica path — failed the assert and returned nil,
-	// making the advertised refresh dedup silently inert (each replica
-	// still POSTed the refresh token). Normalize any serialized form back
-	// to *TokenResponse.
+	// Only this process can put a *TokenResponse here. Anything read from a
+	// shared backend must carry this deployment's seal.
 	switch val := v.(type) {
 	case *TokenResponse:
 		return val, true
-	case map[string]interface{}, []byte, string:
-		var raw []byte
-		switch tv := v.(type) {
-		case []byte:
-			raw = tv
-		case string:
-			raw = []byte(tv)
-		default:
-			b, err := json.Marshal(v)
-			if err != nil {
-				return nil, false
-			}
-			raw = b
-		}
-		var tr TokenResponse
-		if err := json.Unmarshal(raw, &tr); err != nil {
-			return nil, false
-		}
-		return &tr, true
+	case string:
+		return openRefreshResult(t.refreshSealKey, key, val)
 	}
 	return nil, false
 }
@@ -777,7 +771,17 @@ func (t *TraefikOidc) cacheRefreshResult(sessionID string, resp *TokenResponse) 
 	if t.refreshResultCache == nil || resp == nil {
 		return
 	}
-	t.refreshResultCache.Set(t.instanceCacheKey(refreshResultCacheKey(sessionID)), resp, refreshResultCacheTTL)
+	key := t.verdictKey(refreshResultCacheKey(sessionID))
+	if len(t.refreshSealKey) == 0 {
+		t.refreshResultCache.Set(key, resp, refreshResultCacheTTL)
+		return
+	}
+	sealed, err := sealRefreshResult(t.refreshSealKey, key, resp)
+	if err != nil {
+		t.logger.Errorf("Failed to seal refresh result: %v", err)
+		return
+	}
+	t.refreshResultCache.Set(key, sealed, refreshResultCacheTTL)
 }
 
 // instanceCacheKey scopes a key in a cache shared by every instance to this
@@ -789,14 +793,82 @@ func (t *TraefikOidc) instanceCacheKey(key string) string {
 	return key
 }
 
-// isTokenBlacklisted checks the bare raw-token key. A raw token string is
-// globally unique, and replicas running an older build read only the bare key.
+// verdictKey is instanceCacheKey for results that depend on the TLS trust.
+// Revocations use instanceCacheKey, so every trust setting honors them.
+func (t *TraefikOidc) verdictKey(key string) string {
+	return t.trustID + t.instanceCacheKey(key)
+}
+
+// isTokenBlacklisted checks the signed content, which every signature text of
+// one JWT shares, then the raw token that older builds write.
 func (t *TraefikOidc) isTokenBlacklisted(token string) bool {
 	if t.tokenBlacklist == nil {
 		return false
 	}
-	b, ok := t.tokenBlacklist.Get(token)
-	return ok && b != nil
+	for _, key := range revocationLookupKeys(token) {
+		if b, ok := t.tokenBlacklist.Get(key); ok && b != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// signedContentKey names a JWT by its header and payload. It is "" for other
+// tokens: an opaque format can share its first two parts between tokens.
+func signedContentKey(token string) string {
+	if !strings.HasPrefix(token, "ey") || strings.Count(token, ".") != 2 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token[:strings.LastIndexByte(token, '.')]))
+	return "jws:" + hex.EncodeToString(sum[:])
+}
+
+// revocationLookupKeys lists the names a revocation of token can have. A record
+// of an older build holds one raw spelling, so the canonical signature text and
+// the second ECDSA signature are names too.
+func revocationLookupKeys(token string) []string {
+	signed := signedContentKey(token)
+	if signed == "" {
+		return []string{token}
+	}
+	keys := []string{signed, token}
+	cut := strings.LastIndexByte(token, '.') + 1
+	sig, err := base64.RawURLEncoding.DecodeString(token[cut:])
+	if err != nil {
+		return keys
+	}
+	if canonical := token[:cut] + base64.RawURLEncoding.EncodeToString(sig); canonical != token {
+		keys = append(keys, canonical)
+	}
+	if twin := negatedECDSASignature(sig); twin != nil {
+		keys = append(keys, token[:cut]+base64.RawURLEncoding.EncodeToString(twin))
+	}
+	return keys
+}
+
+// negatedECDSASignature returns (r, n-s) for an ES256, ES384 or ES512
+// signature, and nil for other lengths. RSA signatures are longer.
+func negatedECDSASignature(sig []byte) []byte {
+	var curve elliptic.Curve
+	switch len(sig) {
+	case 64:
+		curve = elliptic.P256()
+	case 96:
+		curve = elliptic.P384()
+	case 132:
+		curve = elliptic.P521()
+	default:
+		return nil
+	}
+	half := len(sig) / 2
+	s := new(big.Int).Sub(curve.Params().N, new(big.Int).SetBytes(sig[half:]))
+	if s.Sign() <= 0 {
+		return nil
+	}
+	out := make([]byte, len(sig))
+	copy(out, sig[:half])
+	s.FillBytes(out[half:])
+	return out
 }
 
 // isJTIBlacklisted checks the instance-scoped jti key, then the legacy bare
@@ -825,12 +897,8 @@ func refreshResultCacheKey(sessionID string) string {
 // a stale entry never re-supplies a token after the IdP has already moved on.
 const refreshResultCacheTTL = 5 * time.Second
 
-// RevokeToken revokes a token locally by adding it to the blacklist cache.
-// It removes the token from the verification cache and adds both the token
-// and its JTI (if present) to the blacklist to prevent future use.
-// Parameters:
-//   - token: The raw token string to revoke locally.
-func (t *TraefikOidc) RevokeToken(token string) {
+// dropCachedVerdicts forgets what was cached about token.
+func (t *TraefikOidc) dropCachedVerdicts(token string) {
 	t.tokenCache.Delete(token)
 
 	// Evict any cached positive introspection result so a revoked OPAQUE
@@ -841,6 +909,14 @@ func (t *TraefikOidc) RevokeToken(token string) {
 	if t.introspectionCache != nil {
 		t.introspectionCache.Delete(t.introspectionKey(token))
 	}
+}
+
+// RevokeToken revokes a token locally. A JWT is recorded by its signed content
+// and its jti, any other token by its text.
+// Parameters:
+//   - token: The raw token string to revoke locally.
+func (t *TraefikOidc) RevokeToken(token string) {
+	t.dropCachedVerdicts(token)
 
 	d := blacklistDuration(token)
 
@@ -854,7 +930,11 @@ func (t *TraefikOidc) RevokeToken(token string) {
 	}
 
 	if t.tokenBlacklist != nil {
-		t.tokenBlacklist.Set(token, true, d)
+		name := signedContentKey(token)
+		if name == "" {
+			name = token
+		}
+		t.tokenBlacklist.Set(name, true, d)
 		t.logger.Debugf("Locally revoked token (added to blacklist)")
 	}
 }

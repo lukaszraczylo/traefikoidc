@@ -180,6 +180,7 @@ func (t *TraefikOidc) exchangeTokens(ctx context.Context, grantType string, code
 			},
 			Jar: jar,
 		}
+		client = t.guardRedirects(client)
 	}
 
 	// Read tokenURL with RLock — needed as audience for private_key_jwt (RFC 7523 §3).
@@ -325,6 +326,8 @@ type TokenCache struct {
 	// ns scopes entries to one middleware instance (issuer|client|audience)
 	// so a verdict cached by one instance cannot satisfy another.
 	ns atomic.Value
+	// trust prefixes the keys, see tlsTrustID. Set before the first use.
+	trust string
 	// cache is the underlying universal cache implementation
 	cache *UniversalCache
 }
@@ -348,9 +351,9 @@ func (tc *TokenCache) Namespace() string {
 
 func (tc *TokenCache) key(token string) string {
 	if ns, _ := tc.ns.Load().(string); ns != "" {
-		return "t-" + ns + "|" + token
+		return "t-" + tc.trust + ns + "|" + token
 	}
-	return "t-" + token
+	return "t-" + tc.trust + token
 }
 
 // NewTokenCache creates and initializes a new TokenCache.
@@ -468,6 +471,13 @@ func createStringMap(keys []string) map[string]struct{} {
 // It handles potential errors during session retrieval or clearing.
 func (t *TraefikOidc) handleLogout(rw http.ResponseWriter, req *http.Request) {
 	t.logger.Debug("Processing logout request")
+	// SameSite=Lax cookies travel with a top-level GET from another site, so
+	// any page could end the session. A request without the header passes.
+	if req.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		t.logger.Infof("Refused a cross-site logout request")
+		t.sendErrorResponse(rw, req, "Cross-site logout request refused. Open the logout link from this application.", http.StatusForbidden)
+		return
+	}
 	session, err := t.sessionManager.GetSession(req)
 	if err != nil {
 		t.logger.Errorf("Error getting session: %v", err)
@@ -485,20 +495,15 @@ func (t *TraefikOidc) handleLogout(rw http.ResponseWriter, req *http.Request) {
 	// the browser cannot spoof it on this logout request (FIX-07).
 	trustedOrigin := trustedOriginFromRedirectURL(session.GetRedirectURL())
 
+	// Revoke the tokens so a copy taken before logout (e.g. a bearer mode access
+	// token) cannot be reused until it expires. Before Clear, which wipes the
+	// login id and user.
+	t.recordLogout(session, []string{accessToken, idToken, refreshToken})
+
 	if err := session.Clear(req, rw); err != nil {
 		t.logger.Errorf("Error clearing session: %v", err)
 		http.Error(rw, "Session error", http.StatusInternalServerError)
 		return
-	}
-
-	// Blacklist the session's tokens so a token captured before logout (e.g. a
-	// bearer mode access token) cannot be reused until its natural expiry.
-	// RevokeToken is a no-op-safe local blacklist (guards nil) and skips
-	// empty values.
-	for _, tok := range []string{accessToken, idToken, refreshToken} {
-		if tok != "" {
-			t.RevokeToken(tok)
-		}
 	}
 
 	// Best-effort provider-side revocation (single logout): the local

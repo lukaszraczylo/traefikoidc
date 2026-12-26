@@ -56,11 +56,16 @@ func TestR179_CallbackRateLimitReturns429(t *testing.T) {
 		"iss": "https://test-issuer.com",
 		"aud": "test-client-id",
 		"exp": time.Now().Add(time.Hour).Unix(),
+		"iat": time.Now().Unix(),
 		"sub": "test-subject",
 	})
 	if err != nil {
 		t.Fatalf("createTestJWT: %v", err)
 	}
+	// The limiter is charged only for a token that verifies.
+	oidc.jwkCache, oidc.jwksURL, oidc.tokenCache = ts.tOidc.jwkCache, ts.tOidc.jwksURL, ts.tOidc.tokenCache
+	oidc.issuerURL, oidc.clientID, oidc.audience = "https://test-issuer.com", "test-client-id", "test-client-id"
+
 	oidc.tokenExchanger = &EnhancedMockTokenExchanger{
 		ExchangeResponse: &TokenResponse{AccessToken: "at", IDToken: idToken},
 	}

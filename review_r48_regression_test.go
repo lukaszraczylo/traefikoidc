@@ -28,6 +28,7 @@ func TestApplyBypassUserHeaders_SanitizesIdentifier(t *testing.T) {
 		t.Fatalf("SetAuthenticated: %v", err)
 	}
 	session.SetUserIdentifier("user\nX-Injected: yes")
+	session.SetIDToken(tokenWithGroups(t, map[string]interface{}{"sub": "user"}))
 	if err := session.Save(base, baseRec); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -37,10 +38,10 @@ func TestApplyBypassUserHeaders_SanitizesIdentifier(t *testing.T) {
 		req.AddCookie(c)
 	}
 
-	oidc := &TraefikOidc{
+	oidc := trustSessionTokens(&TraefikOidc{
 		sessionManager: sm,
 		logger:         NewLogger("debug"),
-	}
+	})
 
 	if ok, _ := oidc.applyBypassUserHeaders(httptest.NewRecorder(), req, "test"); !ok {
 		t.Fatalf("applyBypassUserHeaders returned false; bypass should be honored")
@@ -69,6 +70,7 @@ func TestApplyBypassUserHeaders_KeepsCleanIdentifier(t *testing.T) {
 		t.Fatalf("SetAuthenticated: %v", err)
 	}
 	session.SetUserIdentifier("  user@company.com  ")
+	session.SetIDToken(tokenWithGroups(t, map[string]interface{}{"sub": "user"}))
 	if err := session.Save(base, baseRec); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -78,10 +80,10 @@ func TestApplyBypassUserHeaders_KeepsCleanIdentifier(t *testing.T) {
 		req.AddCookie(c)
 	}
 
-	oidc := &TraefikOidc{
+	oidc := trustSessionTokens(&TraefikOidc{
 		sessionManager: sm,
 		logger:         NewLogger("debug"),
-	}
+	})
 
 	if ok, _ := oidc.applyBypassUserHeaders(httptest.NewRecorder(), req, "test"); !ok {
 		t.Fatalf("applyBypassUserHeaders returned false; bypass should be honored")

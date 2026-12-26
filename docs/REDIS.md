@@ -321,7 +321,7 @@ The plugin automatically sets TTLs based on token lifetimes:
 ```bash
 # Recommended Redis settings for cache
 maxmemory 512mb
-maxmemory-policy allkeys-lru  # Evict least recently used
+maxmemory-policy noeviction    # never drop a live revocation
 
 # For cache data, disable persistence for better performance
 save ""
@@ -429,7 +429,7 @@ The plugin provides health information including:
 1. Configure eviction policy:
    ```bash
    CONFIG SET maxmemory 512mb
-   CONFIG SET maxmemory-policy allkeys-lru
+   CONFIG SET maxmemory-policy noeviction
    ```
 2. Review key count: `redis-cli DBSIZE`
 3. Check for large keys: `redis-cli --bigkeys`
@@ -500,6 +500,22 @@ If issues occur:
 - Enable TLS for production deployments
 - Use network segmentation (private subnets)
 - Rotate Redis passwords regularly
+
+#### What Redis holds
+
+- Revocation and introspection keys are SHA-256 digests, never raw tokens.
+- Verified token claims and provider metadata are not stored in Redis. Each
+  replica verifies a token and fetches discovery metadata itself.
+- The shared refresh result is encrypted and authenticated with a key from
+  `sessionEncryptionKey`. Replicas that share it need the same key.
+
+During a rolling upgrade from a release that used raw tokens as key names, new
+replicas read the revocations of old replicas, with a delay of up to 30
+seconds. Old replicas do not see the revocations of new replicas. Finish the
+rollout quickly.
+
+Set `maxmemory-policy noeviction` on the Redis that holds revocations. Other
+policies can remove a live revocation when memory is full.
 
 ### High Availability
 
