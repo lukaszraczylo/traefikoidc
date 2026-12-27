@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A stale session cookie no longer locks a user out.** A cookie that the
+  plugin could not decode made the session save fail, so the login callback
+  returned 500 until the cookie expired. The save now overwrites that cookie.
+  If a stale cookie and a valid cookie have the same name, the plugin reads the
+  valid one. With `hostOnlyCookies`, a repeated name is still rejected. Unused
+  chunk cookies that the plugin cannot decode stay until they expire, so forged
+  cookies cannot inflate the response.
+
 ### Security
 
 - **Introspection rejects other token kinds.** A refresh token or ID token that

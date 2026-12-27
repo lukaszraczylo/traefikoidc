@@ -1034,6 +1034,77 @@ func (sm *SessionManager) hasDuplicateCookie(req *http.Request) bool {
 	return false
 }
 
+// writableSession returns the session for a cookie that is about to be written
+// or expired. gorilla returns an empty session together with a decode error, and
+// that empty session overwrites the bad cookie. It is nil only for a bad name.
+func (sm *SessionManager) writableSession(r *http.Request, name string) (*sessions.Session, error) {
+	session, err := sm.store.Get(r, name)
+	if session == nil {
+		return nil, err
+	}
+	if err != nil {
+		sm.logger.Debugf("Replacing undecodable cookie %s: %v", name, err)
+	}
+	return session, nil
+}
+
+// maxDuplicateDecodes bounds the decryption work a forged Cookie header can cause.
+const maxDuplicateDecodes = 64
+
+// decodes reports whether value is a cookie this manager sealed under name.
+func (sm *SessionManager) decodes(name, value string) bool {
+	probe := &http.Request{Header: http.Header{}}
+	probe.AddCookie(&http.Cookie{Name: name, Value: value}) // #nosec G124 -- request cookie, never sent
+	session, err := sm.store.New(probe, name)
+	return err == nil && !session.IsNew
+}
+
+// dropShadowingCookies removes undecodable session cookies that share a name
+// with a decodable one. The store reads only the first cookie of a name, and a
+// cookie of another Domain or Path cannot be overwritten.
+func (sm *SessionManager) dropShadowingCookies(r *http.Request) {
+	var pairs []string
+	for _, line := range r.Header.Values("Cookie") {
+		for _, pair := range strings.Split(line, ";") {
+			if pair = strings.TrimSpace(pair); pair != "" {
+				pairs = append(pairs, pair)
+			}
+		}
+	}
+
+	count := map[string]int{}
+	for _, pair := range pairs {
+		name, _, _ := strings.Cut(pair, "=")
+		count[name]++
+	}
+
+	valid := make([]bool, len(pairs))
+	recovered := map[string]bool{}
+	budget := maxDuplicateDecodes
+	for i, pair := range pairs {
+		name, value, _ := strings.Cut(pair, "=")
+		if count[name] < 2 || !strings.HasPrefix(name, sm.cookiePrefix) || budget == 0 {
+			continue
+		}
+		budget--
+		if sm.decodes(name, strings.Trim(value, `"`)) {
+			valid[i], recovered[name] = true, true
+		}
+	}
+	if len(recovered) == 0 {
+		return
+	}
+
+	kept := make([]string, 0, len(pairs))
+	for i, pair := range pairs {
+		name, _, _ := strings.Cut(pair, "=")
+		if !recovered[name] || valid[i] {
+			kept = append(kept, pair)
+		}
+	}
+	r.Header.Set("Cookie", strings.Join(kept, "; "))
+}
+
 // removeCookies drops the cookies whose names start with prefix from req.
 func removeCookies(req *http.Request, prefix string) {
 	cookies := req.Cookies()
@@ -1197,9 +1268,13 @@ func (sm *SessionManager) GetSession(r *http.Request) (*SessionData, error) {
 	// A browser holds one "__Host-" cookie per name, so a repeat is forged.
 	// Without that guarantee a rejection could loop: a login cannot delete a
 	// cookie that another Domain or Path set.
-	if sm.hostOnly && sm.hasDuplicateCookie(r) {
-		sm.logger.Info("Ignoring session cookies: a cookie name occurs more than once")
-		removeCookies(r, sm.cookiePrefix)
+	if sm.hasDuplicateCookie(r) {
+		if sm.hostOnly {
+			sm.logger.Info("Ignoring session cookies: a cookie name occurs more than once")
+			removeCookies(r, sm.cookiePrefix)
+		} else {
+			sm.dropShadowingCookies(r)
+		}
 	}
 
 	sessionData, _ := sm.sessionPool.Get().(*SessionData) // Safe to ignore: pool return is best-effort
@@ -1688,7 +1763,7 @@ func (sd *SessionData) saveCombined(r *http.Request, w http.ResponseWriter, opti
 	// Save each chunk
 	for i, chunkData := range chunks {
 		cookieName := sd.manager.combinedChunkCookieName(i)
-		session, err := sd.manager.store.Get(r, cookieName)
+		session, err := sd.manager.writableSession(r, cookieName)
 		if err != nil {
 			sd.manager.logger.Errorf("Failed to get combined chunk session %s: %v", cookieName, err)
 			if firstErr == nil {
@@ -1782,6 +1857,7 @@ func (sd *SessionData) expireOldCombinedChunks(r *http.Request, w http.ResponseW
 	// Expire chunks beyond the current count
 	for i := currentChunks; i < maxCombinedChunks; i++ {
 		cookieName := sd.manager.combinedChunkCookieName(i)
+		// Stops at an undecodable chunk, so forged cookies cannot inflate the response.
 		session, err := sd.manager.store.Get(r, cookieName)
 		if err != nil || session.IsNew {
 			// No more old chunks
@@ -1824,9 +1900,12 @@ func (sd *SessionData) expireLegacyCookies(r *http.Request, w http.ResponseWrite
 	// For main session cookies, only set expiration WITHOUT clearing values
 	// because sd.mainSession, sd.accessSession, etc. point to these same objects
 	expireLegacyMain := func(cookieName string) {
-		session, err := sd.manager.store.Get(r, cookieName)
-		if err != nil || session.IsNew {
+		if _, err := r.Cookie(cookieName); err != nil {
 			return // Cookie doesn't exist
+		}
+		session, err := sd.manager.writableSession(r, cookieName)
+		if err != nil {
+			return
 		}
 		// Just expire the cookie, don't clear values (they're still needed in memory)
 		session.Options = &expireOptions
@@ -1847,6 +1926,7 @@ func (sd *SessionData) expireLegacyCookies(r *http.Request, w http.ResponseWrite
 	expireLegacyChunkSeries := func(baseName string) {
 		for i := 0; i < 50; i++ { // Max legacy chunks was 50
 			chunk := fmt.Sprintf("%s_%d", baseName, i)
+			// Stops at an undecodable chunk, so forged cookies cannot inflate the response.
 			session, err := sd.manager.store.Get(r, chunk)
 			if err != nil || session.IsNew {
 				break // No more chunks for this token type
@@ -2449,7 +2529,7 @@ func (sd *SessionData) SetAccessToken(token string) {
 				return
 			}
 
-			session, err := sd.manager.store.Get(sd.request, sessionName)
+			session, err := sd.manager.writableSession(sd.request, sessionName)
 			if err != nil {
 				sd.manager.logger.Errorf("CRITICAL: Failed to get chunk session %s: %v", sessionName, err)
 				return
@@ -2679,7 +2759,7 @@ func (sd *SessionData) SetRefreshToken(token string) {
 	for i, chunkData := range chunks {
 		sessionName := fmt.Sprintf("%s_%d", sd.manager.refreshTokenCookieName(), i)
 
-		session, err := sd.manager.store.Get(sd.request, sessionName)
+		session, err := sd.manager.writableSession(sd.request, sessionName)
 		if err != nil {
 			sd.manager.logger.Errorf("CRITICAL: Failed to get refresh token chunk session %s: %v", sessionName, err)
 			return
@@ -3439,7 +3519,7 @@ func (sd *SessionData) SetIDToken(token string) {
 	for i, chunkData := range chunks {
 		sessionName := fmt.Sprintf("%s_%d", sd.manager.idTokenCookieName(), i)
 
-		session, err := sd.manager.store.Get(sd.request, sessionName)
+		session, err := sd.manager.writableSession(sd.request, sessionName)
 		if err != nil {
 			sd.manager.logger.Errorf("CRITICAL: Failed to get chunk session %s: %v", sessionName, err)
 			return
