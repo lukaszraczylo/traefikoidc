@@ -206,3 +206,47 @@ func TestStaleChunkCookiesAreOverwritten(t *testing.T) {
 		}
 	}
 }
+
+func TestJunkChunkCookiesDoNotAmplifyResponse(t *testing.T) {
+	sm := createTestSessionManager(t)
+	req := httptest.NewRequest(http.MethodGet, "https://app.example.com/app", nil)
+	var names []string
+	for _, base := range []string{"a_", "r_", "id_", "s_"} {
+		for i := 0; i < 50; i++ {
+			names = append(names, base+strconv.Itoa(i))
+		}
+	}
+	mains := []string{"a", "r", "id"}
+	session, err := sm.GetSession(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.returnToPoolSafely()
+	session.SetUserIdentifier("alice@example.com")
+	session.useCombinedStorage = true
+	junk := httptest.NewRequest(http.MethodGet, "https://app.example.com/app", nil)
+	for _, c := range staleCookies(append(names, mains...)...) {
+		junk.AddCookie(c)
+	}
+	rr := httptest.NewRecorder()
+	if err := session.Save(junk, rr); err != nil {
+		t.Fatal(err)
+	}
+
+	expired := map[string]bool{}
+	for _, c := range rr.Result().Cookies() {
+		if c.MaxAge < 0 {
+			expired[c.Name] = true
+		}
+	}
+	for _, n := range names {
+		if expired[defaultCookiePrefix+n] {
+			t.Errorf("junk chunk cookie %s expired", n)
+		}
+	}
+	for _, n := range mains {
+		if !expired[defaultCookiePrefix+n] {
+			t.Errorf("stale cookie %s not expired", n)
+		}
+	}
+}

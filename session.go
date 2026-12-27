@@ -1857,12 +1857,10 @@ func (sd *SessionData) expireOldCombinedChunks(r *http.Request, w http.ResponseW
 	// Expire chunks beyond the current count
 	for i := currentChunks; i < maxCombinedChunks; i++ {
 		cookieName := sd.manager.combinedChunkCookieName(i)
-		if _, err := r.Cookie(cookieName); err != nil {
+		// Stops at an undecodable chunk, so forged cookies cannot inflate the response.
+		session, err := sd.manager.store.Get(r, cookieName)
+		if err != nil || session.IsNew {
 			// No more old chunks
-			break
-		}
-		session, err := sd.manager.writableSession(r, cookieName)
-		if err != nil {
 			break
 		}
 		// Expire this chunk
@@ -1887,12 +1885,9 @@ func (sd *SessionData) expireLegacyCookies(r *http.Request, w http.ResponseWrite
 	// IMPORTANT: We must NOT clear values from sessions that sd is holding,
 	// as store.Get() returns the same cached session object
 	expireLegacyChunk := func(cookieName string) {
-		if _, err := r.Cookie(cookieName); err != nil {
+		session, err := sd.manager.store.Get(r, cookieName)
+		if err != nil || session.IsNew {
 			return // Cookie doesn't exist
-		}
-		session, err := sd.manager.writableSession(r, cookieName)
-		if err != nil {
-			return
 		}
 		session.Options = &expireOptions
 		// Clear values from chunk cookies (not the main session objects)
@@ -1931,7 +1926,9 @@ func (sd *SessionData) expireLegacyCookies(r *http.Request, w http.ResponseWrite
 	expireLegacyChunkSeries := func(baseName string) {
 		for i := 0; i < 50; i++ { // Max legacy chunks was 50
 			chunk := fmt.Sprintf("%s_%d", baseName, i)
-			if _, err := r.Cookie(chunk); err != nil {
+			// Stops at an undecodable chunk, so forged cookies cannot inflate the response.
+			session, err := sd.manager.store.Get(r, chunk)
+			if err != nil || session.IsNew {
 				break // No more chunks for this token type
 			}
 			expireLegacyChunk(chunk)
