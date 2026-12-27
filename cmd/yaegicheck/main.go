@@ -146,6 +146,7 @@ func main() {
 	runCheck("fix17-setifabsent-claims-once", checkSetIfAbsentUnderYaegi)
 	runCheck("issue162-websocket-forwards-header-templates", checkIssue162WebSocketHeaderTemplates)
 	runCheck("session-login-binding-and-logout", checkSessionGuard)
+	runCheck("stale-session-cookie-replaced", checkStaleCookiesUnderYaegi)
 	runCheck("tojson-header-template", checkToJsonHeaderTemplate)
 	runCheck("header-list-delimiters-and-revoked-signature-text", checkHeaderListsAndRevocationUnderYaegi)
 	runCheck("streaming-refresh-revoked-grant-rejected", checkStreamingRefreshRevokedGrant)
@@ -1061,6 +1062,47 @@ func checkSessionGuard() (string, error) {
 	keep(rec)
 	if code := do(home, "/ws", true).Code; code != http.StatusOK {
 		return "", fmt.Errorf("websocket with expired token = %d, want 200", code)
+	}
+	return "", nil
+}
+
+// checkStaleCookiesUnderYaegi drives an undecodable session cookie through
+// load and save, then a stale duplicate ahead of a valid cookie.
+func checkStaleCookiesUnderYaegi() (string, error) {
+	sm, err := oidc.NewSessionManager("0123456789abcdef0123456789abcdef", true, "", "", time.Hour, oidc.NewLogger("error"))
+	if err != nil {
+		return "", fmt.Errorf("NewSessionManager: %w", err)
+	}
+	defer sm.Shutdown()
+	stale := sm.GetCookiePrefix() + "s_0=c3RhbGU"
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Cookie", stale)
+	session, err := sm.GetSession(req)
+	if err != nil {
+		return "", fmt.Errorf("GetSession: %w", err)
+	}
+	session.SetUserIdentifier("alice@example.com")
+	rec := httptest.NewRecorder()
+	if err := session.Save(req, rec); err != nil {
+		return "", fmt.Errorf("save over a stale cookie: %w", err)
+	}
+	session.ReturnToPool()
+
+	header := stale
+	for _, c := range rec.Result().Cookies() {
+		if c.MaxAge >= 0 {
+			header += "; " + c.Name + "=" + c.Value
+		}
+	}
+	req = httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Cookie", header)
+	session, err = sm.GetSession(req)
+	if err != nil {
+		return "", fmt.Errorf("GetSession behind a stale duplicate: %w", err)
+	}
+	defer session.ReturnToPool()
+	if got := session.GetUserIdentifier(); got != "alice@example.com" {
+		return "", fmt.Errorf("user behind a stale duplicate = %q", got)
 	}
 	return "", nil
 }
