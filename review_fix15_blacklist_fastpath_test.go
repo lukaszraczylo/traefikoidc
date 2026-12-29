@@ -5,12 +5,8 @@ import (
 	"time"
 )
 
-// assertFastRLockPath probes whether UniversalCache.getLocal takes the
-// RLock fast path or the exclusive-Lock slow path for cache type ct. The
-// test goroutine holds c.mu.RLock() itself; a concurrent Get on the fast
-// path (also c.mu.RLock()) completes immediately alongside it, while a Get
-// on the slow path (c.mu.Lock()) blocks until the held RLock is released,
-// since Go's RWMutex never lets a Lock() proceed while any RLock is held.
+// assertFastRLockPath checks that getLocal for ct takes the RLock path: holding c.mu.RLock, a
+// fast-path Get completes and a Lock() slow-path Get blocks.
 func assertFastRLockPath(t *testing.T, ct CacheType, wantFast bool) {
 	t.Helper()
 
@@ -44,8 +40,7 @@ func assertFastRLockPath(t *testing.T, ct CacheType, wantFast bool) {
 
 	c.mu.RUnlock()
 
-	// Whether or not it raced ahead of our RLock, let the goroutine finish
-	// before returning so nothing leaks into the next subtest.
+	// Let the goroutine finish so nothing leaks into the next subtest.
 	if !completedWhileRLocked {
 		<-getDone
 	}
@@ -58,14 +53,8 @@ func assertFastRLockPath(t *testing.T, ct CacheType, wantFast bool) {
 	}
 }
 
-// TestFIX15_FastPathCacheTypesTable pins getLocal's RLock fast-path case
-// list (universal_cache.go). The blacklist cache moved from CacheTypeToken
-// to CacheTypeBlacklist (universal_cache_singleton.go), but the fast path
-// was extended only with CacheTypeIntrospection, so every blacklist lookup
-// fell to the exclusive c.mu.Lock() — the same convoy pattern (a single
-// expired entry serializing every concurrent JWT verify under yaegi) the
-// fast path was built to avoid for token/JWK/session lookups.
-// Fail-on-old: the CacheTypeBlacklist subtest blocks instead of completing.
+// Blacklist lookups must use getLocal's RLock fast path, or one expired entry serializes every
+// concurrent JWT verification under yaegi.
 func TestFIX15_FastPathCacheTypesTable(t *testing.T) {
 	fastPathTypes := []CacheType{
 		CacheTypeToken,
@@ -93,10 +82,7 @@ func TestFIX15_FastPathCacheTypesTable(t *testing.T) {
 	}
 }
 
-// TestFIX15_ConcurrentBlacklistGetsDoNotSerialize is a direct pin: two
-// concurrent Get calls on a CacheTypeBlacklist cache must both complete
-// promptly instead of queuing behind one exclusive lock.
-// Fail-on-old: the second Get does not complete within the deadline.
+// Concurrent Gets on a CacheTypeBlacklist cache do not queue on the exclusive lock.
 func TestFIX15_ConcurrentBlacklistGetsDoNotSerialize(t *testing.T) {
 	c := NewUniversalCache(UniversalCacheConfig{
 		Type:       CacheTypeBlacklist,

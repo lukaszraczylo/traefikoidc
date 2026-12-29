@@ -1,10 +1,7 @@
 package traefikoidc
 
-// End-to-end pin for the remaining half of FIX-17: logout.go's
-// checkAndMarkLogoutJTIProcessed must reach UniversalCache.SetIfAbsent (see
-// review_fix17_setifabsent_test.go for the primitive itself) rather than the
-// legacy backchannelLogoutJTIMu-guarded Get-then-Set whenever the cache
-// supports it.
+// checkAndMarkLogoutJTIProcessed must use SetIfAbsent, not Get then Set, when the cache supports
+// it.
 
 import (
 	"crypto/ecdsa"
@@ -20,14 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// instrumentedAtomicCache is a CacheInterface fake that also implements
-// AtomicSetIfAbsentCache with a correct, mutex-protected SetIfAbsent, and
-// counts calls to the legacy Get/Set path. checkAndMarkLogoutJTIProcessed
-// must prefer SetIfAbsent whenever the cache provides it and never fall
-// through to Get/Set — at head (before this fix) it does not know about
-// SetIfAbsent at all and always uses Get/Set, which this test catches via
-// the call counts, independent of whether the outcome happens to still be
-// correct under the process-local mutex.
+// instrumentedAtomicCache implements AtomicSetIfAbsentCache and counts Get/Set calls, which must
+// stay unused.
 type instrumentedAtomicCache struct {
 	mu       sync.Mutex
 	data     map[string]interface{}
@@ -78,12 +69,7 @@ func (c *instrumentedAtomicCache) Cleanup()                         {}
 func (c *instrumentedAtomicCache) Close()                           {}
 func (c *instrumentedAtomicCache) GetStats() map[string]interface{} { return nil }
 
-// TestFIX17_BackchannelLogout20ConcurrentSameJTI_UsesAtomicSetIfAbsent
-// drives 20 concurrent backchannel-logout submissions of the same valid
-// logout token (same jti) through the production validateLogoutToken path.
-// It asserts both properties FIX-17 requires: exactly one is accepted, and
-// the jti check reached that result through SetIfAbsent alone, never the
-// legacy Get/Set fallback.
+// 20 concurrent logouts with one jti: exactly one is accepted, through SetIfAbsent only.
 func TestFIX17_BackchannelLogout20ConcurrentSameJTI_UsesAtomicSetIfAbsent(t *testing.T) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)

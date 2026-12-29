@@ -8,12 +8,7 @@ import (
 	"testing"
 )
 
-// TestDefaultInitiateAuthentication_DebugLogsOmitStateAndNonce pins FIX-29:
-// login initiation must not log the CSRF/state token or the nonce in the
-// clear at Debug, despite the R153 commit claiming "redaction of ...
-// state in logs". At head, "Session saved before redirect. CSRF: %s,
-// Nonce: %s" logs both verbatim, and "Redirecting user to OIDC provider:
-// %s" logs the full authorize URL (state and nonce as query values).
+// Login initiation must not log the CSRF state, nonce or full authorize URL at Debug.
 func TestDefaultInitiateAuthentication_DebugLogsOmitStateAndNonce(t *testing.T) {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",

@@ -7,11 +7,8 @@ import (
 	"testing"
 )
 
-// TestAuthCallback_ExchangeFailureInvalidatesState guards the fix that
-// persists the one-time auth-state cleanup when the authorization-code
-// exchange fails. The browser's session cookie must no longer hold a valid
-// CSRF/nonce/code_verifier so a partially-failed flow cannot be continued
-// or the (possibly unconsumed) code replayed against a stale state.
+// A failed code exchange must persist the cleared CSRF, nonce and code_verifier, so the flow
+// cannot be continued or the code replayed against stale state.
 func TestAuthCallback_ExchangeFailureInvalidatesState(t *testing.T) {
 	testLogger := newNoOpLogger()
 
@@ -51,7 +48,6 @@ func TestAuthCallback_ExchangeFailureInvalidatesState(t *testing.T) {
 	}
 	session.returnToPoolSafely()
 
-	// Drive the callback with the session cookies from the first save.
 	req2 := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrfToken, nil)
 	for _, c := range rw.Result().Cookies() {
 		req2.AddCookie(c)
@@ -63,8 +59,7 @@ func TestAuthCallback_ExchangeFailureInvalidatesState(t *testing.T) {
 		t.Fatalf("expected 500 on exchange failure, got %d", rw2.Code)
 	}
 
-	// Reload the session from the *callback response* cookies. The
-	// one-time auth state must have been cleared and persisted.
+	// The cleared state must be persisted in the callback response cookie.
 	req3 := httptest.NewRequest(http.MethodGet, "/callback", nil)
 	if n := len(rw2.Result().Cookies()); n == 0 {
 		t.Fatal("expected session cookies in the callback response")
@@ -89,13 +84,8 @@ func TestAuthCallback_ExchangeFailureInvalidatesState(t *testing.T) {
 	}
 }
 
-// TestAuthCallback_PostExchangeFailureClearsOneTimeState guards the fix for the
-// post-exchange (code-consuming) failure branches: after a successful
-// authorization-code exchange followed by a failed id-token verification, the
-// one-time CSRF/nonce/code_verifier state must be cleared and persisted, just
-// like the exchange-failure path. Otherwise the session stays in a stale
-// pending-auth state and a retried callback re-exchanges a fresh code before
-// failing again (R134).
+// The same applies when id_token verification fails after a successful exchange, or a retried
+// callback exchanges a fresh code before failing again.
 func TestAuthCallback_PostExchangeFailureClearsOneTimeState(t *testing.T) {
 	testLogger := newNoOpLogger()
 
@@ -116,8 +106,7 @@ func TestAuthCallback_PostExchangeFailureClearsOneTimeState(t *testing.T) {
 		sessionManager: sessionManager,
 		logger:         testLogger,
 		enablePKCE:     true,
-		// Exchange succeeds (consumes the code) but subsequent id-token
-		// verification fails, so we land in a post-exchange failure branch.
+		// The exchange consumes the code, then id_token verification fails.
 		tokenExchanger: &EnhancedMockTokenExchanger{
 			ExchangeResponse: &TokenResponse{AccessToken: "access-token", IDToken: "id-token"},
 		},
@@ -140,7 +129,6 @@ func TestAuthCallback_PostExchangeFailureClearsOneTimeState(t *testing.T) {
 	}
 	session.returnToPoolSafely()
 
-	// Drive the callback with the session cookies from the first save.
 	req2 := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrfToken, nil)
 	for _, c := range rw.Result().Cookies() {
 		req2.AddCookie(c)
@@ -152,18 +140,13 @@ func TestAuthCallback_PostExchangeFailureClearsOneTimeState(t *testing.T) {
 		t.Fatalf("expected 500 on id-token verify failure, got %d", rw2.Code)
 	}
 
-	// The post-exchange failure must persist the cleared one-time state,
-	// which means the callback response must carry a session cookie. On the
-	// pre-fix code the branch returned without saving, so there is no
-	// cookie and this is the fail-on-old discriminator.
+	// The response must carry a session cookie with the cleared state.
 	respCookies := rw2.Result().Cookies()
 	if len(respCookies) == 0 {
 		t.Fatal("expected callback to persist the cleared session cookie after post-exchange failure")
 	}
 
-	// Reload the session from the callback's own cookie (which, on the old
-	// code, was never written): the code was consumed, so the one-time
-	// auth state must have been cleared there.
+	// The code was consumed, so the one-time state must be cleared.
 	req3 := httptest.NewRequest(http.MethodGet, "/callback", nil)
 	for _, c := range respCookies {
 		req3.AddCookie(c)

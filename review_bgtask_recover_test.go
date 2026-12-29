@@ -6,11 +6,7 @@ import (
 	"time"
 )
 
-// TestReview_BackgroundTaskRecoversFromPanic verifies that a panicking
-// background task function is recovered and the periodic loop keeps running.
-// Previously a panic in taskFunc unwound the goroutine, permanently killing
-// the background task (metadata refresh, autocleanup, memory monitor) with no
-// log. An unrecovered panic here would crash the whole test binary.
+// A panic in a background task must be recovered and the periodic loop must keep running.
 func TestReview_BackgroundTaskRecoversFromPanic(t *testing.T) {
 	ResetGlobalTaskRegistry()
 	defer ResetGlobalTaskRegistry()
@@ -26,7 +22,7 @@ func TestReview_BackgroundTaskRecoversFromPanic(t *testing.T) {
 	task.Start()
 	defer task.Stop()
 
-	// Give the task time to run several intervals past the initial panic.
+	// Several intervals past the panic.
 	time.Sleep(GetTestDuration(250 * time.Millisecond))
 
 	if got := atomic.LoadInt32(&runCount); got < 2 {

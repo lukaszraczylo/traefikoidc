@@ -9,8 +9,7 @@ import (
 	"time"
 )
 
-// newFix33LogoutSession builds a session cookie set carrying an access and
-// refresh token, for a fresh request presenting them to handleLogout.
+// newFix33LogoutSession returns a request with access and refresh tokens for handleLogout.
 func newFix33LogoutSession(t *testing.T, sm *SessionManager) *http.Request {
 	t.Helper()
 	base := httptest.NewRequest(http.MethodGet, "/protected", nil)
@@ -19,8 +18,7 @@ func newFix33LogoutSession(t *testing.T, sm *SessionManager) *http.Request {
 	if err != nil {
 		t.Fatalf("GetSession: %v", err)
 	}
-	// Opaque access/refresh tokens must clear the chunk manager's minimum
-	// length / content checks to survive the cookie round trip.
+	// Tokens must pass the chunk manager's length and content checks.
 	session.SetAccessToken("test-access-token-0123456789abcdefghijklmnopqrstuvwxyz")
 	session.SetRefreshToken("test-refresh-token-0123456789abcdefghijklmnopqrstuvwxyz")
 	if err := session.Save(base, baseRec); err != nil {
@@ -34,19 +32,10 @@ func newFix33LogoutSession(t *testing.T, sm *SessionManager) *http.Request {
 	return req
 }
 
-// TestHandleLogout_LogsProviderRevocationFailure pins FIX-33: handleLogout
-// makes two synchronous provider revocation calls (access token, refresh
-// token) and must not silently discard a genuine failure. At head both
-// calls are `_ = t.RevokeTokenWithProvider(...)`. A non-2xx HTTP response
-// is already logged inside RevokeTokenWithProvider itself, so this uses a
-// network-level failure (connection refused) instead — that error path
-// (token_manager.go "failed to send token revocation request") is only
-// ever returned, never logged, so the discard at the call site is the
-// only place it could be surfaced.
+// A failed provider revocation must be logged. A refused connection is used because that error is
+// only returned, not logged, by RevokeTokenWithProvider.
 func TestHandleLogout_LogsProviderRevocationFailure(t *testing.T) {
-	// Start and immediately close a server to obtain a URL nothing is
-	// listening on (connection refused), deterministically forcing the
-	// network-error path rather than a slow/flaky unroutable address.
+	// A closed server's URL refuses connections deterministically.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	deadRevocationURL := srv.URL
 	srv.Close()
@@ -77,10 +66,7 @@ func TestHandleLogout_LogsProviderRevocationFailure(t *testing.T) {
 	}
 }
 
-// TestHandleLogout_NoRevocationLogWhenEndpointNotConfigured guards the
-// other half of FIX-33's contract: when the provider has no revocation
-// endpoint at all (the common case), handleLogout must stay silent rather
-// than logging an error on every logout.
+// Without a revocation endpoint logout logs nothing.
 func TestHandleLogout_NoRevocationLogWhenEndpointNotConfigured(t *testing.T) {
 	sm := createTestSessionManager(t)
 	req := newFix33LogoutSession(t, sm)
@@ -95,8 +81,7 @@ func TestHandleLogout_NoRevocationLogWhenEndpointNotConfigured(t *testing.T) {
 		sessionManager: sm,
 		tokenCache:     NewTokenCache(),
 		httpClient:     http.DefaultClient,
-		// revocationURL left unset: RevokeTokenWithProvider returns
-		// ErrRevocationEndpointNotConfigured, which must not be logged.
+		// revocationURL unset returns ErrRevocationEndpointNotConfigured, which is not logged.
 	}
 	oidc.handleLogout(rw, req)
 
@@ -108,12 +93,7 @@ func TestHandleLogout_NoRevocationLogWhenEndpointNotConfigured(t *testing.T) {
 	}
 }
 
-// TestHandleLogout_RevocationCallIsBounded pins the timeout half of
-// FIX-33: each RevokeTokenWithProvider call must be bounded by a short
-// context timeout, not context.Background() with no deadline of its own.
-// At head a revocation endpoint that never responds hangs the logout
-// redirect indefinitely (bounded here only by the test's own generous
-// wait, not by any timeout in the code under test).
+// Each revocation call has a short timeout, so a hung endpoint cannot hang logout.
 func TestHandleLogout_RevocationCallIsBounded(t *testing.T) {
 	blockUntilClosed := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -142,9 +122,7 @@ func TestHandleLogout_RevocationCallIsBounded(t *testing.T) {
 		close(done)
 	}()
 
-	// Generous relative to any sane short revocation timeout, but far
-	// short of "forever" so the unbounded head behavior fails decisively
-	// instead of hanging the test suite.
+	// Generous for a short timeout, but bounded.
 	select {
 	case <-done:
 		if rw.Code != http.StatusFound {

@@ -6,15 +6,13 @@ import (
 	"time"
 )
 
-// TestReviewFailClosed_ExpiredJWTNoIDToken verifies the fail-closed contract:
-// a JWT access token that fails verification (expired) with no ID token and
-// no refresh token must NOT authenticate. Previously this path returned
-// (authenticated=true) — fail-open, trusting an invalid access token.
+// A JWT access token that fails verification (expired), with no ID or refresh token, must not
+// authenticate.
 func TestReviewFailClosed_ExpiredJWTNoIDToken(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Validly-signed but already-expired access token.
+	// Validly signed but expired.
 	accessToken, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 		"iss": "https://test-issuer.com",
 		"aud": "test-client-id",
@@ -34,7 +32,6 @@ func TestReviewFailClosed_ExpiredJWTNoIDToken(t *testing.T) {
 	}
 	session.SetAuthenticated(true)
 	session.SetAccessToken(accessToken)
-	// No ID token, no refresh token: nothing left to corroborate the access token.
 
 	rs := (&requestState{}).captureSession(session)
 	authenticated, needsRefresh, expired := ts.tOidc.validateStandardTokensRS(rs)
@@ -50,9 +47,7 @@ func TestReviewFailClosed_ExpiredJWTNoIDToken(t *testing.T) {
 	}
 }
 
-// TestReviewFailClosed_ExpiredJWTWithRefreshRequestsRefresh verifies that an
-// expired JWT access token with no ID token but an available refresh token is
-// not authenticated but signals a refresh rather than failing open.
+// With a refresh token it is not authenticated but asks for a refresh.
 func TestReviewFailClosed_ExpiredJWTWithRefreshRequestsRefresh(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -91,9 +86,8 @@ func TestReviewFailClosed_ExpiredJWTWithRefreshRequestsRefresh(t *testing.T) {
 	}
 }
 
-// TestReview_ValidJWTAccessTokenNoIDToken_StillAuthenticates guards against
-// over-correction: a still-valid JWT access token with no ID token must
-// continue to authenticate (used by access-token-only providers like GitHub).
+// A valid JWT access token without an ID token still authenticates (access-token-only providers
+// such as GitHub).
 func TestReview_ValidJWTAccessTokenNoIDToken_StillAuthenticates(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()

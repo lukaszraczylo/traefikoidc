@@ -1,13 +1,7 @@
 package traefikoidc
 
-// Regression tests for UniversalCache.SetIfAbsent, the atomic check-and-set
-// primitive that closes the remaining half of FIX-17: the backchannel-logout
-// jti replay check (OIDC Back-Channel Logout 1.0 §2.5) must be one atomic
-// operation, including across Traefik replicas that share a Redis-backed
-// sessionInvalidationCache, not the process-local-mutex-guarded Get-then-Set
-// review_fix17_backchannel_jti_atomic_test.go already pins for a single
-// process. See review_fix17_backchannel_atomic_integration_test.go for the
-// end-to-end pin that logout.go's jti check actually uses this primitive.
+// UniversalCache.SetIfAbsent is the atomic check-and-set behind the logout jti replay check, also
+// across replicas sharing Redis.
 
 import (
 	"sync"
@@ -20,10 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestFIX17_UniversalCacheSetIfAbsent_LocalOnlyBasicSemantics pins
-// SetIfAbsent's single-threaded contract for a cache with no distributed
-// backend: the first call claims the key and stores the value, and a second
-// call for the same key reports false and leaves the stored value untouched.
+// Local only: the first call claims the key, the second returns false and keeps the value.
 func TestFIX17_UniversalCacheSetIfAbsent_LocalOnlyBasicSemantics(t *testing.T) {
 	cache := NewUniversalCache(UniversalCacheConfig{
 		Type:            CacheTypeGeneral,
@@ -45,12 +36,7 @@ func TestFIX17_UniversalCacheSetIfAbsent_LocalOnlyBasicSemantics(t *testing.T) {
 	assert.Equal(t, "first", value, "the losing SetIfAbsent must not overwrite the winner's value")
 }
 
-// TestFIX17_UniversalCacheSetIfAbsent_LocalOnlyConcurrentExactlyOneWinner
-// pins SetIfAbsent's "atomic under c.mu for local storage" requirement: with
-// no distributed backend, the presence check and the insert happen inside
-// one c.mu critical section, so many concurrent callers racing the same key
-// can never both observe "absent" (the TOCTOU gap a separate Get then Set
-// has).
+// Local only: check and insert are one c.mu critical section, so one concurrent caller wins.
 func TestFIX17_UniversalCacheSetIfAbsent_LocalOnlyConcurrentExactlyOneWinner(t *testing.T) {
 	cache := NewUniversalCache(UniversalCacheConfig{
 		Type:            CacheTypeGeneral,
@@ -82,13 +68,7 @@ func TestFIX17_UniversalCacheSetIfAbsent_LocalOnlyConcurrentExactlyOneWinner(t *
 	assert.Equal(t, 1, wins, "exactly one of %d concurrent SetIfAbsent calls on the same key must win", n)
 }
 
-// TestFIX17_UniversalCacheSetIfAbsent_RedisBackendConcurrentExactlyOneWinner
-// drives SetIfAbsent through a real Redis backend (miniredis), simulating
-// every Traefik replica racing the same jti against a shared Redis-backed
-// sessionInvalidationCache. Exactly one must win: this is the case the
-// process-local backchannelLogoutJTIMu could never cover, and is only
-// correct because SetIfAbsent reaches RedisBackend.SetNX (Redis SET NX PX)
-// through the optional-interface type assertion, not a Get-then-Set.
+// With Redis, exactly one of the racing callers wins, through SetNX.
 func TestFIX17_UniversalCacheSetIfAbsent_RedisBackendConcurrentExactlyOneWinner(t *testing.T) {
 	backend, err := NewMemoryBackendForTest(t)
 	require.NoError(t, err)
@@ -124,19 +104,8 @@ func TestFIX17_UniversalCacheSetIfAbsent_RedisBackendConcurrentExactlyOneWinner(
 	assert.Equal(t, 1, wins, "exactly one of %d concurrent Redis-backed SetIfAbsent calls on the same key must win", n)
 }
 
-// TestFIX17R2_UniversalCacheSetIfAbsent_TwoReplicasShareRawRedisBackend_ExactlyOneWinner
-// is the round-2 verifier's mutation-resistant version of
-// TestFIX17_UniversalCacheSetIfAbsent_RedisBackendConcurrentExactlyOneWinner
-// above: that test drives 20 concurrent calls through a SINGLE
-// UniversalCache instance, so c.mu's own single-process atomicity produces
-// exactly one winner even if the c.backend.(backendSetNXer) branch were
-// dead code — it does not, by itself, prove the winning claim crossed into
-// Redis rather than staying in that one instance's local map. This test
-// uses two SEPARATE UniversalCache instances (simulated Traefik replicas)
-// sharing one miniredis-backed RedisBackend and asserts both properties
-// together: the second instance's call is rejected, AND the key is
-// actually present in the shared miniredis (mr.Keys()), which only the
-// SetNX branch, not two independent local maps, can produce.
+// Two cache instances (replicas) share one Redis: the second claim is rejected and the key exists
+// in Redis. A single instance would pass on c.mu alone.
 func TestFIX17R2_UniversalCacheSetIfAbsent_TwoReplicasShareRawRedisBackend_ExactlyOneWinner(t *testing.T) {
 	mr, err := miniredis.Run()
 	require.NoError(t, err)
@@ -170,12 +139,8 @@ func TestFIX17R2_UniversalCacheSetIfAbsent_TwoReplicasShareRawRedisBackend_Exact
 	assert.NotEmpty(t, mr.Keys(), "the winning claim must be written to the shared Redis backend, not kept process-local")
 }
 
-// TestFIX17_CacheInterfaceWrapperSetIfAbsent_SatisfiesOptionalInterface
-// pins that the production CacheInterface implementation (CacheManager's
-// CacheInterfaceWrapper, what logout.go's sessionInvalidationCache actually
-// is at runtime) exposes SetIfAbsent and therefore satisfies the optional
-// AtomicSetIfAbsentCache interface logout.go type-asserts against, and that
-// the delegation to UniversalCache.SetIfAbsent behaves correctly.
+// CacheInterfaceWrapper, the type behind sessionInvalidationCache, must satisfy
+// AtomicSetIfAbsentCache.
 func TestFIX17_CacheInterfaceWrapperSetIfAbsent_SatisfiesOptionalInterface(t *testing.T) {
 	wrapper := &CacheInterfaceWrapper{cache: NewUniversalCache(UniversalCacheConfig{
 		Type:            CacheTypeSession,

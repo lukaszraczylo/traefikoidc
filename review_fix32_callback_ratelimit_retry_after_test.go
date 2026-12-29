@@ -6,13 +6,8 @@ import (
 	"testing"
 )
 
-// TestHandleCallback_RateLimitedResponseHasNoRetryAfter pins FIX-32: the
-// callback's 429 for ErrRateLimitExceeded advertises Retry-After, but by
-// then clearOneTimeAuthState has already cleared csrf/nonce/code_verifier
-// and the authorization code has already been exchanged (redeemed at the
-// IdP). A client that honors Retry-After and retries the same callback URL
-// is guaranteed to hit the "CSRF token missing in session" 400 branch, not
-// a successful retry.
+// The callback's 429 must not send Retry-After: the one-time state is cleared and the code
+// redeemed, so a retry can only fail.
 func TestHandleCallback_RateLimitedResponseHasNoRetryAfter(t *testing.T) {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",

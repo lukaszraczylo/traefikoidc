@@ -7,10 +7,7 @@ import (
 	"time"
 )
 
-// fix04Backend is a CacheBackend whose Set always stores the value (as Redis
-// would even when the client gives up waiting for the reply) and can be told
-// to report a failure back to the caller anyway. Delete is instrumented so
-// tests can assert whether UniversalCache.Set called it.
+// fix04Backend applies every Set, can report a failure anyway, and records Delete calls.
 type fix04Backend struct {
 	m            map[string][]byte
 	setErr       error
@@ -42,15 +39,9 @@ func (b *fix04Backend) GetStats() map[string]interface{} { return nil }
 func (b *fix04Backend) Close() error                     { return nil }
 func (b *fix04Backend) Ping(_ context.Context) error     { return nil }
 
-// TestFIX04_DeadlineExceededSetDoesNotDeleteAppliedWrite guards
-// UniversalCache.Set (universal_cache.go): a backend Set that reports
-// context.DeadlineExceeded after the write actually landed (a slow-but-
-// applied Redis SET past the 500ms client deadline, see
-// internal/cache/backends/redis.go executeWithRetry) must not trigger a
-// Delete. The DEL would erase the value the SET just wrote, and on a
-// blacklist/session-invalidation key that write is a revocation marker
-// other replicas rely on (R162 follow-up).
-// Fail-on-old: the key is gone from the backend after Set.
+// A Set that returns context.DeadlineExceeded may have landed (a slow Redis SET), so
+// UniversalCache.Set must not Delete: on blacklist or invalidation keys that erases a revocation
+// marker other replicas rely on.
 func TestFIX04_DeadlineExceededSetDoesNotDeleteAppliedWrite(t *testing.T) {
 	fb := &fix04Backend{m: map[string][]byte{}, setErr: context.DeadlineExceeded}
 	uc := NewUniversalCacheWithBackend(UniversalCacheConfig{
@@ -73,11 +64,7 @@ func TestFIX04_DeadlineExceededSetDoesNotDeleteAppliedWrite(t *testing.T) {
 	}
 }
 
-// TestFIX04_BlacklistSetFailureNeverDeletes guards the blacklist cache
-// specifically: its values are monotonic revocation markers, so even a
-// genuine (non-timeout) Set failure must never Delete a pre-existing marker
-// for the same key.
-// Fail-on-old: Delete is called for a plain backend error too.
+// Blacklist values are revocation markers, so no Set failure may Delete an existing one.
 func TestFIX04_BlacklistSetFailureNeverDeletes(t *testing.T) {
 	fb := &fix04Backend{m: map[string][]byte{}, setErr: fmt.Errorf("backend down")}
 	uc := NewUniversalCacheWithBackend(newBlacklistCacheConfig(NewLogger("error")), fb)
@@ -91,10 +78,8 @@ func TestFIX04_BlacklistSetFailureNeverDeletes(t *testing.T) {
 	}
 }
 
-// TestFIX04_NonMonotonicNonTimeoutSetFailureStillDeletes pins the existing
-// R162 behavior for the general case: a genuine (non-timeout) Set failure
-// on a plain (non-monotonic-marker) cache still evicts the stale backend
-// entry so Get falls through to the fresh local value.
+// On a plain cache a non-timeout Set failure still deletes the stale backend entry, so Get falls
+// through to the fresh local value.
 func TestFIX04_NonMonotonicNonTimeoutSetFailureStillDeletes(t *testing.T) {
 	fb := &fix04Backend{m: map[string][]byte{}, setErr: fmt.Errorf("backend down")}
 	uc := NewUniversalCacheWithBackend(UniversalCacheConfig{
@@ -114,12 +99,8 @@ func TestFIX04_NonMonotonicNonTimeoutSetFailureStillDeletes(t *testing.T) {
 	}
 }
 
-// fix04StaleBackend is a CacheBackend whose Set can be told to fail WITHOUT
-// applying the write, modeling a client that gives up (context deadline, a
-// pool-wait timeout, a dropped connection) before the backend ever executes
-// the command. Whatever was already stored under the key is left in place.
-// This is the counterpart to fix04Backend, whose Set always applies the
-// write even when it reports an error.
+// fix04StaleBackend fails Set without applying it, as a client that gives up before the server
+// runs the command.
 type fix04StaleBackend struct {
 	m        map[string][]byte
 	failNext bool
@@ -154,14 +135,7 @@ func (b *fix04StaleBackend) GetStats() map[string]interface{} { return nil }
 func (b *fix04StaleBackend) Close() error                     { return nil }
 func (b *fix04StaleBackend) Ping(_ context.Context) error     { return nil }
 
-// TestFIX04_TimeoutSetFailureServesFreshLocalNotStale guards Get()
-// (universal_cache.go): when Set skips the post-failure Delete because the
-// error is a context deadline/timeout, the backend still holds whatever
-// OLDER value was there before (the SET may never have reached it). Get
-// must not resurrect that stale backend value over the fresh local write
-// Set just made — it must prefer the local value until the key's local
-// entry expires or a later Set succeeds against the backend.
-// Fail-on-old: Get returns the old backend value instead of the fresh one.
+// After a timed-out Set the backend may hold an older value; Get must prefer the fresh local one.
 func TestFIX04_TimeoutSetFailureServesFreshLocalNotStale(t *testing.T) {
 	backend := &fix04StaleBackend{m: map[string][]byte{}}
 	uc := NewUniversalCacheWithBackend(UniversalCacheConfig{
@@ -190,16 +164,8 @@ func TestFIX04_TimeoutSetFailureServesFreshLocalNotStale(t *testing.T) {
 	}
 }
 
-// TestFIX04_SessionInvalidationNewerLogoutDeadlineServesFreshLocal guards
-// isSessionInvalidated (logout.go) against the MonotonicMarkers case: the
-// session-invalidation cache stores Unix timestamps compared by value, so
-// an OLDER timestamp left in the backend by a prior logout is genuinely
-// stale once a NEWER logout's Set fails on a context deadline. A session
-// created between the two logout timestamps must still be reported
-// invalidated, using the fresher local write rather than the stale backend
-// value.
-// Fail-on-old: isSessionInvalidated returns false for a session created
-// between the two logout timestamps.
+// Invalidation timestamps are compared by value: when a newer logout's Set times out,
+// isSessionInvalidated must use the local write, not the older backend timestamp.
 func TestFIX04_SessionInvalidationNewerLogoutDeadlineServesFreshLocal(t *testing.T) {
 	backend := &fix04StaleBackend{m: map[string][]byte{}}
 	logger := NewLogger("error")
@@ -216,14 +182,12 @@ func TestFIX04_SessionInvalidationNewerLogoutDeadlineServesFreshLocal(t *testing
 	sid := "sess-1"
 	key := oidc.buildSessionInvalidationKey("sid", sid)
 
-	// An older logout already landed in the backend.
 	oldData, err := uc.serialize(int64(1000))
 	if err != nil {
 		t.Fatalf("serialize: %v", err)
 	}
 	backend.m[uc.prefixKey(key)] = oldData
 
-	// A newer logout whose backend write never applies.
 	backend.failNext = true
 	backend.failErr = context.DeadlineExceeded
 	if err := uc.Set(key, int64(2000), 25*time.Hour); err != nil {
@@ -236,14 +200,7 @@ func TestFIX04_SessionInvalidationNewerLogoutDeadlineServesFreshLocal(t *testing
 	}
 }
 
-// TestFIX04_SessionInvalidationNewerLogoutErrorReplyServesFreshLocal is the
-// TestFIX04_SessionInvalidationNewerLogoutDeadlineServesFreshLocal
-// counterpart for a plain (non-timeout) backend error, for example a Redis
-// error reply. MonotonicMarkers skips the Delete for any error on this
-// cache, not only a timeout, so the same staleness must be guarded for a
-// non-timeout failure too.
-// Fail-on-old: isSessionInvalidated returns false for a session created
-// between the two logout timestamps.
+// The same for a non-timeout backend error: MonotonicMarkers skips Delete for any error.
 func TestFIX04_SessionInvalidationNewerLogoutErrorReplyServesFreshLocal(t *testing.T) {
 	backend := &fix04StaleBackend{m: map[string][]byte{}}
 	logger := NewLogger("error")

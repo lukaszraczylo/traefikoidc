@@ -12,12 +12,8 @@ import (
 	"time"
 )
 
-// slowFirstGetCache is a CacheInterface fake whose FIRST Get call for any
-// key snapshots the result immediately but delays returning it, modeling a
-// slow round trip to a distributed cache (e.g. Redis via UniversalCache).
-// It lets a test force two concurrent Get-then-Set sequences to both
-// observe a miss before either Set lands, without depending on lucky
-// goroutine scheduling.
+// slowFirstGetCache delays the return of its first Get, so two Get-then-Set sequences both see a
+// miss.
 type slowFirstGetCache struct {
 	mu        sync.Mutex
 	data      map[string]interface{}
@@ -65,9 +61,7 @@ func (c *slowFirstGetCache) Cleanup()                         {}
 func (c *slowFirstGetCache) Close()                           {}
 func (c *slowFirstGetCache) GetStats() map[string]interface{} { return nil }
 
-// signFix17LogoutToken builds an ES256-signed OIDC logout token, mirroring
-// TestBackchannelLogoutIntegration's construction (logout_test.go), for a
-// given jti so two calls can share the same jti.
+// signFix17LogoutToken signs an ES256 logout token with a given jti.
 func signFix17LogoutToken(t *testing.T, key *ecdsa.PrivateKey, jti string) string {
 	t.Helper()
 	header := map[string]interface{}{"alg": "ES256", "typ": "logout+jwt", "kid": "test-key-1"}
@@ -104,13 +98,7 @@ func signFix17LogoutToken(t *testing.T, key *ecdsa.PrivateKey, jti string) strin
 	return headerB64 + "." + claimsB64 + "." + sigB64
 }
 
-// TestValidateLogoutToken_JTIReplayCheckIsAtomic pins the remaining part
-// of FIX-17: the backchannel-logout jti replay check (OIDC Back-Channel
-// Logout 1.0 §2.5) must be an atomic check-and-set, not a plain Get
-// followed by a separate Set. At head, a slow first Get (modeling a
-// distributed-cache round trip) lets a second, concurrent call for the
-// SAME jti also observe "not yet processed" before the first call's Set
-// lands, so both calls succeed - double-processing one logout token.
+// The logout jti replay check (OIDC Back-Channel Logout 1.0, 2.5) must be an atomic check-and-set.
 func TestValidateLogoutToken_JTIReplayCheckIsAtomic(t *testing.T) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -141,9 +129,7 @@ func TestValidateLogoutToken_JTIReplayCheckIsAtomic(t *testing.T) {
 		defer wg.Done()
 		_, errs[0] = oidc.validateLogoutToken(token) // hits the delayed Get
 	}()
-	// Generous head start relative to the 300ms internal delay above, so
-	// goroutine 0 has deterministically already reached (and started
-	// waiting inside) its Get call before goroutine 1 starts.
+	// Give goroutine 0 time to enter its delayed (300ms) Get.
 	time.Sleep(50 * time.Millisecond)
 	go func() {
 		defer wg.Done()

@@ -6,10 +6,7 @@ import (
 	"time"
 )
 
-// fix16Backend is a CacheBackend backed by a plain map, keyed by the exact
-// (already-prefixed) key the caller passes to Get/Set. It lets tests seed
-// entries directly under a specific namespace prefix (e.g. "token:jti") to
-// simulate data written by a pre-R128 version of the plugin.
+// fix16Backend is a map backend, so tests can seed a legacy "token:" prefixed key.
 type fix16Backend struct {
 	m map[string][]byte
 }
@@ -39,14 +36,8 @@ func (b *fix16Backend) GetStats() map[string]interface{} { return nil }
 func (b *fix16Backend) Close() error                     { return nil }
 func (b *fix16Backend) Ping(_ context.Context) error     { return nil }
 
-// TestFIX16_LegacyTokenNamespaceBlacklistMarkerHonored guards the R128
-// namespace rename (universal_cache_singleton.go: blacklist cache moved
-// from CacheTypeToken's "token:" prefix to CacheTypeBlacklist's
-// "blacklist:" prefix). A revocation marker written by a pre-upgrade
-// replica under the old "token:" namespace (TTL up to 24h, see
-// token_manager.go blacklistDuration) must still deny the token for one
-// release after the upgrade.
-// Fail-on-old: a jti blacklisted only under "token:" is not blacklisted.
+// A revocation marker written under the old "token:" namespace by a pre-upgrade replica (TTL up to
+// 24h) must still deny the token.
 func TestFIX16_LegacyTokenNamespaceBlacklistMarkerHonored(t *testing.T) {
 	backend := &fix16Backend{m: map[string][]byte{}}
 	logger := NewLogger("error")
@@ -70,13 +61,7 @@ func TestFIX16_LegacyTokenNamespaceBlacklistMarkerHonored(t *testing.T) {
 	}
 }
 
-// TestFIX16_LegacyTokenNamespaceClaimsMapNotBlacklisted guards against
-// reintroducing the R128 collision the rename fixed: a CacheTypeToken entry
-// under "token:<jti>" holding cached claims (a map) must never be
-// misread as a blacklist marker just because a key of the same raw token
-// exists there.
-// Fail-on-old is moot pre-fix (legacy lookup does not exist yet), but this
-// pins the "only boolean true counts" contract once it does.
+// A claims map under "token:<jti>" is not a blacklist marker; only boolean true counts.
 func TestFIX16_LegacyTokenNamespaceClaimsMapNotBlacklisted(t *testing.T) {
 	backend := &fix16Backend{m: map[string][]byte{}}
 	logger := NewLogger("error")
@@ -96,9 +81,7 @@ func TestFIX16_LegacyTokenNamespaceClaimsMapNotBlacklisted(t *testing.T) {
 	}
 }
 
-// TestFIX16_NewNamespaceAuthoritativeOverLegacy pins that a hit on the
-// current "blacklist:" namespace is returned directly without consulting
-// the legacy namespace at all.
+// A hit in "blacklist:" does not consult the legacy namespace.
 func TestFIX16_NewNamespaceAuthoritativeOverLegacy(t *testing.T) {
 	backend := &fix16Backend{m: map[string][]byte{}}
 	logger := NewLogger("error")
@@ -115,9 +98,7 @@ func TestFIX16_NewNamespaceAuthoritativeOverLegacy(t *testing.T) {
 	}
 }
 
-// TestFIX16_NonBlacklistCacheDoesNotConsultLegacyNamespace guards against
-// the legacy fallback leaking into other cache types (e.g. the token or
-// introspection caches), which have no legacy-namespace migration concern.
+// Other cache types never consult the legacy namespace.
 func TestFIX16_NonBlacklistCacheDoesNotConsultLegacyNamespace(t *testing.T) {
 	backend := &fix16Backend{m: map[string][]byte{}}
 	logger := NewLogger("error")
@@ -128,10 +109,7 @@ func TestFIX16_NonBlacklistCacheDoesNotConsultLegacyNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serialize: %v", err)
 	}
-	// Seed a marker under the legacy "token:" namespace only. An
-	// introspection-cache miss on its own "introspection:" namespace must
-	// NOT fall back to this legacy blacklist namespace — that fallback is
-	// FIX-16's blacklist-specific compatibility shim, not general behavior.
+	// Marker under "token:" only; an introspection cache must not fall back to it.
 	backend.m["token:jti-x"] = data
 
 	introspection := NewUniversalCacheWithBackend(UniversalCacheConfig{

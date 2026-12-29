@@ -10,12 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// TestJWKSFailureCooldown_BoundsRepeatFetches pins FIX-30: while the JWKS
-// endpoint is failing, two unknown-kid public-key lookups within the short
-// failure cooldown window must trigger exactly one upstream fetch. At head,
-// doLiveRefresh records the force-refresh cooldown only after a SUCCESSFUL
-// fetch (jwk.go R100 comment), so a failing IdP is hit again on every
-// unknown-kid request with no throttling at all.
+// While JWKS fetches fail, two unknown-kid lookups inside the cooldown make one upstream fetch.
 func TestJWKSFailureCooldown_BoundsRepeatFetches(t *testing.T) {
 	var fetchCount int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
