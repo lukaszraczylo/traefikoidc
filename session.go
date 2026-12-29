@@ -24,8 +24,7 @@ import (
 	"github.com/lukaszraczylo/traefikoidc/internal/pool"
 )
 
-// constantTimeStringCompare performs a constant-time comparison of two strings
-// to prevent timing attacks. Returns true if the strings are equal.
+// constantTimeStringCompare compares two strings in constant time.
 func constantTimeStringCompare(a, b string) bool {
 	if len(a) != len(b) {
 		return false
@@ -33,33 +32,23 @@ func constantTimeStringCompare(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-// deriveCookieKeys derives an independent 64-byte HMAC authentication key and a
-// 32-byte AES-256 encryption key from the operator-provided session encryption
-// key using HKDF-SHA256 (RFC 5869).
-//
-// gorilla/securecookie only ENCRYPTS the cookie payload when a block
-// (encryption) key is supplied; constructing the store with a single key leaves
-// sessions signed-but-plaintext, so the OIDC access/refresh/ID tokens stored in
-// the cookie are recoverable by anyone who can read the raw cookie bytes. Two
-// independent keys are derived here so the cookie is both encrypted and
-// authenticated. HKDF is implemented with stdlib hmac+sha256 so it runs under
-// Traefik's yaegi interpreter, which may not export crypto/hkdf.
+// deriveCookieKeys derives a 64-byte HMAC key and a 32-byte AES-256 key from
+// secret with HKDF-SHA256. securecookie encrypts only with a second (block) key;
+// with one key the tokens in the cookie are readable. HKDF is written with
+// hmac and sha256 because Yaegi may not export crypto/hkdf.
 func deriveCookieKeys(secret string) (authKey, encKey []byte) {
 	okm := hkdfSHA256([]byte(secret), nil, []byte("traefikoidc session cookie keys v1"), 96)
 	return okm[:64], okm[64:96]
 }
 
-// hkdfSHA256 performs HKDF-Extract followed by HKDF-Expand (RFC 5869) using
-// HMAC-SHA256 and returns length bytes of output keying material.
+// hkdfSHA256 is HKDF (RFC 5869) with HMAC-SHA256.
 func hkdfSHA256(ikm, salt, info []byte, length int) []byte {
 	if len(salt) == 0 {
 		salt = make([]byte, sha256.Size)
 	}
-	// Extract: PRK = HMAC-SHA256(salt, IKM)
 	ext := hmac.New(sha256.New, salt)
 	ext.Write(ikm)
 	prk := ext.Sum(nil)
-	// Expand: T(i) = HMAC-SHA256(PRK, T(i-1) | info | i)
 	var out, t []byte
 	for i := byte(1); len(out) < length; i++ {
 		exp := hmac.New(sha256.New, prk)
@@ -72,14 +61,7 @@ func hkdfSHA256(ikm, salt, info []byte, length int) []byte {
 	return out[:length]
 }
 
-// min returns the minimum of two integers.
-// This is a utility function used throughout the session management code.
-// Parameters:
-//   - a: The first integer to compare.
-//   - b: The second integer to compare.
-//
-// Returns:
-//   - The smaller of the two integers.
+// min returns the smaller of a and b.
 func min(a, b int) int {
 	if a < b {
 		return a
@@ -87,15 +69,7 @@ func min(a, b int) int {
 	return b
 }
 
-// generateSecureRandomString creates a cryptographically secure random string.
-// It generates random bytes using crypto/rand and encodes them as hexadecimal.
-// This is used for session IDs and other security-sensitive random values.
-// Parameters:
-//   - length: The number of random bytes to generate (output will be 2x this length in hex).
-//
-// Returns:
-//   - The hex-encoded random string.
-//   - An error if reading random bytes fails.
+// generateSecureRandomString returns length random bytes, hex-encoded.
 func generateSecureRandomString(length int) (string, error) {
 	bytes := make([]byte, length)
 	if _, err := rand.Read(bytes); err != nil {
@@ -104,8 +78,7 @@ func generateSecureRandomString(length int) (string, error) {
 	return hex.EncodeToString(bytes), nil
 }
 
-// Cookie name suffixes used for session management
-// These are appended to the cookiePrefix to create full cookie names
+// Suffixes appended to cookiePrefix to form cookie names.
 // #nosec G101 -- These are cookie name suffixes, not hardcoded credentials
 const (
 	mainCookieSuffix     = "m"
@@ -121,16 +94,11 @@ const (
 const maxCleanupCookies = 32
 
 const (
-	// maxCookieSize is the maximum raw data size per chunk before securecookie encoding.
-	//
-	// Browser cookie limit: 4096 bytes
-	// Securecookie overhead: ~2x (gob + AES encryption + MAC + double base64)
-	// Safety headroom: 1000 bytes for cookie metadata, headers, edge cases
-	//
-	// Math: 1400 raw → ~2800 encoded → safely under (4096 - 1000 = 3096) limit
+	// maxCookieSize is the raw data per chunk. securecookie roughly doubles it, which
+	// stays well under the 4096-byte browser limit.
 	maxCookieSize = 1400
 
-	// maxCombinedChunks is the maximum number of chunks allowed for combined session
+	// maxCombinedChunks bounds the chunks of one combined session.
 	maxCombinedChunks = 10
 
 	// Decompressed size caps; larger data is refused, never truncated.
@@ -142,8 +110,8 @@ const (
 	minEncryptionKeyLength = 32
 )
 
-// combinedSessionPayload is the JSON structure for combined cookie storage.
-// Uses short field names to minimize size.
+// combinedSessionPayload is the JSON of the combined cookie; short names save
+// space.
 type combinedSessionPayload struct {
 	X  map[string]interface{} `json:"x,omitempty"`
 	A  string                 `json:"a,omitempty"`
@@ -155,7 +123,7 @@ type combinedSessionPayload struct {
 	N  string                 `json:"n,omitempty"`
 	Cv string                 `json:"cv,omitempty"`
 	Ip string                 `json:"ip,omitempty"`
-	Ru string                 `json:"ru,omitempty"` // redirect_uri used at initiate; reused at callback so a per-request rebuild can't drift (R136)
+	Ru string                 `json:"ru,omitempty"` // redirect_uri of the initiate request, reused at callback
 	Ca int64                  `json:"ca,omitempty"`
 	Ea int64                  `json:"ea,omitempty"` // access-token expiry (unix); a dedicated field because JSON would turn an int64 in X into a float64
 	Rc int                    `json:"rc,omitempty"`
@@ -181,14 +149,11 @@ var knownSessionKeys = map[string]bool{
 	"access_token_expires_at": true,
 }
 
-// accessTokenExpiresAtKey holds the access token's expiry (unix seconds) in
-// mainSession.Values. It describes the stored access token only and is dropped
-// whenever that token changes (see SetAccessToken).
+// accessTokenExpiresAtKey holds the unix expiry of the stored access token;
+// SetAccessToken drops it when the token changes.
 const accessTokenExpiresAtKey = "access_token_expires_at"
 
-// compressCombinedPayload compresses the combined session payload using gzip.
-// It serializes the payload to JSON, compresses it, and returns base64-encoded data.
-// Returns the compressed string and any error encountered.
+// compressCombinedPayload returns the payload as base64 of gzipped JSON.
 func compressCombinedPayload(payload *combinedSessionPayload) (string, error) {
 	jsonData, err := json.Marshal(payload)
 	if err != nil {
@@ -208,10 +173,8 @@ func compressCombinedPayload(payload *combinedSessionPayload) (string, error) {
 	return compressed, nil
 }
 
-// decompressCombinedPayload decompresses a base64+gzip encoded combined session payload.
-// readers pools *gzip.Reader values: a new reader allocates its 32 KB window,
-// which is a large per-request cost under yaegi.
-// Returns the deserialized payload and any error encountered.
+// decompressCombinedPayload reverses compressCombinedPayload. readers pools
+// gzip.Readers: a new one allocates a 32 KB window, costly under Yaegi.
 func decompressCombinedPayload(compressed string, readers *sync.Pool) (*combinedSessionPayload, error) {
 	if compressed == "" {
 		return nil, fmt.Errorf("empty compressed data")
@@ -257,8 +220,7 @@ func chunkDigest(data string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// splitCombinedIntoChunks splits compressed data into chunks of maxCookieSize.
-// Returns the chunks and the total number of chunks.
+// splitCombinedIntoChunks splits data into pieces of chunkSize.
 func splitCombinedIntoChunks(data string, chunkSize int) []string {
 	if len(data) <= chunkSize {
 		return []string{data}
@@ -275,8 +237,8 @@ func splitCombinedIntoChunks(data string, chunkSize int) []string {
 	return chunks
 }
 
-// assembleCombinedChunks reassembles chunks back into the original compressed data.
-// It reads chunks from session values in order (chunk_0, chunk_1, etc.).
+// assembleCombinedChunks joins the "d" values of the sessions in order, up to
+// the first missing one.
 func assembleCombinedChunks(sessions []*sessions.Session) string {
 	if len(sessions) == 0 {
 		return ""
@@ -297,14 +259,8 @@ func assembleCombinedChunks(sessions []*sessions.Session) string {
 	return strings.Join(parts, "")
 }
 
-// compressToken compresses a JWT token using gzip compression if beneficial.
-// It validates the token format, attempts compression, and verifies the compressed
-// data can be decompressed correctly. Only compresses if it reduces size.
-// Parameters:
-//   - token: The JWT token string to potentially compress.
-//
-// Returns:
-//   - The base64 encoded, gzipped string, or the original string if compression fails.
+// compressToken returns the token gzipped and base64-encoded, or unchanged when
+// that fails or does not shrink it. It checks the round trip.
 func compressToken(token string) string {
 	if token == "" {
 		return token
@@ -357,26 +313,14 @@ func compressToken(token string) string {
 	return compressed
 }
 
-// decompressToken decompresses a previously compressed token string.
-// It decodes the base64 data, validates gzip headers, and decompresses safely
-// with size limits to prevent compression bombs.
-// Parameters:
-//   - compressed: The base64-encoded compressed token string.
-//
-// Returns:
-//   - The decompressed original string, or the input string if decompression fails.
+// decompressToken reverses compressToken, with a size cap against compression
+// bombs. It returns the input when it cannot decompress.
 func decompressToken(compressed string) string {
 	return decompressTokenInternal(compressed)
 }
 
-// decompressTokenInternal is the internal decompression function.
-// Separated internal function for integrity verification during compression.
-// It performs the actual decompression logic with proper resource management.
-// Parameters:
-//   - compressed: The compressed token string to decompress.
-//
-// Returns:
-//   - The decompressed token or the original string if decompression fails.
+// decompressTokenInternal is decompressToken without the wrapper, so
+// compressToken can verify its own output.
 func decompressTokenInternal(compressed string) string {
 	if compressed == "" {
 		return compressed
@@ -432,10 +376,8 @@ func decompressTokenInternal(compressed string) string {
 	return decompressedStr
 }
 
-// SessionManager manages OIDC session state and cookie-based storage.
-// It provides secure session management with support for token compression,
-// chunked storage for large tokens, session pooling for performance,
-// session object reuse and supports both HTTP and HTTPS schemes.
+// SessionManager stores OIDC sessions in chunked, compressed cookies and pools
+// session objects.
 type SessionManager struct {
 	sessionPool    sync.Pool
 	gzipReaders    sync.Pool
@@ -459,40 +401,25 @@ type SessionManager struct {
 	hostOnly       bool
 }
 
-// NewSessionManager creates a new SessionManager instance with secure defaults.
-// It initializes the cookie store with encryption, sets up session pooling,
-// and configures chunk management for large tokens.
-// Parameters:
-//   - encryptionKey: The key for encrypting session cookies (minimum 32 bytes).
-//   - forceHTTPS: Whether to force HTTPS-only cookies regardless of request scheme.
-//   - cookieDomain: The domain for session cookies (empty for auto-detection).
-//   - cookiePrefix: Prefix for session cookie names (empty for default "_oidc_raczylo_").
-//   - sessionMaxAge: Maximum session age duration (0 for default 24 hours).
-//   - logger: Logger instance for debug and error logging.
-//
-// Returns:
-//   - The configured SessionManager instance.
-//   - An error if the encryption key does not meet minimum length requirements.
+// NewSessionManager builds the cookie store. encryptionKey needs at least
+// minEncryptionKeyLength bytes. An empty cookieDomain is derived per request, an
+// empty cookiePrefix is defaultCookiePrefix, and sessionMaxAge 0 means 24h.
 func NewSessionManager(encryptionKey string, forceHTTPS bool, cookieDomain string, cookiePrefix string, sessionMaxAge time.Duration, logger *Logger) (*SessionManager, error) {
 	if len(encryptionKey) < minEncryptionKeyLength {
 		return nil, fmt.Errorf("encryption key must be at least %d bytes long", minEncryptionKeyLength)
 	}
 
-	// Set default cookie prefix if not provided
 	if cookiePrefix == "" {
 		cookiePrefix = defaultCookiePrefix
 	}
 
-	// Set default session max age if not provided (24 hours for backward compatibility)
 	if sessionMaxAge == 0 {
 		sessionMaxAge = absoluteSessionTimeout
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	// Derive independent authentication + encryption keys so the session cookie
-	// is AES-256 encrypted and HMAC authenticated, not merely signed. See
-	// deriveCookieKeys: a single key would leave the stored tokens in plaintext.
+	// Separate keys: the cookie is encrypted, not only signed (see deriveCookieKeys).
 	authKey, encKey := deriveCookieKeys(encryptionKey)
 
 	sm := &SessionManager{
@@ -507,18 +434,14 @@ func NewSessionManager(encryptionKey string, forceHTTPS bool, cookieDomain strin
 		cancel:        cancel,
 	}
 
-	// Bind the cookie codec's timestamp validity (and the cookie Max-Age) to the
-	// configured session lifetime instead of gorilla's 30-day default, so a
-	// stolen cookie is not cryptographically valid for up to 30 days regardless
-	// of the (possibly much shorter) configured sessionMaxAge (rank 13).
+	// Bind the codec timestamp and Max-Age to sessionMaxAge; gorilla's default is 30
+	// days, during which a stolen cookie would stay valid.
 	if cs, ok := sm.store.(*sessions.CookieStore); ok {
 		cs.MaxAge(int(sessionMaxAge.Seconds()))
 	}
 
-	// Initialize global memory monitoring (singleton)
 	sm.memoryMonitor = GetGlobalTaskMemoryMonitor(logger)
 
-	// Start memory monitoring every 30 seconds (will skip if already started)
 	if err := sm.memoryMonitor.Start(30 * time.Second); err != nil {
 		logger.Debugf("Failed to start memory monitoring: %v", err)
 	}
@@ -541,41 +464,32 @@ func NewSessionManager(encryptionKey string, forceHTTPS bool, cookieDomain strin
 		return sd
 	}
 
-	// Start background cleanup routine
 	go sm.backgroundCleanup()
 
 	return sm, nil
 }
 
-// Cookie name helper methods - build cookie names using the configured prefix
-
-// mainCookieName returns the main session cookie name with the configured prefix
 func (sm *SessionManager) mainCookieName() string {
 	return sm.cookiePrefix + mainCookieSuffix
 }
 
-// accessTokenCookieName returns the access token cookie name with the configured prefix
 func (sm *SessionManager) accessTokenCookieName() string {
 	return sm.cookiePrefix + accessTokenSuffix
 }
 
-// refreshTokenCookieName returns the refresh token cookie name with the configured prefix
 func (sm *SessionManager) refreshTokenCookieName() string {
 	return sm.cookiePrefix + refreshTokenSuffix
 }
 
-// idTokenCookieName returns the ID token cookie name with the configured prefix
 func (sm *SessionManager) idTokenCookieName() string {
 	return sm.cookiePrefix + idTokenSuffix
 }
 
-// combinedCookieName returns the combined session cookie base name with the configured prefix
-// Chunk cookies are named: prefix + "s" + "_" + chunkIndex (e.g., "_oidc_raczylo_s_0")
+// Chunk cookies are named prefix + "s" + "_" + index, e.g. "_oidc_raczylo_s_0".
 func (sm *SessionManager) combinedCookieName() string {
 	return sm.cookiePrefix + combinedCookieSuffix
 }
 
-// combinedChunkCookieName returns the name for a specific combined session chunk
 func (sm *SessionManager) combinedChunkCookieName(chunkIndex int) string {
 	return fmt.Sprintf("%s_%d", sm.combinedCookieName(), chunkIndex)
 }
@@ -585,7 +499,7 @@ func (sm *SessionManager) GetCookiePrefix() string {
 	return sm.cookiePrefix
 }
 
-// Shutdown gracefully shuts down the SessionManager and all its background tasks
+// Shutdown stops the cleanup goroutine, memory monitor and chunk manager.
 func (sm *SessionManager) Shutdown() error {
 	var shutdownErr error
 	sm.shutdownOnce.Do(func() {
@@ -593,22 +507,18 @@ func (sm *SessionManager) Shutdown() error {
 			sm.logger.Debug("SessionManager shutdown initiated")
 		}
 
-		// Cancel context to stop all background operations
 		if sm.cancel != nil {
 			sm.cancel()
 		}
 
-		// Stop memory monitor
 		if sm.memoryMonitor != nil {
 			sm.memoryMonitor.Stop()
 		}
 
-		// Stop chunk manager
 		if sm.chunkManager != nil {
 			sm.chunkManager.Shutdown()
 		}
 
-		// Force garbage collection to help cleanup
 		runtime.GC()
 
 		if sm.logger != nil {
@@ -618,7 +528,6 @@ func (sm *SessionManager) Shutdown() error {
 	return shutdownErr
 }
 
-// backgroundCleanup runs periodic cleanup tasks for session management
 func (sm *SessionManager) backgroundCleanup() {
 	ticker := time.NewTicker(5 * time.Minute) // Cleanup every 5 minutes
 	defer ticker.Stop()
@@ -636,7 +545,6 @@ func (sm *SessionManager) backgroundCleanup() {
 	}
 }
 
-// performCleanupCycle executes a complete cleanup cycle
 func (sm *SessionManager) performCleanupCycle() {
 	if sm.logger != nil {
 		sm.logger.Debug("Starting background cleanup cycle")
@@ -644,13 +552,10 @@ func (sm *SessionManager) performCleanupCycle() {
 
 	startTime := time.Now()
 
-	// Run periodic chunk cleanup
 	sm.PeriodicChunkCleanup()
 
-	// Clean up session pool by forcing GC on old sessions
 	sm.cleanupSessionPool()
 
-	// Force garbage collection if memory usage is high
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 	if m.HeapAlloc > 50*1024*1024 { // 50MB threshold
@@ -666,7 +571,6 @@ func (sm *SessionManager) performCleanupCycle() {
 	}
 }
 
-// cleanupSessionPool performs cleanup on the session pool
 func (sm *SessionManager) cleanupSessionPool() {
 	cleaned := 0
 	const maxCleanup = 20 // Limit cleanup per cycle to avoid performance impact
@@ -713,15 +617,13 @@ func (sm *SessionManager) GetSessionStats() map[string]interface{} {
 	return stats
 }
 
-// PeriodicChunkCleanup performs comprehensive session maintenance and cleanup.
-// It cleans up orphaned token chunks, expired sessions, and unused pool objects.
-// This helps maintain performance and prevent cookie accumulation in client browsers.
+// PeriodicChunkCleanup expires chunk-manager sessions and drops pooled objects.
 func (sm *SessionManager) PeriodicChunkCleanup() {
 	if sm == nil || sm.logger == nil {
 		return
 	}
 
-	// Check if context is canceled or we're in test mode to prevent logging after test completion
+	// Skip the whole cycle after Shutdown and in test mode.
 	if sm.ctx == nil || sm.ctx.Err() != nil || isTestMode() {
 		return // Skip logging if context is canceled or in test mode
 	}
@@ -741,7 +643,6 @@ func (sm *SessionManager) PeriodicChunkCleanup() {
 		}
 	}
 
-	// Cleanup expired sessions in chunk manager to prevent memory leaks
 	if sm.chunkManager != nil {
 		sm.chunkManager.CleanupExpiredSessions()
 	}
@@ -758,7 +659,6 @@ func (sm *SessionManager) PeriodicChunkCleanup() {
 		}
 	}
 
-	// Check context before final logging
 	if sm.ctx != nil && sm.ctx.Err() == nil && !isTestMode() {
 		cleanupDuration := time.Since(cleanupStart)
 		sm.logger.Debugf("Session cleanup completed in %v: pool_cleaned=%d, orphaned_chunks=%d, expired_sessions=%d, errors=%d",
@@ -766,14 +666,8 @@ func (sm *SessionManager) PeriodicChunkCleanup() {
 	}
 }
 
-// ValidateSessionHealth performs comprehensive validation of session integrity.
-// It checks authentication state, validates token formats, and detects
-// potential tampering or corruption in session data.
-// Parameters:
-//   - sessionData: The session data to validate.
-//
-// Returns:
-//   - An error describing any validation failures, nil if session is healthy.
+// ValidateSessionHealth checks a session's authentication state, token formats
+// and tampering indicators.
 func (sm *SessionManager) ValidateSessionHealth(sessionData *SessionData) error {
 	if sessionData == nil {
 		return fmt.Errorf("session data is nil")
@@ -812,15 +706,8 @@ func (sm *SessionManager) ValidateSessionHealth(sessionData *SessionData) error 
 	return nil
 }
 
-// validateTokenFormat validates the structure and format of authentication tokens.
-// It checks for corruption markers, validates JWT structure if applicable,
-// and ensures tokens meet format requirements.
-// Parameters:
-//   - token: The token string to validate.
-//   - tokenType: The type of token being validated (for error messages).
-//
-// Returns:
-//   - An error if the token has invalid structure or exceeds size limits.
+// validateTokenFormat rejects a token with corruption markers, a bad JWT
+// structure or an excessive size.
 func (sm *SessionManager) validateTokenFormat(token, tokenType string) error {
 	if token == "" {
 		return nil
@@ -845,14 +732,8 @@ func (sm *SessionManager) validateTokenFormat(token, tokenType string) error {
 	return nil
 }
 
-// detectSessionTampering checks for indicators of session tampering.
-// It examines session values for path traversal attempts, XSS payloads,
-// and suspicious data patterns that might indicate malicious modification.
-// Parameters:
-//   - sessionData: The session data to examine for tampering.
-//
-// Returns:
-//   - An error if tampering is detected, nil if session appears safe.
+// detectSessionTampering looks for path traversal and script payloads in session
+// values.
 func (sm *SessionManager) detectSessionTampering(sessionData *SessionData) error {
 	if sessionData.mainSession == nil {
 		return fmt.Errorf("main session is missing")
@@ -875,11 +756,7 @@ func (sm *SessionManager) detectSessionTampering(sessionData *SessionData) error
 	return nil
 }
 
-// GetSessionMetrics returns metrics about session management for monitoring purposes.
-// It provides information about session configuration, security settings,
-// and internal state for debugging and monitoring.
-// Returns:
-//   - A map containing session metrics and configuration information.
+// GetSessionMetrics returns configuration and security settings for monitoring.
 func (sm *SessionManager) GetSessionMetrics() map[string]interface{} {
 	metrics := make(map[string]interface{})
 	metrics["session_manager_type"] = "CookieStore"
@@ -900,15 +777,8 @@ func (sm *SessionManager) GetSessionMetrics() map[string]interface{} {
 	return metrics
 }
 
-// EnhanceSessionSecurity applies additional security measures to session options.
-// It configures secure cookies, domain detection, SameSite policies, and
-// adapts security settings based on request context and client characteristics.
-// Parameters:
-//   - options: The base session options to enhance (can be nil).
-//   - r: The HTTP request context for security decisions.
-//
-// Returns:
-//   - Enhanced sessions.Options with additional security measures.
+// EnhanceSessionSecurity returns options (nil allowed) hardened for request r:
+// HttpOnly, SameSite, Secure, Path and Domain.
 func (sm *SessionManager) EnhanceSessionSecurity(options *sessions.Options, r *http.Request) *sessions.Options {
 	if options == nil {
 		options = &sessions.Options{}
@@ -925,8 +795,8 @@ func (sm *SessionManager) EnhanceSessionSecurity(options *sessions.Options, r *h
 			options.Secure = true
 		}
 
-		// Keep SameSite=Lax consistently for OAuth flows
-		// Removed dynamic switching based on XMLHttpRequest header to prevent redirect loop
+		// Always Lax: the OAuth callback is a cross-site navigation, and switching by
+		// request type causes redirect loops.
 		options.SameSite = http.SameSiteLaxMode
 	}
 
@@ -941,30 +811,21 @@ func (sm *SessionManager) EnhanceSessionSecurity(options *sessions.Options, r *h
 		sm.logger.Debugf("Using configured cookie domain: %s", sm.cookieDomain)
 	} else if options.Domain == "" && r != nil {
 		host := r.Host
-		// Strip the port before the subdomain-bounding check below; a ported
-		// r.Host (e.g. app.example.com:8080) would otherwise fail
-		// HasSuffix(host, "."+fh) and wrongly fall back to the strict
-		// parent X-Forwarded-Host, scoping the token-bearing session cookie
-		// to every sibling subdomain.
+		// Strip the port first: a ported r.Host would fail the suffix check and fall back
+		// to the parent X-Forwarded-Host, sharing the token cookie with sibling
+		// subdomains.
 		if ci := strings.Index(host, ":"); ci != -1 {
 			host = host[:ci]
 		}
 
 		if forwardedHost := r.Header.Get("X-Forwarded-Host"); forwardedHost != "" {
-			// Only use the forwarded host when it is the serving host or a
-			// subdomain of it. A broader/unrelated X-Forwarded-Host (e.g.
-			// example.com for app.example.com) would scope the token-bearing
-			// session cookie to every sibling subdomain.
 			fh := forwardedHost
 			if ci := strings.Index(fh, ":"); ci != -1 {
 				fh = fh[:ci]
 			}
-			// X-Forwarded-Host is authoritative in a reverse-proxy setup
-			// (Traefik forwards the external host; r.Host is the internal
-			// service). Keep it unless it is a strict parent of the serving
-			// host, which would scope the token-bearing cookie to sibling
-			// subdomains — then fall back to the serving host.
-			// DNS names and the cookie Domain attribute are case-insensitive.
+			// X-Forwarded-Host is the external host behind the proxy. Keep it unless it is a
+			// strict parent of r.Host: that would share the token cookie with sibling
+			// subdomains. DNS names and cookie Domain are case-insensitive.
 			host = strings.ToLower(host)
 			fh = strings.ToLower(fh)
 			if !strings.HasSuffix(host, "."+fh) {
@@ -984,14 +845,7 @@ func (sm *SessionManager) EnhanceSessionSecurity(options *sessions.Options, r *h
 	return options
 }
 
-// getSessionOptions creates base session options with security settings.
-// It configures cookie security, lifetime, path, and domain settings
-// based on the HTTPS status and manager configuration.
-// Parameters:
-//   - isSecure: Whether the request is over HTTPS or should be treated as secure.
-//
-// Returns:
-//   - A pointer to a configured sessions.Options struct.
+// getSessionOptions returns the base cookie options; isSecure sets Secure.
 func (sm *SessionManager) getSessionOptions(isSecure bool) *sessions.Options {
 	baseOptions := &sessions.Options{
 		HttpOnly: true,
@@ -1012,8 +866,8 @@ const hostCookiePrefix = "__Host-"
 func (sm *SessionManager) useHostOnlyCookies() {
 	sm.hostOnly = true
 	sm.cookiePrefix = hostCookiePrefix + strings.TrimPrefix(sm.cookiePrefix, hostCookiePrefix)
-	// Some expiry paths write the store defaults, and a browser ignores a
-	// "__Host-" deletion without Secure.
+	// Some expiry paths use the store defaults, and a browser ignores a "__Host-"
+	// deletion without Secure.
 	if cs, ok := sm.store.(*sessions.CookieStore); ok {
 		cs.Options.Secure, cs.Options.Domain, cs.Options.Path = true, "", "/"
 	}
@@ -1116,10 +970,8 @@ func removeCookies(req *http.Request, prefix string) {
 	}
 }
 
-// effectiveCookiePath returns the path session cookies are written at: the
-// configured cookiePath, or "/" when none is set (backward compatible). Cookie
-// writes and deletions must use the same path, because a browser deletes a
-// cookie only when name, domain and path all match.
+// effectiveCookiePath is cookiePath, or "/". Writes and deletions must use the
+// same path: a browser deletes only on a name, domain and path match.
 func (sm *SessionManager) effectiveCookiePath() string {
 	if sm.cookiePath == "" {
 		return "/"
@@ -1127,13 +979,8 @@ func (sm *SessionManager) effectiveCookiePath() string {
 	return sm.cookiePath
 }
 
-// CleanupOldCookies removes stale session cookies from the client browser.
-// This method handles cleanup of cookies that may exist with different domain
-// configurations, ensuring clean state when domain settings change.
-// It removes cookies with various domain variations to ensure cleanup after configuration changes.
-// Parameters:
-//   - w: The HTTP response writer for setting cookie deletion headers.
-//   - r: The HTTP request containing cookies to examine and clean up.
+// CleanupOldCookies expires session cookies left under other domain variants,
+// after a domain setting change.
 func (sm *SessionManager) CleanupOldCookies(w http.ResponseWriter, r *http.Request) {
 	cookies := r.Cookies()
 
@@ -1146,7 +993,6 @@ func (sm *SessionManager) CleanupOldCookies(w http.ResponseWriter, r *http.Reque
 		host = host[:colonIndex]
 	}
 
-	// This ensures we clean up cookies from various possible domains
 	var domainsToClean []string
 
 	if host != "" && !strings.Contains(host, "localhost") && !strings.Contains(host, "127.0.0.1") {
@@ -1213,23 +1059,9 @@ func (sm *SessionManager) CleanupOldCookies(w http.ResponseWriter, r *http.Reque
 	}
 }
 
-// GetSession retrieves or creates session data from the HTTP request.
-// It first tries to load from combined cookies (new format), falling back to legacy
-// cookies if combined cookies don't exist. Performs validation and timeout checks.
-// The returned session must be explicitly returned to the pool by calling
-// returnToPoolSafely() to prevent memory leaks.
-// MEMORY LEAK FIX: Session is NOT returned to pool here - caller must call ReturnToPool() when done.
-// Parameters:
-//   - r: The HTTP request containing session cookies.
-//
-// Returns:
-//   - The loaded SessionData instance.
-//
-// newSession returns a clean, pooled session with no cookie state loaded. It
-// is used when the request's session cookie is expired: GetSession keeps
-// re-reading that same expired cookie and returns nil, so the caller needs a
-// fresh session to (re-)initiate authentication rather than erroring out.
-// Mirrors GetSession's pool/activeSessions accounting.
+// newSession returns a pooled session with no cookie state, for a request whose
+// session cookie is expired: GetSession keeps reading that cookie and returns nil.
+// It keeps GetSession's pool and activeSessions accounting.
 func (sm *SessionManager) newSession(r *http.Request) *SessionData {
 	sessionData, _ := sm.sessionPool.Get().(*SessionData) // Safe to ignore: pool return is best-effort
 	if sessionData == nil {
@@ -1244,10 +1076,8 @@ func (sm *SessionManager) newSession(r *http.Request) *SessionData {
 	atomic.AddInt64(&sm.poolHits, 1)
 	atomic.AddInt64(&sm.activeSessions, 1)
 
-	// GetSession normally populates the four legacy sub-sessions from the
-	// request; newSession runs where that read already failed (expired
-	// cookie), so initialize non-nil containers here. Downstream auth
-	// flow (SetCSRF/SetNonce/... then Save) writes through these.
+	// newSession runs after the cookie read failed, so create the sub-sessions that
+	// later Set calls and Save write through.
 	if sessionData.mainSession == nil {
 		sessionData.mainSession, _ = sm.store.Get(r, sm.mainCookieName())
 	}
@@ -1263,7 +1093,9 @@ func (sm *SessionManager) newSession(r *http.Request) *SessionData {
 	return sessionData
 }
 
-// - An error if session loading or validation fails.
+// GetSession loads the session from the combined cookies, else from the legacy
+// cookies, and checks its age. It fails on an invalid or timed-out session. The
+// caller must release the result with returnToPoolSafely.
 func (sm *SessionManager) GetSession(r *http.Request) (*SessionData, error) {
 	// A browser holds one "__Host-" cookie per name, so a repeat is forged.
 	// Without that guarantee a rejection could loop: a login cannot delete a
@@ -1306,11 +1138,8 @@ func (sm *SessionManager) GetSession(r *http.Request) (*SessionData, error) {
 		// Check session timeout
 		if sessionData.getCreatedAtUnsafe() > 0 {
 			if time.Since(time.Unix(sessionData.getCreatedAtUnsafe(), 0)) > sm.sessionMaxAge {
-				// handleError returns the session to the pool and fully
-				// resets it; do NOT call Clear() here too, or the same
-				// pointer is pooled twice (two GetSession calls hand out
-				// one shared object -> data race / session bleed) and
-				// activeSessions is double-decremented.
+				// handleError already pools and resets the session; calling Clear() too would pool
+				// it twice, so two requests would share one object.
 				return handleError(fmt.Errorf("session timeout"), "session expired")
 			}
 		}
@@ -1330,8 +1159,7 @@ func (sm *SessionManager) GetSession(r *http.Request) (*SessionData, error) {
 
 	if createdAt, ok := sessionData.mainSession.Values["created_at"].(int64); ok {
 		if time.Since(time.Unix(createdAt, 0)) > sm.sessionMaxAge {
-			// handleError returns the session to the pool and resets it;
-			// do not also call Clear() (double pool-put, see above).
+			// handleError already pools and resets the session (see above).
 			return handleError(fmt.Errorf("session timeout"), "session expired")
 		}
 	}
@@ -1384,21 +1212,20 @@ func (sm *SessionManager) loadFromCombinedCookies(r *http.Request, sessionData *
 		return false
 	}
 
-	// Get total chunk count from first chunk
 	totalChunks, ok := firstChunk.Values["n"].(int)
 	if !ok || totalChunks < 1 || totalChunks > maxCombinedChunks {
 		sm.logger.Debugf("Invalid combined cookie chunk count: %v", firstChunk.Values["n"])
 		return false
 	}
-	// The first chunk must carry index 0; a set whose metadata disagrees with
-	// its cookie position is a mixed-generation set from an interrupted save.
+	// Chunk 0 must carry index 0; a mismatch means a mixed-generation set from an
+	// interrupted save.
 	if idx, idxOk := firstChunk.Values["i"].(int); !idxOk || idx != 0 {
 		sm.logger.Debugf("Combined cookie chunk 0 has invalid index: %v", firstChunk.Values["i"])
 		return false
 	}
 
-	// Every chunk of one save carries the same id and payload digest. Cookies
-	// of earlier releases carry neither and expire with the cookie lifetime.
+	// Every chunk of one save has the same id and payload digest. Cookies of earlier
+	// releases have neither.
 	saveID, _ := firstChunk.Values["g"].(string)
 	digest, _ := firstChunk.Values["h"].(string)
 	if (saveID == "") != (digest == "") {
@@ -1406,7 +1233,6 @@ func (sm *SessionManager) loadFromCombinedCookies(r *http.Request, sessionData *
 		return false
 	}
 
-	// Load all chunks
 	chunkSessions := make([]*sessions.Session, totalChunks)
 	chunkSessions[0] = firstChunk
 	sessionData.combinedChunks[0] = firstChunk
@@ -1417,10 +1243,8 @@ func (sm *SessionManager) loadFromCombinedCookies(r *http.Request, sessionData *
 			sm.logger.Debugf("Missing combined cookie chunk %d", i)
 			return false
 		}
-		// Verify each chunk's own stored index/count match its cookie
-		// position. Without this a partial write can leave a cookie set of
-		// mixed generations that reassembles and decompresses into
-		// valid-looking but wrong session data.
+		// Check each chunk's index and count: a partial write can otherwise reassemble
+		// into valid-looking but wrong data.
 		idx, idxOk := chunk.Values["i"].(int)
 		n, nOk := chunk.Values["n"].(int)
 		if !idxOk || idx != i || !nOk || n != totalChunks {
@@ -1437,7 +1261,6 @@ func (sm *SessionManager) loadFromCombinedCookies(r *http.Request, sessionData *
 		sessionData.combinedChunks[i] = chunk
 	}
 
-	// Assemble and decompress
 	compressed := assembleCombinedChunks(chunkSessions)
 	if compressed == "" {
 		sm.logger.Debug("Failed to assemble combined chunks")
@@ -1457,14 +1280,12 @@ func (sm *SessionManager) loadFromCombinedCookies(r *http.Request, sessionData *
 		return false
 	}
 
-	// Hydrate the legacy session objects for compatibility with existing getter methods
-	// We need to initialize them even though we're using combined storage
+	// Fill the legacy session objects too, for the getters that read them.
 	sessionData.mainSession, _ = sm.store.Get(r, sm.mainCookieName())
 	sessionData.accessSession, _ = sm.store.Get(r, sm.accessTokenCookieName())
 	sessionData.refreshSession, _ = sm.store.Get(r, sm.refreshTokenCookieName())
 	sessionData.idTokenSession, _ = sm.store.Get(r, sm.idTokenCookieName())
 
-	// Populate legacy session values from combined payload
 	sessionData.mainSession.Values["user_identifier"] = payload.Ui
 	sessionData.mainSession.Values["authenticated"] = payload.Au
 	sessionData.mainSession.Values["csrf"] = payload.Cs
@@ -1478,7 +1299,6 @@ func (sm *SessionManager) loadFromCombinedCookies(r *http.Request, sessionData *
 		sessionData.mainSession.Values[accessTokenExpiresAtKey] = payload.Ea
 	}
 
-	// Restore extra custom session values
 	for key, val := range payload.X {
 		sessionData.mainSession.Values[key] = val
 	}
@@ -1498,21 +1318,10 @@ func (sm *SessionManager) loadFromCombinedCookies(r *http.Request, sessionData *
 	return true
 }
 
-// getTokenChunkSessions loads all available token chunk sessions for a given token type.
-// It iterates through numbered chunk sessions until no more are found,
-// populating the provided chunks map with the loaded sessions.
-// Parameters:
-//   - r: The HTTP request containing chunk cookies.
-//   - baseName: The base cookie name for the token type (e.g., "_oidc_raczylo_a").
-//   - chunks: The map (typically SessionData.accessTokenChunks or SessionData.refreshTokenChunks)
-//     to populate with the found session chunks.
+// getTokenChunkSessions loads the chunk cookies baseName_0, _1, ... into chunks.
 func (sm *SessionManager) getTokenChunkSessions(r *http.Request, baseName string, chunks map[int]*sessions.Session) {
-	// Bound the scan at MaxChunks (50) so an oversized set of chunk
-	// cookies (attack or corruption) can't drive unbounded
-	// securecookie decrypts. Loading through index 50 still lets
-	// processChunkedToken's len(chunks) > MaxChunks check fire, so the
-	// overflow → error behavior is unchanged; indices beyond 50 would be
-	// rejected anyway (R183).
+	// Scan up to index 50 to bound decrypts of forged cookies; one past MaxChunks
+	// still trips processChunkedToken's overflow error.
 	const maxChunkScan = 50
 	for i := 0; i <= maxChunkScan; i++ {
 		sessionName := fmt.Sprintf("%s_%d", baseName, i)
@@ -1524,16 +1333,14 @@ func (sm *SessionManager) getTokenChunkSessions(r *http.Request, baseName string
 	}
 }
 
-// SessionData represents a user's authentication session with comprehensive token management.
-// It handles main session data and supports large tokens that need to be
-// split across multiple cookies due to browser size limitations.
-// Supports both legacy (separate cookies) and combined (single compressed cookie) storage.
+// SessionData is one user's session, in legacy (per-token cookies) or combined
+// (one compressed cookie set) storage.
 type SessionData struct {
 	manager *SessionManager
 
 	request *http.Request
 
-	// Legacy storage (kept for backward compatibility during migration)
+	// Legacy storage, kept for migration.
 	mainSession *sessions.Session
 
 	accessSession *sessions.Session
@@ -1548,7 +1355,7 @@ type SessionData struct {
 
 	idTokenChunks map[int]*sessions.Session
 
-	// Combined storage (new approach - single compressed cookie)
+	// Combined storage.
 	combinedChunks map[int]*sessions.Session
 
 	// useCombinedStorage indicates whether to use the new combined storage format
@@ -1560,96 +1367,54 @@ type SessionData struct {
 
 	dirty bool
 
-	// expireCookie is a one-shot flag set by Clear to force the cookies it
-	// writes to be expired (Max-Age: -1). Without it, Save rebuilds a
-	// positive MaxAge and logout leaves an empty session cookie alive for
-	// the full session lifetime instead of expiring it (R101).
+	// expireCookie makes the next Save expire the cookies (Max-Age -1): set by Clear,
+	// else Save would write a positive MaxAge and keep an empty session alive.
 	expireCookie bool
 
-	// inUse is a best-effort, observational "is this object currently
-	// checked out" flag kept for callers that only need a snapshot (e.g.
-	// token_manager.go's refreshToken abort check). It is updated in
-	// lockstep with sessionOwner but is NOT itself the ownership gate --
-	// see sessionOwner below. FIX-10 follow-up: it used to be, paired with
-	// generation, but two independent atomics left a TOCTOU gap (session.go
-	// re-review finding at line 1829): a stale returnToPoolIfOwner could
-	// read a matching generation and then CompareAndSwap this exact flag
-	// after a NEW owner had already set it true, releasing a session that
-	// owner was actively using.
+	// inUse is an observational snapshot (refreshToken reads it). It is not the
+	// ownership gate: see sessionOwner.
 	inUse atomic.Bool
 
-	// generation counts every handout of this pooled object (bumped by
-	// GetSession and newSession, once each). It is the value ownerGeneration
-	// reports and the value returnToPoolIfOwner is asked to match; it never
-	// resets to zero (not even when the object is pooled), so it uniquely
-	// identifies one particular acquisition for the lifetime of the process.
+	// generation counts handouts of this pooled object. It never resets, so it names
+	// one acquisition.
 	generation atomic.Uint64
 
-	// sessionOwner is the single atomic word that decides ownership: 0 means
-	// free (in the pool, nobody owns it); any nonzero value is the
-	// generation of whoever currently owns it. A handout claims the object
-	// with sessionOwner.Store(newGeneration); a release claims it back with
-	// a CompareAndSwap that checks the expected generation and clears
-	// ownership in the SAME atomic step. Packing the "is this still owned by
-	// generation G" check and the "release it" mutation into one
-	// CompareAndSwap (instead of a separate Load-then-act on inUse) is what
-	// closes the TOCTOU: generation is monotonic and never reused, so once a
-	// new owner's Store overwrites sessionOwner, no later CAS naming an
-	// older generation can ever match again, regardless of how the CAS is
-	// timed against the new owner's own writes.
+	// sessionOwner is 0 when free, else the owning generation. Release uses one
+	// CompareAndSwap on it, so a stale release cannot free a newer owner's session
+	// (a separate check of inUse would race).
 	sessionOwner atomic.Uint64
 
-	// idTokenMemoRaw and idTokenMemo cache getIDTokenUnsafe's validated result
-	// for an unchunked, uncompressed stored token, keyed by the stored value.
-	// A request reads the ID token twice, and each read re-ran full chunk
-	// validation. Cleared by Reset so no result outlives its request.
+	// idTokenMemoRaw and idTokenMemo cache the validated ID token of an unchunked,
+	// uncompressed value, keyed by that value, to validate once per request. Reset
+	// clears them.
 	idTokenMemoRaw string
 	idTokenMemo    string
 
-	// cachedClaimsToken is the ID token string whose claims were last parsed and
-	// cached. A lazy, per-request cache to avoid re-parsing the JWT on every
-	// authenticated request (e.g. for headerTemplates). Protected by sessionMutex.
+	// cachedClaimsToken is the ID token whose claims are cached. Protected by
+	// sessionMutex.
 	cachedClaimsToken string
 
-	// cachedClaims holds the parsed claims for cachedClaimsToken.
 	cachedClaims map[string]interface{}
 
-	// cachedClaimsErr holds the parse error (if any) for cachedClaimsToken so
-	// failures are not retried within the same request.
+	// cachedClaimsErr keeps a parse failure so the request does not retry.
 	cachedClaimsErr error
 }
 
-// IsDirty returns true if the session data has been modified since it was last loaded or saved.
-// This is used to optimize session saves by only writing when necessary.
-// Returns:
-//   - true if the session has pending changes, false otherwise.
+// IsDirty reports unsaved changes.
 func (sd *SessionData) IsDirty() bool {
 	return sd.dirty
 }
 
-// MarkDirty marks the session as having pending changes that need to be saved.
-// This is used when session data hasn't changed in content but should still
-// trigger a session save (e.g., to ensure the cookie is re-issued).
+// MarkDirty forces the next save, for example to re-issue the cookie.
 func (sd *SessionData) MarkDirty() {
 	sd.dirty = true
 }
 
-// Save persists all session data including main session and token chunks.
-// It applies security options, saves all session components, and handles
-// errors gracefully by continuing to save other components even if one fails.
-// Uses combined cookie storage for efficiency when useCombinedStorage is true.
-// Parameters:
-//   - r: The HTTP request context for security option configuration.
-//   - w: The HTTP response writer for setting session cookies.
-//
-// Returns:
-//   - An error if saving any of the session components fails.
+// Save writes the session cookies with options hardened for r, in combined or
+// legacy form, and returns an error if any cookie fails.
 func (sd *SessionData) Save(r *http.Request, w http.ResponseWriter) error {
-	// X-Forwarded-Proto value is compared case-insensitively: reverse proxies
-	// (nginx, Traefik) emit lowercase "https", but a client-controllable or
-	// non-canonical value like "HTTPS" must still yield a Secure cookie.
-	// Case-sensitive comparison here would silently downgrade the session
-	// cookie to transport-unsafe on such a header (R143).
+	// Compare X-Forwarded-Proto case-insensitively, else "HTTPS" yields a cookie
+	// without Secure.
 	isSecure := strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") || r.TLS != nil || sd.manager.forceHTTPS
 
 	options := sd.manager.getSessionOptions(isSecure)
@@ -1662,22 +1427,17 @@ func (sd *SessionData) Save(r *http.Request, w http.ResponseWriter) error {
 		sd.expireCookie = false
 	}
 
-	// Use combined storage for new sessions
 	if sd.useCombinedStorage {
 		return sd.saveCombined(r, w, options)
 	}
 
-	// Legacy storage path (for backward compatibility)
 	return sd.saveLegacy(r, w, options)
 }
 
-// saveCombined saves all session data in a single compressed, chunked cookie.
-// This reduces cookie count and total size through combined compression.
+// saveCombined writes the session as one compressed, chunked cookie set.
 func (sd *SessionData) saveCombined(r *http.Request, w http.ResponseWriter, options *sessions.Options) error {
-	// Build the combined payload. All token/main fields are read under
-	// sessionMutex.RLock so a concurrent Set* (which writes under the
-	// write side) can't tear the payload mid-build (R132). The extra-map
-	// walk below already took the Read side; extend it to the field reads.
+	// Read all fields under one sessionMutex.RLock, so a concurrent Set cannot tear
+	// the payload.
 	sd.sessionMutex.RLock()
 	payload := &combinedSessionPayload{
 		A:  sd.getAccessTokenUnsafe(),
@@ -1694,14 +1454,12 @@ func (sd *SessionData) saveCombined(r *http.Request, w http.ResponseWriter, opti
 		Ea: sd.getAccessTokenExpiresAtUnsafe(),
 		Rc: sd.getRedirectCountUnsafe(),
 	}
-	// Persist the refresh token's issued_at so maxRefreshTokenAge keeps
-	// working after a combined save/load round-trip (it lives on
-	// refreshSession, which is otherwise dropped by combined storage).
+	// issued_at lives on refreshSession, which combined storage drops; keep it so
+	// maxRefreshTokenAge survives a round trip.
 	if ra, ok := sd.refreshSession.Values["issued_at"].(int64); ok {
 		payload.Ri = ra
 	}
 
-	// Collect extra session values not handled by the standard fields
 	if sd.mainSession != nil && len(sd.mainSession.Values) > 0 {
 		extra := make(map[string]interface{})
 		for key, val := range sd.mainSession.Values {
@@ -1709,11 +1467,9 @@ func (sd *SessionData) saveCombined(r *http.Request, w http.ResponseWriter, opti
 			if !ok {
 				continue
 			}
-			// Skip known session keys that are already in the payload
 			if knownSessionKeys[keyStr] {
 				continue
 			}
-			// Store the extra value (must be JSON-serializable)
 			extra[keyStr] = val
 		}
 		if len(extra) > 0 {
@@ -1722,30 +1478,22 @@ func (sd *SessionData) saveCombined(r *http.Request, w http.ResponseWriter, opti
 	}
 	sd.sessionMutex.RUnlock()
 
-	// Compress the payload
 	compressed, err := compressCombinedPayload(payload)
 	if err != nil {
 		sd.manager.logger.Errorf("Failed to compress combined payload: %v", err)
-		// Fall back to legacy storage on compression failure. Expire any
-		// pre-existing combined chunk cookies first, or GetSession
-		// (combined-first) would keep serving the stale combined payload
-		// and shadow the freshly written legacy tokens (R163).
+		// Fall back to legacy storage. Expire the combined chunks first: GetSession
+		// reads combined first and would serve the stale payload.
 		sd.expireOldCombinedChunks(r, w, options, 0)
 		return sd.saveLegacy(r, w, options)
 	}
 
 	sd.manager.logger.Debugf("Combined session: raw payload compressed to %d bytes", len(compressed))
 
-	// Split into chunks
 	chunks := splitCombinedIntoChunks(compressed, maxCookieSize)
 	if len(chunks) > maxCombinedChunks {
 		sd.manager.logger.Errorf("Combined session requires %d chunks, exceeds max %d; falling back to legacy storage", len(chunks), maxCombinedChunks)
-		// The legacy path supports up to 50 token chunks (~100KB), so large
-		// tokens must not drop the session entirely — persist via the
-		// legacy (per-token chunk) format instead of erroring and forcing
-		// the user to re-authenticate (R97). Expire the old combined
-		// chunks first so GetSession's combined-first read serves the
-		// fresh legacy tokens rather than the stale combined payload (R163).
+		// Legacy storage holds up to 50 token chunks, so fall back instead of losing the
+		// session. Expire the combined chunks first (see above).
 		sd.expireOldCombinedChunks(r, w, options, 0)
 		return sd.saveLegacy(r, w, options)
 	}
@@ -1760,7 +1508,6 @@ func (sd *SessionData) saveCombined(r *http.Request, w http.ResponseWriter, opti
 
 	var firstErr error
 
-	// Save each chunk
 	for i, chunkData := range chunks {
 		cookieName := sd.manager.combinedChunkCookieName(i)
 		session, err := sd.manager.writableSession(r, cookieName)
@@ -1788,10 +1535,8 @@ func (sd *SessionData) saveCombined(r *http.Request, w http.ResponseWriter, opti
 		sd.combinedChunks[i] = session
 	}
 
-	// Expire old combined chunks that are no longer needed
 	sd.expireOldCombinedChunks(r, w, options, len(chunks))
 
-	// Expire legacy cookies if they exist (migration)
 	sd.expireLegacyCookies(r, w, options)
 
 	if firstErr == nil {
@@ -1800,8 +1545,7 @@ func (sd *SessionData) saveCombined(r *http.Request, w http.ResponseWriter, opti
 	return firstErr
 }
 
-// saveLegacy saves session data using the old separate cookie approach.
-// Kept for backward compatibility during migration.
+// saveLegacy saves in the per-token cookie layout, kept for migration.
 func (sd *SessionData) saveLegacy(r *http.Request, w http.ResponseWriter, options *sessions.Options) error {
 	sd.mainSession.Options = options
 	sd.accessSession.Options = options
@@ -1852,18 +1596,15 @@ func (sd *SessionData) saveLegacy(r *http.Request, w http.ResponseWriter, option
 	return firstErr
 }
 
-// expireOldCombinedChunks expires combined cookie chunks that are no longer needed.
+// expireOldCombinedChunks expires combined chunk cookies from index currentChunks on.
 func (sd *SessionData) expireOldCombinedChunks(r *http.Request, w http.ResponseWriter, options *sessions.Options, currentChunks int) {
-	// Expire chunks beyond the current count
 	for i := currentChunks; i < maxCombinedChunks; i++ {
 		cookieName := sd.manager.combinedChunkCookieName(i)
 		// Stops at an undecodable chunk, so forged cookies cannot inflate the response.
 		session, err := sd.manager.store.Get(r, cookieName)
 		if err != nil || session.IsNew {
-			// No more old chunks
 			break
 		}
-		// Expire this chunk
 		expireOptions := *options
 		expireOptions.MaxAge = -1
 		session.Options = &expireOptions
@@ -1876,29 +1617,25 @@ func (sd *SessionData) expireOldCombinedChunks(r *http.Request, w http.ResponseW
 	}
 }
 
-// expireLegacyCookies expires old legacy format cookies during migration.
+// expireLegacyCookies expires legacy-layout cookies during migration.
 func (sd *SessionData) expireLegacyCookies(r *http.Request, w http.ResponseWriter, options *sessions.Options) {
 	expireOptions := *options
 	expireOptions.MaxAge = -1
 
-	// Helper to expire a legacy session cookie without clearing in-memory values
-	// IMPORTANT: We must NOT clear values from sessions that sd is holding,
-	// as store.Get() returns the same cached session object
+	// Do not clear the sessions sd holds: store.Get returns the same cached objects.
 	expireLegacyChunk := func(cookieName string) {
 		session, err := sd.manager.store.Get(r, cookieName)
 		if err != nil || session.IsNew {
 			return // Cookie doesn't exist
 		}
 		session.Options = &expireOptions
-		// Clear values from chunk cookies (not the main session objects)
 		for k := range session.Values {
 			delete(session.Values, k)
 		}
 		_ = session.Save(r, w) // Best effort
 	}
 
-	// For main session cookies, only set expiration WITHOUT clearing values
-	// because sd.mainSession, sd.accessSession, etc. point to these same objects
+	// Expire only: sd.mainSession and friends are these same objects.
 	expireLegacyMain := func(cookieName string) {
 		if _, err := r.Cookie(cookieName); err != nil {
 			return // Cookie doesn't exist
@@ -1907,22 +1644,17 @@ func (sd *SessionData) expireLegacyCookies(r *http.Request, w http.ResponseWrite
 		if err != nil {
 			return
 		}
-		// Just expire the cookie, don't clear values (they're still needed in memory)
 		session.Options = &expireOptions
 		_ = session.Save(r, w) // Best effort
 	}
 
-	// Expire main legacy cookies (don't clear in-memory values)
 	expireLegacyMain(sd.manager.mainCookieName())
 	expireLegacyMain(sd.manager.accessTokenCookieName())
 	expireLegacyMain(sd.manager.refreshTokenCookieName())
 	expireLegacyMain(sd.manager.idTokenCookieName())
 
-	// Expire legacy chunk cookies (safe to clear values, they're separate from main sessions).
-	// Each token type is walked to its own limit so a small, un-chunked access token
-	// does not gate refresh/id chunk expiry (R133 P2-A): previously the shared
-	// access-driven loop broke all three series at the first absent access chunk,
-	// leaving stale refresh/id legacy chunk cookies behind after combined migration.
+	// Legacy chunk sessions are separate objects, so clearing them is safe. Walk each
+	// token type on its own, so a short series does not hide the others.
 	expireLegacyChunkSeries := func(baseName string) {
 		for i := 0; i < 50; i++ { // Max legacy chunks was 50
 			chunk := fmt.Sprintf("%s_%d", baseName, i)
@@ -1939,11 +1671,7 @@ func (sd *SessionData) expireLegacyCookies(r *http.Request, w http.ResponseWrite
 	expireLegacyChunkSeries(sd.manager.idTokenCookieName())
 }
 
-// clearSessionValues removes all values from a session and optionally expires it.
-// This is used during session cleanup and logout operations.
-// Parameters:
-//   - session: The session to clear values from.
-//   - expire: If true, sets MaxAge to -1 to expire the cookie.
+// clearSessionValues removes all values; expire also sets MaxAge -1.
 func clearSessionValues(session *sessions.Session, expire bool) {
 	if session == nil {
 		return
@@ -1958,11 +1686,7 @@ func clearSessionValues(session *sessions.Session, expire bool) {
 	}
 }
 
-// clearAllSessionData clears all session data including main session and token chunks.
-// It removes all session values and optionally expires all associated cookies.
-// Parameters:
-//   - r: The HTTP request context (used for chunk cleanup).
-//   - expire: Whether to expire the cookies (set MaxAge to -1).
+// clearAllSessionData clears the main session and all token chunks.
 func (sd *SessionData) clearAllSessionData(r *http.Request, expire bool) {
 	clearSessionValues(sd.mainSession, expire)
 	clearSessionValues(sd.accessSession, expire)
@@ -1990,24 +1714,12 @@ func (sd *SessionData) clearAllSessionData(r *http.Request, expire bool) {
 	}
 }
 
-// sessionClearReleaseHook, when non-nil, runs synchronously right after
-// Clear has released its SessionData back to the object pool (but before
-// Clear returns to its caller). Tests use it to deterministically let a
-// concurrent acquirer claim the freed object before the caller's own
-// deferred pool-return (see ServeHTTP, middleware.go:700-701) runs --
-// reproducing the ABA window FIX-10 closes without depending on
-// sync.Pool's unspecified reuse timing. Always nil outside tests.
+// sessionClearReleaseHook runs after Clear returns the session to the pool, so
+// tests can reacquire it before ServeHTTP's deferred return. nil outside tests.
 var sessionClearReleaseHook func(*SessionData)
 
-// Clear completely clears all session data and safely returns the session to the pool.
-// It removes all authentication data, expires cookies, and handles panic recovery.
-// This method ensures the SessionData object is always returned to the pool.
-// Parameters:
-//   - r: The HTTP request context.
-//   - w: The HTTP response writer for cookie expiration (can be nil).
-//
-// Returns:
-//   - An error if session saving fails during cleanup.
+// Clear wipes all session data, writes expired cookies when w is non-nil, and
+// always returns sd to the pool. It returns the save error.
 func (sd *SessionData) Clear(r *http.Request, w http.ResponseWriter) error {
 	defer func() {
 		sd.returnToPoolSafely()
@@ -2019,10 +1731,9 @@ func (sd *SessionData) Clear(r *http.Request, w http.ResponseWriter) error {
 	sd.sessionMutex.Lock()
 	sd.clearAllSessionData(r, true)
 
-	// Release the lock before calling Save to prevent deadlock
+	// Unlock before Save, which takes the lock again.
 	sd.sessionMutex.Unlock()
 
-	// This is primarily for testing - in production w will often be nil
 	var err error
 	if w != nil {
 		if r != nil && r.Header.Get("X-Test-Error") == "true" {
@@ -2039,11 +1750,8 @@ func (sd *SessionData) Clear(r *http.Request, w http.ResponseWriter) error {
 	return err
 }
 
-// releaseToPool performs the bookkeeping shared by every pool-return path,
-// once a caller has already won exclusive ownership via a sessionOwner
-// compare-and-swap. It must never run except immediately after such a CAS
-// succeeds -- callers hold no other synchronization, so sd must be provably
-// unreachable from anyone else by the time this runs.
+// releaseToPool resets sd and pools it. Call it only right after winning the
+// sessionOwner CompareAndSwap, so that nothing else can reach sd.
 func (sd *SessionData) releaseToPool() {
 	sd.inUse.Store(false)
 	sd.Reset()
@@ -2051,34 +1759,15 @@ func (sd *SessionData) releaseToPool() {
 	atomic.AddInt64(&sd.manager.activeSessions, -1)
 }
 
-// returnToPoolSafely safely returns the session to the object pool
-// regardless of which generation currently owns it (an unconditional
-// release). Add thread-safe helper method to return session to pool. It
-// ensures the session is marked as not in use and properly reset before
-// pooling.
-//
-// Use this only from a call site that is provably still the CURRENT owner
-// at the time it runs (no Clear()+reacquire could have happened on this
-// exact pointer in between) -- e.g. a plain deferred return registered
-// right after acquiring the session, with no session.Clear() call anywhere
-// in between. A call site that cannot make that guarantee (see ServeHTTP)
-// must capture ownerGeneration() at acquire time and use
-// returnToPoolIfOwner instead: unlike that method, returnToPoolSafely does
-// not check WHICH generation currently owns sd, only THAT one does, so it
-// will happily release a different (newer) owner's live session.
+// returnToPoolSafely releases the session whoever owns it. Use it only when the
+// caller is surely still the owner (no Clear and reacquire in between); else
+// capture ownerGeneration at acquire time and use returnToPoolIfOwner.
 func (sd *SessionData) returnToPoolSafely() {
 	if sd == nil || sd.manager == nil {
 		return
 	}
-	// Exactly-once return: the ownership check ("does anyone currently own
-	// this object?") and claiming it back ("mark it free") happen as a
-	// single sessionOwner CompareAndSwap per attempt, retried only while a
-	// concurrent releaser is racing the SAME transition. Without this, two
-	// concurrent calls (e.g. request path + a goroutine cleanup) could both
-	// observe ownership and both Put the same SessionData back into the
-	// pool, leaving it present twice — which later yields two concurrent
-	// holders of one session (double side-effects) plus an extra
-	// activeSessions decrement.
+	// Release exactly once through one CompareAndSwap, else two callers could pool
+	// the same session twice and two requests would share it.
 	for {
 		cur := sd.sessionOwner.Load()
 		if cur == 0 {
@@ -2091,13 +1780,8 @@ func (sd *SessionData) returnToPoolSafely() {
 	sd.releaseToPool()
 }
 
-// ownerGeneration returns sd's current ownership generation. GetSession and
-// newSession each bump this once per handout, so it uniquely identifies
-// this particular acquisition of a pooled object. A caller that must defer
-// a pool-return across a call chain that might itself Clear() and
-// reacquire the same object (see middleware.go ServeHTTP) should capture
-// this value right after acquiring the session and pass it to
-// returnToPoolIfOwner instead of deferring returnToPoolSafely directly.
+// ownerGeneration identifies this acquisition of the pooled object; pass it to
+// returnToPoolIfOwner if the call chain may Clear and reacquire sd.
 func (sd *SessionData) ownerGeneration() uint64 {
 	if sd == nil {
 		return 0
@@ -2105,23 +1789,8 @@ func (sd *SessionData) ownerGeneration() uint64 {
 	return sd.generation.Load()
 }
 
-// returnToPoolIfOwner returns sd to the pool only if gen (the value
-// ownerGeneration reported when the caller acquired it) still names the
-// CURRENT owner. If sd.Clear() already returned this object to the pool and
-// a GetSession/newSession call handed it to a new owner before this call
-// runs, this is a stale deferred return from a PREVIOUS owner and is a
-// deliberate no-op.
-//
-// The "is gen still the owner" check and the release both happen inside one
-// sessionOwner.CompareAndSwap(gen, 0): there is no separate load-then-act
-// step for a concurrent handout to land inside. This closes a TOCTOU that a
-// two-field design (a bool "in use" flag plus a separate generation
-// counter) could not: GetSession/newSession write those two fields with
-// unavoidable daylight between them, so a stale caller could read a
-// matching generation, then have its release's compare-and-swap land AFTER
-// a new owner had already flipped the bool -- releasing a session that new
-// owner was actively using (re-review finding at session.go:1829, a
-// follow-up to FIX-10).
+// returnToPoolIfOwner releases sd only if gen still owns it, so a stale deferred
+// return cannot free a newer owner's session.
 func (sd *SessionData) returnToPoolIfOwner(gen uint64) {
 	if sd == nil || sd.manager == nil {
 		return
@@ -2132,23 +1801,14 @@ func (sd *SessionData) returnToPoolIfOwner(gen uint64) {
 	sd.releaseToPool()
 }
 
-// clearTokenChunks clears and expires all token chunk sessions.
-// This is used during logout and session cleanup to ensure
-// all token data is properly removed from the client.
-// Parameters:
-//   - r: The HTTP request context.
-//   - chunks: The map of session chunks (e.g., sd.accessTokenChunks) to clear and expire.
+// clearTokenChunks clears and expires the given chunk sessions.
 func (sd *SessionData) clearTokenChunks(_ *http.Request, chunks map[int]*sessions.Session) {
 	for _, session := range chunks {
 		clearSessionValues(session, true)
 	}
 }
 
-// GetAuthenticated returns whether the user is currently authenticated.
-// It checks both the authentication flag and session timeout.
-// Returns:
-//   - true if the user is authenticated and the session is not expired.
-//   - false otherwise.
+// GetAuthenticated reports whether the session is authenticated and not expired.
 func (sd *SessionData) GetAuthenticated() bool {
 	sd.sessionMutex.RLock()
 	defer sd.sessionMutex.RUnlock()
@@ -2156,11 +1816,7 @@ func (sd *SessionData) GetAuthenticated() bool {
 	return sd.getAuthenticatedUnsafe()
 }
 
-// getAuthenticatedUnsafe checks authentication status without acquiring locks.
-// Used when the mutex is already held to avoid deadlocks.
-// It validates both the authentication flag and session creation time.
-// Returns:
-//   - true if authenticated and not expired, false otherwise.
+// getAuthenticatedUnsafe is GetAuthenticated with sessionMutex already held.
 func (sd *SessionData) getAuthenticatedUnsafe() bool {
 	auth, _ := sd.mainSession.Values["authenticated"].(bool)
 	if !auth {
@@ -2174,14 +1830,9 @@ func (sd *SessionData) getAuthenticatedUnsafe() bool {
 	return time.Since(time.Unix(createdAt, 0)) <= sd.manager.sessionMaxAge
 }
 
-// SetAuthenticated sets the authentication status and manages session security.
-// When setting to true, it generates a new secure session ID and updates timestamps.
-// This prevents session fixation attacks by regenerating the session identifier.
-// Parameters:
-//   - value: The authentication status to set.
-//
-// Returns:
-//   - An error if generating a new session ID fails when setting value to true.
+// SetAuthenticated sets the flag. true also issues a new session ID (against
+// fixation) and, on the first transition, stamps created_at; it fails only if the
+// ID cannot be generated.
 func (sd *SessionData) SetAuthenticated(value bool) error {
 	sd.sessionMutex.Lock()
 	defer sd.sessionMutex.Unlock()
@@ -2214,13 +1865,8 @@ func (sd *SessionData) SetAuthenticated(value bool) error {
 			changed = true
 		}
 		sd.mainSession.ID = id
-		// Anchor the creation timestamp only when first authenticating
-		// (transition from unauthenticated). Re-asserting an already-
-		// authenticated session — e.g. on every token refresh — must not
-		// advance the absolute session-max-age clock, otherwise an active
-		// client's session (and a captured cookie that keeps refreshing)
-		// never reaches the configured maximum (sliding window defeats the
-		// absolute timeout).
+		// Stamp created_at only on the unauthenticated to authenticated transition:
+		// re-asserting it on refresh would slide the absolute max age forever.
 		if currentAuth != value {
 			newCreationTime := time.Now().Unix()
 			if oldTime, ok := sd.mainSession.Values["created_at"].(int64); !ok || oldTime != newCreationTime {
@@ -2244,11 +1890,7 @@ func (sd *SessionData) SetAuthenticated(value bool) error {
 	return nil
 }
 
-// resetSession prepares a session for reuse by clearing its state.
-// This is specifically for pool reuse preparation to ensure
-// no data leaks between different user sessions.
-// Parameters:
-//   - session: The session to reset for reuse.
+// resetSession wipes a sessions.Session before pool reuse.
 func resetSession(session *sessions.Session) {
 	if session == nil {
 		return
@@ -2260,9 +1902,7 @@ func resetSession(session *sessions.Session) {
 	session.IsNew = true
 }
 
-// Reset clears all session data and prepares the SessionData for reuse.
-// It ensures no authentication data persists when the object is reused
-// between different users/sessions.
+// Reset wipes sd so nothing leaks to the next user.
 func (sd *SessionData) Reset() {
 	sd.sessionMutex.Lock()
 	defer sd.sessionMutex.Unlock()
@@ -2274,13 +1914,11 @@ func (sd *SessionData) Reset() {
 	resetSession(sd.refreshSession)
 	resetSession(sd.idTokenSession)
 
-	// Clear combined chunks
 	for k, session := range sd.combinedChunks {
 		resetSession(session)
 		delete(sd.combinedChunks, k)
 	}
 
-	// Clear redirect count to prevent leaking between sessions
 	if sd.mainSession != nil && sd.mainSession.Values != nil {
 		delete(sd.mainSession.Values, "redirect_count")
 	}
@@ -2291,34 +1929,22 @@ func (sd *SessionData) Reset() {
 	sd.request = nil
 	sd.useCombinedStorage = true // Reset to use combined storage by default
 
-	// Drop any cached claims so pooled SessionData does not leak claim data
-	// between requests/users.
+	// Cached claims must not leak between users.
 	sd.cachedClaimsToken = ""
 	sd.cachedClaims = nil
 	sd.cachedClaimsErr = nil
 	sd.idTokenMemoRaw = ""
 	sd.idTokenMemo = ""
 
-	// Reset the refresh mutex to ensure clean state
-	// Note: We don't need to lock it since sessionMutex is already held
-	// and this session is not in use by any request
+	// refreshMutex needs no lock here: no request uses this session.
 }
 
-// ReturnToPool manually returns the session to the object pool.
-// This is used in cleanup paths where Clear() is not called, to prevent
-// memory leaks. It is the unconditional release (see returnToPoolSafely for
-// the exactly-once contract and when NOT to use it): both share the same
-// sessionOwner-based gate so a caller cannot pick whichever of the two
-// leaves the object in an inconsistent, doubly-released state.
+// ReturnToPool is returnToPoolSafely for cleanup paths that skip Clear.
 func (sd *SessionData) ReturnToPool() {
 	sd.returnToPoolSafely()
 }
 
-// GetAccessToken retrieves the user's access token from session storage.
-// It handles both single-cookie storage and chunked storage for large tokens,
-// with automatic decompression if the token was compressed.
-// Returns:
-//   - The complete, decompressed access token string, or an empty string if not found.
+// GetAccessToken returns the access token (reassembled, decompressed), or "".
 func (sd *SessionData) GetAccessToken() string {
 	sd.sessionMutex.RLock()
 	defer sd.sessionMutex.RUnlock()
@@ -2326,18 +1952,13 @@ func (sd *SessionData) GetAccessToken() string {
 	return sd.getAccessTokenUnsafe()
 }
 
-// getAccessTokenUnsafe retrieves the access token without acquiring locks.
-// Enhanced token retrieval with comprehensive integrity checks and recovery mechanisms.
-// Used when the session mutex is already held to prevent deadlocks.
-// Returns:
-//   - The complete access token string or empty string on error.
+// getAccessTokenUnsafe is GetAccessToken with sessionMutex already held.
 func (sd *SessionData) getAccessTokenUnsafe() string {
 	token, _ := sd.accessSession.Values["token"].(string)
 	compressed, _ := sd.accessSession.Values["compressed"].(bool)
 
-	// Debug: Check if manager/chunkManager is nil
 	if sd.manager == nil || sd.manager.chunkManager == nil {
-		// Direct return if no chunk manager (test scenario)
+		// No chunk manager in tests.
 		return token
 	}
 
@@ -2349,15 +1970,10 @@ func (sd *SessionData) getAccessTokenUnsafe() string {
 	)
 
 	if result.Error != nil {
-		// Check if we have a raw token available
-		// This handles cases where the token exists but doesn't validate as JWT
 		if token != "" && !compressed && len(sd.accessTokenChunks) == 0 {
-			// We have a non-chunked, non-compressed token that failed validation
-			// Check if it's an opaque token (doesn't have JWT structure)
+			// Unchunked, uncompressed and not three parts: an opaque token, returned as is.
 			dotCount := strings.Count(token, ".")
 			if dotCount != 2 {
-				// This is likely an opaque token that failed JWT validation
-				// Return the raw token as-is since opaque tokens are valid
 				if sd.manager != nil && sd.manager.logger != nil {
 					sd.manager.logger.Debugf("Returning opaque access token (dots: %d) despite validation error: %v", dotCount, result.Error)
 				}
@@ -2365,7 +1981,6 @@ func (sd *SessionData) getAccessTokenUnsafe() string {
 			}
 		}
 
-		// For JWT validation errors or other issues, log and return empty
 		if sd.manager != nil && sd.manager.logger != nil {
 			sd.manager.logger.Debugf("ChunkManager.GetToken error: %v", result.Error)
 		}
@@ -2375,11 +1990,8 @@ func (sd *SessionData) getAccessTokenUnsafe() string {
 	return result.Token
 }
 
-// SetAccessToken stores an access token with automatic compression and chunking.
-// It validates token format, compresses if beneficial, and splits into chunks
-// if the token exceeds cookie size limits. Includes integrity verification.
-// Parameters:
-//   - token: The access token string to store.
+// SetAccessToken stores the token, compressed and chunked when large. A rejected
+// token leaves the previous one in place.
 func (sd *SessionData) SetAccessToken(token string) {
 	sd.sessionMutex.Lock()
 	defer sd.sessionMutex.Unlock()
@@ -2399,7 +2011,6 @@ func (sd *SessionData) SetAccessToken(token string) {
 	}
 	sd.dirty = true
 
-	// Debug: Check if accessSession is properly initialized
 	if sd.accessSession == nil {
 		if sd.manager != nil && sd.manager.logger != nil {
 			sd.manager.logger.Errorf("CRITICAL: accessSession is nil when trying to store token")
@@ -2407,12 +2018,8 @@ func (sd *SessionData) SetAccessToken(token string) {
 		return
 	}
 
-	// Defer clearing the PREVIOUS access token (its HTTP chunk cookies and the
-	// in-memory chunk map) until the new token's storage is fully validated.
-	// Clearing first, then aborting on a too-large new token (>100KB after
-	// compression, or >50 chunks) would leave the previous still-valid access
-	// token nowhere — GetAccessToken returns "" and the user is forced to
-	// re-authenticate (R122). We commit the clear only once we're replacing it.
+	// Keep the previous token until the new one is validated: an oversized token
+	// (over 100KB or 50 chunks) must not leave the session with none.
 
 	if token == "" {
 		if sd.accessSession != nil {
@@ -2426,7 +2033,6 @@ func (sd *SessionData) SetAccessToken(token string) {
 
 	compressed := compressToken(token)
 
-	// Debug for test
 	if sd.manager != nil && sd.manager.logger != nil {
 		sd.manager.logger.Debugf("Token compression: original %d bytes, compressed %d bytes", len(token), len(compressed))
 	}
@@ -2454,19 +2060,13 @@ func (sd *SessionData) SetAccessToken(token string) {
 		if sd.accessSession != nil {
 			sd.accessSession.Values["token"] = compressed
 			sd.accessSession.Values["compressed"] = (compressed != token)
-			// Debug for test
 			if sd.manager != nil && sd.manager.logger != nil {
 				sd.manager.logger.Debugf("Stored token in session: compressed=%v, token_len=%d",
 					compressed != token, len(compressed))
 			}
 		}
 	} else {
-		// WARNING: do not clear the existing token (accessSession.Values
-		// ["token"] / accessTokenChunks) until the new token's chunks are
-		// validated below. Clearing first meant an abort on any chunk
-		// failure (too many chunks, reassembly mismatch) left NO token
-		// anywhere -> GetAccessToken returned "" -> forced re-auth (data
-		// loss of the previous still-valid access token).
+		// Do not clear the existing token before the new chunks are validated.
 
 		chunks := splitIntoChunks(compressed, maxCookieSize)
 
@@ -2481,9 +2081,8 @@ func (sd *SessionData) SetAccessToken(token string) {
 		}
 
 		testReassembled := strings.Join(chunks, "")
-		// R188 cross-chunk integrity: bind all chunks to one another so a
-		// mix of authentic-but-different chunk sets is caught at assembly
-		// (see processChunkedToken). Stored on every chunk.
+		// One digest on every chunk catches a mix of authentic chunk sets at assembly
+		// (see processChunkedToken).
 		chunkIntegrity := fmt.Sprintf("%x", sha256.Sum256([]byte(testReassembled)))
 		if testReassembled != compressed {
 			sd.manager.logger.Debug("Access token chunk reassembly test failed")
@@ -2497,8 +2096,7 @@ func (sd *SessionData) SetAccessToken(token string) {
 			return
 		}
 
-		// Validation passed: now it is safe to clear the existing token
-		// before storing the new chunked one.
+		// Validated: now replace the old token.
 		sd.clearAccessTokenChunks()
 		sd.clearAccessTokenExpiryUnsafe()
 		if sd.accessSession != nil {
@@ -2547,11 +2145,8 @@ func (sd *SessionData) SetAccessToken(token string) {
 	}
 }
 
-// clearAccessTokenChunks expires the current access token's HTTP chunk cookies
-// (via expireAccessTokenChunksEnhanced) and clears the in-memory access
-// token chunk map. Callers invoke it only once they are committed to
-// replacing the token, so a failed (too-large) store leaves the previous
-// valid access token intact. Called with sd.sessionMutex already held.
+// clearAccessTokenChunks expires and drops the access token chunks. Call it only
+// once committed to replacing the token. sessionMutex must be held.
 func (sd *SessionData) clearAccessTokenChunks() {
 	if sd.request != nil {
 		sd.expireAccessTokenChunksEnhanced(nil)
@@ -2561,11 +2156,7 @@ func (sd *SessionData) clearAccessTokenChunks() {
 	}
 }
 
-// GetRefreshToken retrieves the user's refresh token from session storage.
-// It handles both single-cookie storage and chunked storage for large tokens,
-// with automatic decompression if the token was compressed.
-// Returns:
-//   - The complete, decompressed refresh token string, or an empty string if not found.
+// GetRefreshToken returns the refresh token (reassembled, decompressed), or "".
 func (sd *SessionData) GetRefreshToken() string {
 	sd.sessionMutex.RLock()
 	defer sd.sessionMutex.RUnlock()
@@ -2581,22 +2172,16 @@ func (sd *SessionData) GetRefreshToken() string {
 	)
 
 	if result.Error != nil {
-		// Check if we have a raw token available
-		// This handles cases where the token exists but doesn't validate as JWT
 		if token != "" && !compressed && len(sd.refreshTokenChunks) == 0 {
-			// We have a non-chunked, non-compressed token that failed validation
-			// Check if it's an opaque token (doesn't have JWT structure)
+			// Unchunked, uncompressed and not three parts: an opaque token, returned as is.
 			dotCount := strings.Count(token, ".")
 			if dotCount != 2 {
-				// This is likely an opaque token that failed JWT validation
-				// Return the raw token as-is since opaque tokens are valid
 				if sd.manager != nil && sd.manager.logger != nil {
 					sd.manager.logger.Debugf("Returning opaque refresh token (dots: %d) despite validation error: %v", dotCount, result.Error)
 				}
 				return token
 			}
 		}
-		// For JWT validation errors or other issues, log and return empty
 		if sd.manager != nil && sd.manager.logger != nil {
 			sd.manager.logger.Debugf("ChunkManager.GetToken error for refresh token: %v", result.Error)
 		}
@@ -2606,11 +2191,8 @@ func (sd *SessionData) GetRefreshToken() string {
 	return result.Token
 }
 
-// SetRefreshToken stores a refresh token with automatic compression and chunking.
-// It validates token size, compresses if beneficial, and splits into chunks
-// if needed. Includes comprehensive error checking and integrity verification.
-// Parameters:
-//   - token: The refresh token string to store.
+// SetRefreshToken stores the token, compressed and chunked when large. A rejected
+// token leaves the previous one in place.
 func (sd *SessionData) SetRefreshToken(token string) {
 	sd.sessionMutex.Lock()
 	defer sd.sessionMutex.Unlock()
@@ -2620,7 +2202,7 @@ func (sd *SessionData) SetRefreshToken(token string) {
 		return
 	}
 
-	// Get current refresh token without mutex to avoid deadlock since we already hold the lock
+	// Read the current token without the getter: the lock is already held.
 	var currentRefreshToken string
 	sessionToken, _ := sd.refreshSession.Values["token"].(string)
 	if sessionToken != "" {
@@ -2632,7 +2214,6 @@ func (sd *SessionData) SetRefreshToken(token string) {
 			currentRefreshToken = sessionToken
 		}
 	} else if len(sd.refreshTokenChunks) > 0 {
-		// Simplified chunked token retrieval for deadlock prevention
 		var chunks []string
 		for i := 0; i < len(sd.refreshTokenChunks); i++ {
 			if session, ok := sd.refreshTokenChunks[i]; ok {
@@ -2657,7 +2238,6 @@ func (sd *SessionData) SetRefreshToken(token string) {
 	sd.dirty = true
 
 	if token == "" {
-		// Explicit clear: the caller wants the previous token gone.
 		if sd.request != nil {
 			sd.expireRefreshTokenChunksEnhanced(nil)
 		}
@@ -2693,12 +2273,8 @@ func (sd *SessionData) SetRefreshToken(token string) {
 		return
 	}
 
-	// Chunked layout: validate every new chunk BEFORE touching anything, so
-	// an abort (request missing, size check, reassembly) leaves the still-
-	// valid prior refresh token intact (R154; extends the R95 access-token
-	// fix to the refresh token). All of this is pure computation on the
-	// chunks slice -- no gorilla store.Get, so nothing session-owned changes
-	// yet.
+	// Validate every new chunk before touching session state, so an abort keeps the
+	// previous token.
 	chunks := splitIntoChunks(compressed, maxCookieSize)
 
 	if len(chunks) == 0 {
@@ -2717,9 +2293,8 @@ func (sd *SessionData) SetRefreshToken(token string) {
 	}
 
 	testReassembled := strings.Join(chunks, "")
-	// R188 cross-chunk integrity: bind all chunks to one another so a mix
-	// of authentic-but-different chunk sets is caught at assembly (see
-	// processChunkedToken). Stored on every chunk.
+	// One digest on every chunk catches a mix of authentic chunk sets at assembly
+	// (see processChunkedToken).
 	chunkIntegrity := fmt.Sprintf("%x", sha256.Sum256([]byte(testReassembled)))
 	if testReassembled != compressed {
 		sd.manager.logger.Errorf("CRITICAL: Refresh token chunk reassembly test failed")
@@ -2741,13 +2316,8 @@ func (sd *SessionData) SetRefreshToken(token string) {
 		}
 	}
 
-	// Validation passed: expire the OLD chunks (this re-Gets, via
-	// sd.manager.store.Get, the same gorilla-registry-cached *sessions.Session
-	// objects GetSession already loaded for this request) BEFORE fetching or
-	// filling the NEW ones. Doing this after the fill (the previous order)
-	// re-Gets and wipes the exact objects this call just wrote, because the
-	// registry hands back the identical cached object for a given cookie
-	// name on this request (FIX-05; matches the SetAccessToken order).
+	// Expire the old chunks before filling the new ones: store.Get returns the same
+	// cached object per name, so expiring afterwards would wipe the new values.
 	sd.expireRefreshTokenChunksEnhanced(nil)
 	for k := range sd.refreshTokenChunks {
 		delete(sd.refreshTokenChunks, k)
@@ -2776,8 +2346,7 @@ func (sd *SessionData) SetRefreshToken(token string) {
 	sd.manager.logger.Debugf("SUCCESS: Stored refresh token in %d chunks", len(chunks))
 }
 
-// GetRefreshTokenIssuedAt retrieves the timestamp when the refresh token was issued/stored.
-// Returns the time when the current refresh token was obtained, or zero time if not available.
+// GetRefreshTokenIssuedAt returns when the refresh token was stored, or zero.
 func (sd *SessionData) GetRefreshTokenIssuedAt() time.Time {
 	sd.sessionMutex.RLock()
 	defer sd.sessionMutex.RUnlock()
@@ -2786,7 +2355,6 @@ func (sd *SessionData) GetRefreshTokenIssuedAt() time.Time {
 		return time.Unix(issuedAtUnix, 0)
 	}
 
-	// For chunked tokens, check the first chunk for timestamp
 	if len(sd.refreshTokenChunks) > 0 {
 		if session, exists := sd.refreshTokenChunks[0]; exists {
 			if chunkCreatedAt, ok := session.Values["chunk_created_at"].(int64); ok {
@@ -2798,11 +2366,8 @@ func (sd *SessionData) GetRefreshTokenIssuedAt() time.Time {
 	return time.Time{}
 }
 
-// expireAccessTokenChunksEnhanced expires all access token chunks and detects orphaned chunks.
-// It searches for all existing chunks, identifies orphaned or expired chunks,
-// and properly expires them to prevent cookie accumulation.
-// Parameters:
-//   - w: The HTTP response writer (optional). If provided, expiring Set-Cookie headers will be sent.
+// expireAccessTokenChunksEnhanced expires every access token chunk cookie,
+// orphans included; a non-nil w receives the Set-Cookie headers.
 func (sd *SessionData) expireAccessTokenChunksEnhanced(w http.ResponseWriter) {
 	const maxChunkSearchLimit = 50
 	orphanedChunks := 0
@@ -2844,11 +2409,8 @@ func (sd *SessionData) expireAccessTokenChunksEnhanced(w http.ResponseWriter) {
 	}
 }
 
-// expireRefreshTokenChunksEnhanced expires all refresh token chunks and detects orphaned chunks.
-// It searches for all existing chunks, identifies orphaned or expired chunks,
-// and properly expires them to prevent cookie accumulation.
-// Parameters:
-//   - w: The HTTP response writer (optional). If provided, expiring Set-Cookie headers will be sent.
+// expireRefreshTokenChunksEnhanced is expireAccessTokenChunksEnhanced for the
+// refresh token.
 func (sd *SessionData) expireRefreshTokenChunksEnhanced(w http.ResponseWriter) {
 	const maxChunkSearchLimit = 50
 	orphanedChunks := 0
@@ -2890,11 +2452,7 @@ func (sd *SessionData) expireRefreshTokenChunksEnhanced(w http.ResponseWriter) {
 	}
 }
 
-// expireIDTokenChunksEnhanced expires all ID token chunks and detects orphaned chunks.
-// It searches for all existing chunks, identifies orphaned or expired chunks,
-// and properly expires them to prevent cookie accumulation.
-// Parameters:
-//   - w: The HTTP response writer (optional). If provided, expiring Set-Cookie headers will be sent.
+// expireIDTokenChunksEnhanced is expireAccessTokenChunksEnhanced for the ID token.
 func (sd *SessionData) expireIDTokenChunksEnhanced(w http.ResponseWriter) {
 	const maxChunkSearchLimit = 50
 	orphanedChunks := 0
@@ -2936,15 +2494,8 @@ func (sd *SessionData) expireIDTokenChunksEnhanced(w http.ResponseWriter) {
 	}
 }
 
-// splitIntoChunks divides a string into chunks of specified maximum size.
-// It ensures chunks don't exceed browser cookie limits and handles
-// the string splitting logic for large token storage.
-// Parameters:
-//   - s: The string to split into chunks.
-//   - chunkSize: The maximum size for each chunk.
-//
-// Returns:
-//   - A slice of strings representing the chunks.
+// splitIntoChunks splits s into pieces of at most chunkSize, capped at
+// maxCookieSize.
 func splitIntoChunks(s string, chunkSize int) []string {
 	effectiveChunkSize := min(chunkSize, maxCookieSize)
 
@@ -2961,28 +2512,14 @@ func splitIntoChunks(s string, chunkSize int) []string {
 	return chunks
 }
 
-// validateChunkSize checks if a chunk will fit within browser cookie limits.
-// It estimates the encoded size including cookie overhead and headers
-// to ensure the chunk won't exceed browser-imposed cookie size limits.
-// Parameters:
-//   - chunkData: The chunk data to validate.
-//
-// Returns:
-//   - true if the chunk is safe to store, false if it may exceed browser limits.
+// validateChunkSize reports whether a chunk, with an estimated 50% encoding
+// overhead, stays within 2*maxCookieSize.
 func validateChunkSize(chunkData string) bool {
-	// Estimate ~50% overhead for encoding, compare against ~2x maxCookieSize limit
 	estimatedEncodedSize := len(chunkData) + (len(chunkData) * 50 / 100)
 	return estimatedEncodedSize <= maxCookieSize*2
 }
 
-// isCorruptionMarker detects if data contains known corruption indicators.
-// It checks for specific corruption markers and invalid characters
-// that indicate the data has been tampered with or corrupted.
-// Parameters:
-//   - data: The data string to check for corruption markers.
-//
-// Returns:
-//   - true if the data contains corruption markers, false otherwise.
+// isCorruptionMarker reports known corruption markers or invalid characters.
 func isCorruptionMarker(data string) bool {
 	if data == "" {
 		return false
@@ -3014,11 +2551,7 @@ func isCorruptionMarker(data string) bool {
 	return false
 }
 
-// GetCSRF retrieves the CSRF token for state validation.
-// This token is used to prevent cross-site request forgery attacks
-// during the OIDC authentication flow.
-// Returns:
-//   - The CSRF token string, or an empty string if not set.
+// GetCSRF returns the CSRF token that the state parameter must match.
 func (sd *SessionData) GetCSRF() string {
 	sd.sessionMutex.RLock()
 	defer sd.sessionMutex.RUnlock()
@@ -3026,10 +2559,7 @@ func (sd *SessionData) GetCSRF() string {
 	return csrf
 }
 
-// SetCSRF stores the CSRF token for state validation.
-// The token is used to validate the state parameter in OAuth callbacks.
-// Parameters:
-//   - token: The CSRF token to store.
+// SetCSRF stores the CSRF token.
 func (sd *SessionData) SetCSRF(token string) {
 	sd.sessionMutex.Lock()
 	defer sd.sessionMutex.Unlock()
@@ -3040,11 +2570,7 @@ func (sd *SessionData) SetCSRF(token string) {
 	}
 }
 
-// GetNonce retrieves the nonce for ID token validation.
-// The nonce prevents replay attacks by ensuring ID tokens
-// were issued in response to the specific authentication request.
-// Returns:
-//   - The nonce string, or an empty string if not set.
+// GetNonce returns the nonce the ID token must carry.
 func (sd *SessionData) GetNonce() string {
 	sd.sessionMutex.RLock()
 	defer sd.sessionMutex.RUnlock()
@@ -3052,10 +2578,7 @@ func (sd *SessionData) GetNonce() string {
 	return nonce
 }
 
-// SetNonce stores the nonce for ID token validation.
-// The nonce will be validated against the nonce claim in received ID tokens.
-// Parameters:
-//   - nonce: The nonce string to store.
+// SetNonce stores the nonce.
 func (sd *SessionData) SetNonce(nonce string) {
 	sd.sessionMutex.Lock()
 	defer sd.sessionMutex.Unlock()
@@ -3066,11 +2589,7 @@ func (sd *SessionData) SetNonce(nonce string) {
 	}
 }
 
-// GetCodeVerifier retrieves the PKCE code verifier.
-// This is used in the PKCE (Proof Key for Code Exchange) flow
-// to enhance security for public clients.
-// Returns:
-//   - The code verifier string, or an empty string if not set or PKCE is disabled.
+// GetCodeVerifier returns the PKCE code verifier, or "".
 func (sd *SessionData) GetCodeVerifier() string {
 	sd.sessionMutex.RLock()
 	defer sd.sessionMutex.RUnlock()
@@ -3079,10 +2598,6 @@ func (sd *SessionData) GetCodeVerifier() string {
 }
 
 // SetCodeVerifier stores the PKCE code verifier.
-// The code verifier is used to generate the code challenge sent to the
-// authorization server and validated during token exchange.
-// Parameters:
-//   - codeVerifier: The PKCE code verifier string to store.
 func (sd *SessionData) SetCodeVerifier(codeVerifier string) {
 	sd.sessionMutex.Lock()
 	defer sd.sessionMutex.Unlock()
@@ -3093,12 +2608,8 @@ func (sd *SessionData) SetCodeVerifier(codeVerifier string) {
 	}
 }
 
-// GetUserIdentifier retrieves the authenticated user's identifier as extracted
-// from the configured userIdentifierClaim of the ID token (email, sub, oid,
-// upn, preferred_username, etc.). The value is used for authorization
-// decisions and header injection.
-// Returns:
-//   - The user identifier string, or an empty string if not set.
+// GetUserIdentifier returns the userIdentifierClaim value used for
+// authorization and headers.
 func (sd *SessionData) GetUserIdentifier() string {
 	sd.sessionMutex.RLock()
 	defer sd.sessionMutex.RUnlock()
@@ -3107,9 +2618,7 @@ func (sd *SessionData) GetUserIdentifier() string {
 	return userIdentifier
 }
 
-// SetUserIdentifier stores the authenticated user's identifier value.
-// Parameters:
-//   - userIdentifier: The user identifier to store (email, sub, or other claim value).
+// SetUserIdentifier stores the user identifier.
 func (sd *SessionData) SetUserIdentifier(userIdentifier string) {
 	sd.sessionMutex.Lock()
 	defer sd.sessionMutex.Unlock()
@@ -3121,11 +2630,7 @@ func (sd *SessionData) SetUserIdentifier(userIdentifier string) {
 	}
 }
 
-// GetIncomingPath retrieves the original request URI that triggered authentication.
-// This path is used to redirect the user back to their intended destination
-// after successful authentication.
-// Returns:
-//   - The original request URI string, or an empty string if not set.
+// GetIncomingPath returns the request URI that started authentication.
 func (sd *SessionData) GetIncomingPath() string {
 	sd.sessionMutex.RLock()
 	defer sd.sessionMutex.RUnlock()
@@ -3136,16 +2641,12 @@ func (sd *SessionData) GetIncomingPath() string {
 // maxIncomingPathLen bounds the post-login redirect path kept in the session.
 const maxIncomingPathLen = 2048
 
-// SetIncomingPath stores the original request URI for post-authentication redirect.
-// This allows the user to be redirected to their originally requested resource
-// after completing the authentication flow.
-// Parameters:
-//   - path: The original request URI string (e.g., "/protected/resource?id=123").
+// SetIncomingPath stores the URI to return to after login.
 func (sd *SessionData) SetIncomingPath(path string) {
 	sd.sessionMutex.Lock()
 	defer sd.sessionMutex.Unlock()
-	// The path becomes cookie bytes on every later request; an oversized one
-	// would bloat the Cookie header or fail the save. Fall back to "/".
+	// The path travels in every cookie; an oversized one would bloat the header or
+	// fail the save, so drop it.
 	if len(path) > maxIncomingPathLen {
 		path = ""
 	}
@@ -3156,11 +2657,8 @@ func (sd *SessionData) SetIncomingPath(path string) {
 	}
 }
 
-// GetRedirectURL retrieves the fully-qualified redirect_uri persisted when the
-// authentication flow was initiated. It is consumed at the callback (in place
-// of a per-request rebuild) so a drift in X-Forwarded-Host between the
-// initiate and callback requests cannot change the redirect_uri sent to the
-// provider (R136).
+// GetRedirectURL returns the redirect_uri stored at initiate time; the callback
+// uses it so an X-Forwarded-Host change cannot alter it.
 func (sd *SessionData) GetRedirectURL() string {
 	sd.sessionMutex.RLock()
 	defer sd.sessionMutex.RUnlock()
@@ -3168,7 +2666,7 @@ func (sd *SessionData) GetRedirectURL() string {
 	return ru
 }
 
-// SetRedirectURL stores the redirect_uri used at initiate time (R136).
+// SetRedirectURL stores the redirect_uri used at initiate time.
 func (sd *SessionData) SetRedirectURL(redirectURL string) {
 	sd.sessionMutex.Lock()
 	defer sd.sessionMutex.Unlock()
@@ -3179,17 +2677,12 @@ func (sd *SessionData) SetRedirectURL(redirectURL string) {
 	}
 }
 
-// getRedirectURLUnsafe retrieves the redirect URL without acquiring locks.
 func (sd *SessionData) getRedirectURLUnsafe() string {
 	ru, _ := sd.mainSession.Values["redirect_url"].(string)
 	return ru
 }
 
-// GetIDToken retrieves the user's ID token from session storage.
-// The ID token contains user claims and is used for user identification
-// and authorization decisions. Handles compression and chunking automatically.
-// Returns:
-//   - The complete, decompressed ID token string, or an empty string if not found.
+// GetIDToken returns the ID token (reassembled, decompressed), or "".
 func (sd *SessionData) GetIDToken() string {
 	sd.sessionMutex.RLock()
 	defer sd.sessionMutex.RUnlock()
@@ -3197,24 +2690,15 @@ func (sd *SessionData) GetIDToken() string {
 	return sd.getIDTokenUnsafe()
 }
 
-// GetIDTokenClaims returns claims parsed from the current ID token, caching
-// the result on the SessionData so repeated callers within the same request
-// do not re-parse the JWT. The cache is keyed on the ID token string and is
-// cleared when the SessionData is reset (see Reset) or when the ID token
-// changes (e.g. after a refresh).
-//
-// The parser parameter is typically the TraefikOidc.extractClaimsFunc, which
-// lets tests inject mocks just like the direct call it replaces.
-//
-// Returns an empty claims map and a nil error when the session has no ID
-// token, matching the existing "no-op" behavior of the caller sites.
+// GetIDTokenClaims returns the claims of the ID token, parsed once per token with
+// parser and cached until Reset. Without an ID token it returns an empty map and
+// nil.
 func (sd *SessionData) GetIDTokenClaims(parser func(string) (map[string]interface{}, error)) (map[string]interface{}, error) {
 	sd.sessionMutex.Lock()
 	defer sd.sessionMutex.Unlock()
 
 	token := sd.getIDTokenUnsafe()
 	if token == "" {
-		// Invalidate any stale cache without running the parser.
 		sd.cachedClaimsToken = ""
 		sd.cachedClaims = nil
 		sd.cachedClaimsErr = nil
@@ -3232,18 +2716,13 @@ func (sd *SessionData) GetIDTokenClaims(parser func(string) (map[string]interfac
 	return claims, err
 }
 
-// getIDTokenUnsafe retrieves the ID token without acquiring locks.
-// Enhanced ID token retrieval with comprehensive integrity checks and chunking support.
-// Used when the session mutex is already held to prevent deadlocks.
-// Returns:
-//   - The complete ID token string or empty string on error.
+// getIDTokenUnsafe is GetIDToken with sessionMutex already held.
 func (sd *SessionData) getIDTokenUnsafe() string {
 	token, _ := sd.idTokenSession.Values["token"].(string)
 	compressed, _ := sd.idTokenSession.Values["compressed"].(bool)
 
-	// Debug: Check if manager/chunkManager is nil
 	if sd.manager == nil || sd.manager.chunkManager == nil {
-		// Direct return if no chunk manager (test scenario)
+		// No chunk manager in tests.
 		return token
 	}
 
@@ -3269,8 +2748,7 @@ func (sd *SessionData) getIDTokenUnsafe() string {
 	return validated
 }
 
-// getRefreshTokenUnsafe retrieves the refresh token without acquiring locks.
-// Used when the session mutex is already held to prevent deadlocks.
+// getRefreshTokenUnsafe is GetRefreshToken with sessionMutex already held.
 func (sd *SessionData) getRefreshTokenUnsafe() string {
 	token, _ := sd.refreshSession.Values["token"].(string)
 	compressed, _ := sd.refreshSession.Values["compressed"].(bool)
@@ -3287,7 +2765,6 @@ func (sd *SessionData) getRefreshTokenUnsafe() string {
 	)
 
 	if result.Error != nil {
-		// Handle opaque tokens
 		if token != "" && !compressed && len(sd.refreshTokenChunks) == 0 {
 			if strings.Count(token, ".") != 2 {
 				return token
@@ -3299,44 +2776,37 @@ func (sd *SessionData) getRefreshTokenUnsafe() string {
 	return result.Token
 }
 
-// getUserIdentifierUnsafe retrieves the user identifier without acquiring locks.
 func (sd *SessionData) getUserIdentifierUnsafe() string {
 	userIdentifier, _ := sd.mainSession.Values["user_identifier"].(string)
 	return userIdentifier
 }
 
-// getCSRFUnsafe retrieves the CSRF token without acquiring locks.
 func (sd *SessionData) getCSRFUnsafe() string {
 	csrf, _ := sd.mainSession.Values["csrf"].(string)
 	return csrf
 }
 
-// getNonceUnsafe retrieves the nonce without acquiring locks.
 func (sd *SessionData) getNonceUnsafe() string {
 	nonce, _ := sd.mainSession.Values["nonce"].(string)
 	return nonce
 }
 
-// getCodeVerifierUnsafe retrieves the code verifier without acquiring locks.
 func (sd *SessionData) getCodeVerifierUnsafe() string {
 	codeVerifier, _ := sd.mainSession.Values["code_verifier"].(string)
 	return codeVerifier
 }
 
-// getIncomingPathUnsafe retrieves the incoming path without acquiring locks.
 func (sd *SessionData) getIncomingPathUnsafe() string {
 	path, _ := sd.mainSession.Values["incoming_path"].(string)
 	return path
 }
 
-// getCreatedAtUnsafe retrieves the created_at timestamp without acquiring locks.
 func (sd *SessionData) getCreatedAtUnsafe() int64 {
 	createdAt, _ := sd.mainSession.Values["created_at"].(int64)
 	return createdAt
 }
 
-// getAccessTokenExpiresAtUnsafe returns the stored access-token expiry (unix
-// seconds), or 0 when none is known, without acquiring locks.
+// getAccessTokenExpiresAtUnsafe returns the unix expiry, or 0 if unknown.
 func (sd *SessionData) getAccessTokenExpiresAtUnsafe() int64 {
 	if sd.mainSession == nil {
 		return 0
@@ -3345,10 +2815,8 @@ func (sd *SessionData) getAccessTokenExpiresAtUnsafe() int64 {
 	return exp
 }
 
-// GetAccessTokenExpiresAt returns when the stored access token expires (unix
-// seconds), as recorded from the token response or the token's own exp claim
-// at login or refresh. It returns 0 when unknown, e.g. for sessions created
-// before the expiry was recorded.
+// GetAccessTokenExpiresAt returns the unix expiry recorded at login or refresh,
+// or 0 if unknown.
 func (sd *SessionData) GetAccessTokenExpiresAt() int64 {
 	sd.sessionMutex.RLock()
 	defer sd.sessionMutex.RUnlock()
@@ -3379,25 +2847,21 @@ func (sd *SessionData) SetAccessTokenExpiresAt(token string, expiresAt int64) {
 	sd.mainSession.Values[accessTokenExpiresAtKey] = expiresAt
 }
 
-// clearAccessTokenExpiryUnsafe drops the recorded expiry, without acquiring
-// locks. Call it whenever the stored access token is replaced or cleared.
+// clearAccessTokenExpiryUnsafe drops the expiry; call it whenever the stored
+// access token changes.
 func (sd *SessionData) clearAccessTokenExpiryUnsafe() {
 	if sd.mainSession != nil {
 		delete(sd.mainSession.Values, accessTokenExpiresAtKey)
 	}
 }
 
-// getRedirectCountUnsafe retrieves the redirect count without acquiring locks.
 func (sd *SessionData) getRedirectCountUnsafe() int {
 	count, _ := sd.mainSession.Values["redirect_count"].(int)
 	return count
 }
 
-// SetIDToken stores an ID token with automatic compression and chunking.
-// It validates the JWT format, compresses if beneficial, and splits into chunks
-// if the token exceeds cookie size limits. Includes comprehensive validation.
-// Parameters:
-//   - token: The ID token string to store.
+// SetIDToken stores the ID token, compressed and chunked when large. A rejected
+// token leaves the previous one in place.
 func (sd *SessionData) SetIDToken(token string) {
 	sd.sessionMutex.Lock()
 	defer sd.sessionMutex.Unlock()
@@ -3453,11 +2917,8 @@ func (sd *SessionData) SetIDToken(token string) {
 		return
 	}
 
-	// Chunked layout: validate every new chunk BEFORE touching anything, so
-	// an abort (request missing, size check, reassembly) leaves the still-
-	// valid prior ID token intact (R154; extends the R95 access-token fix
-	// to the ID token). All of this is pure computation on the chunks
-	// slice -- no gorilla store.Get, so nothing session-owned changes yet.
+	// Validate every new chunk before touching session state, so an abort keeps the
+	// previous token.
 	chunks := splitIntoChunks(compressed, maxCookieSize)
 
 	if len(chunks) == 0 {
@@ -3476,9 +2937,8 @@ func (sd *SessionData) SetIDToken(token string) {
 	}
 
 	testReassembled := strings.Join(chunks, "")
-	// R188 cross-chunk integrity: bind all chunks to one another so a mix
-	// of authentic-but-different chunk sets is caught at assembly (see
-	// processChunkedToken). Stored on every chunk.
+	// One digest on every chunk catches a mix of authentic chunk sets at assembly
+	// (see processChunkedToken).
 	chunkIntegrity := fmt.Sprintf("%x", sha256.Sum256([]byte(testReassembled)))
 	if testReassembled != compressed {
 		sd.manager.logger.Errorf("CRITICAL: ID token chunk reassembly test failed")
@@ -3500,13 +2960,8 @@ func (sd *SessionData) SetIDToken(token string) {
 		}
 	}
 
-	// Validation passed: expire the OLD chunks (this re-Gets, via
-	// sd.manager.store.Get, the same gorilla-registry-cached *sessions.Session
-	// objects GetSession already loaded for this request) BEFORE fetching or
-	// filling the NEW ones. Doing this after the fill (the previous order)
-	// re-Gets and wipes the exact objects this call just wrote, because the
-	// registry hands back the identical cached object for a given cookie
-	// name on this request (FIX-05; matches the SetAccessToken order).
+	// Expire the old chunks before filling the new ones: store.Get returns the same
+	// cached object per name, so expiring afterwards would wipe the new values.
 	sd.expireIDTokenChunksEnhanced(nil)
 	for k := range sd.idTokenChunks {
 		delete(sd.idTokenChunks, k)
@@ -3536,10 +2991,7 @@ func (sd *SessionData) SetIDToken(token string) {
 	sd.manager.logger.Debugf("SUCCESS: Stored ID token in %d chunks", len(chunks))
 }
 
-// GetRedirectCount returns the number of redirects in the current authentication flow.
-// STABILITY FIX: Prevents infinite redirect loops by tracking redirect attempts.
-// Returns:
-//   - The current redirect count, 0 if not set.
+// GetRedirectCount returns the redirects of the current auth flow.
 func (sd *SessionData) GetRedirectCount() int {
 	sd.sessionMutex.RLock()
 	defer sd.sessionMutex.RUnlock()
@@ -3549,9 +3001,7 @@ func (sd *SessionData) GetRedirectCount() int {
 	return 0
 }
 
-// IncrementRedirectCount increases the redirect counter by one.
-// STABILITY FIX: Prevents infinite redirect loops by tracking successive redirects.
-// Used to detect potential redirect loops and abort authentication if too many occur.
+// IncrementRedirectCount counts a redirect, to detect loops.
 func (sd *SessionData) IncrementRedirectCount() {
 	sd.sessionMutex.Lock()
 	defer sd.sessionMutex.Unlock()
@@ -3560,9 +3010,7 @@ func (sd *SessionData) IncrementRedirectCount() {
 	sd.dirty = true
 }
 
-// ResetRedirectCount resets the redirect counter to zero.
-// STABILITY FIX: Prevents infinite redirect loops by clearing the counter
-// when authentication completes successfully or when starting a new flow.
+// ResetRedirectCount zeroes the counter.
 func (sd *SessionData) ResetRedirectCount() {
 	sd.sessionMutex.Lock()
 	defer sd.sessionMutex.Unlock()
