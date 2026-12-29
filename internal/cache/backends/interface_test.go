@@ -215,8 +215,6 @@ func testClear(t *testing.T, ctx context.Context, backend CacheBackend) {
 		require.NoError(t, err)
 	}
 
-	time.Sleep(50 * time.Millisecond)
-
 	err := backend.Clear(ctx)
 	require.NoError(t, err)
 
