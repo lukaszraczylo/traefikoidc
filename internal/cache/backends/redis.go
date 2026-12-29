@@ -17,13 +17,8 @@ var (
 	ErrPoolExhausted = errors.New("connection pool exhausted")
 )
 
-// NoExpiryTTL is the sentinel RedisBackend.Get reports for a key that has
-// no associated expiry (Redis PTTL -1). It is distinct from a returned
-// ttl of 0, which means the key has under a millisecond left (or vanished
-// between GET and PTTL): the caller must not treat those two cases the
-// same way — folding "no expiry" into 0 made a caller that repopulates a
-// local copy on ttl<=0 re-cache a dying entry for its full DefaultTTL
-// (FIX-31).
+// NoExpiryTTL is the ttl Get reports for a key without expiry (PTTL -1). ttl 0
+// means under 1ms left or vanished: do not re-cache such a value.
 const NoExpiryTTL time.Duration = -1
 
 // RedisBackend implements a Redis-based cache backend using pure Go
@@ -52,9 +47,7 @@ func NewRedisBackend(config *Config) (*RedisBackend, error) {
 	}
 
 	// Create connection pool with health checks enabled
-	// Timeouts are kept short to prevent request pileup when Redis is slow/stalled.
-	// The UniversalCache uses 200ms context timeout, so socket timeouts should be
-	// shorter to allow proper context cancellation handling.
+	// Short timeouts, so a stalled Redis does not pile up requests.
 	poolConfig := &PoolConfig{
 		Address:           config.RedisAddr,
 		Password:          config.RedisPassword,
@@ -104,11 +97,7 @@ func (r *RedisBackend) Set(ctx context.Context, key string, value []byte, ttl ti
 		return ErrBackendClosed
 	}
 
-	// A NEGATIVE TTL means "already expired" (the stack's convention for a
-	// value whose validity has passed). Previously ttl<=0 fell through to a
-	// bare SET with no expiry, silently making the entry permanent. Zero here
-	// is the documented "no expiry" contract (see SetManyNoTTL), so only
-	// strictly-negative TTLs are skipped.
+	// Negative ttl means already expired: skip. Zero means no expiry.
 	prefixedKey := r.prefixKey(key)
 	if ttl < 0 {
 		return nil
@@ -131,38 +120,19 @@ func (r *RedisBackend) Set(ctx context.Context, key string, value []byte, ttl ti
 }
 
 // SetNX stores a value in Redis only if the key does not already exist,
-// atomically, using Redis SET key value NX PX <ttl-ms> — one server-side
-// command rather than a Get followed by a Set, so two callers racing the
-// same key (e.g. two Traefik replicas racing the same backchannel-logout
-// jti) can never both observe "absent". Backs UniversalCache.SetIfAbsent's
-// distributed case (FIX-17): CacheBackend has no such primitive, and
-// widening it would force every implementer to add an operation only this
-// one caller needs, so UniversalCache reaches this through an optional
-// interface type assertion instead.
+// SetNX is an atomic SET key value NX PX, so two replicas cannot both claim a key.
+// UniversalCache reaches it by optional-interface assertion.
 //
-// Returns (true, nil) when this call claimed the key, (false, nil) when the
-// key already existed (someone else claimed it first — not an error),
-// (false, ErrSetNXAmbiguous) when the command reached the wire but its
-// reply could not be read at all (timeout, EOF, connection reset) — Redis
-// may or may not have applied it — and (false, err) on any other genuine
-// backend failure, INCLUDING a definitive RESP '-' command-error reply
-// (-READONLY, -OOM, -MISCONF, ...): that proves Redis read and rejected the
-// command, so it is never ambiguous (R4 cache review).
-//
-// SetNX runs its own retry loop rather than executeWithRetry (FIX-17
-// round-2): Set's SETEX/PSETEX are idempotent, so retrying one after a lost
-// reply just repeats the same unconditional write. SET NX is not — retrying
-// it after a lost reply would see this call's OWN possible write and
-// misreport a first-ever claim as already-claimed. So SetNX retries a
-// failed connection acquisition (nothing was sent yet, safe to retry) but
-// never re-sends SET NX once doTracked reports the command was written.
+// Returns (false, nil) if the key exists, (false, ErrSetNXAmbiguous) if the
+// command was sent but the reply lost, and (false, err) otherwise, including a
+// RESP '-' reply (never applied). Only connection acquisition is retried: SET NX
+// is not idempotent.
 func (r *RedisBackend) SetNX(ctx context.Context, key string, value []byte, ttl time.Duration) (bool, error) {
 	if r.closed.Load() {
 		return false, ErrBackendClosed
 	}
 
-	// Mirrors Set's TTL convention: negative means "already expired", so
-	// there is nothing to claim.
+	// A negative ttl is already expired: nothing to claim.
 	prefixedKey := r.prefixKey(key)
 	if ttl < 0 {
 		return false, nil
@@ -219,45 +189,21 @@ func (r *RedisBackend) SetNX(ctx context.Context, key string, value []byte, ttl 
 		}
 
 		if errors.Is(doErr, ErrNilResponse) {
-			// NX condition failed: the key already existed before this
-			// call. A valid protocol outcome, not an error — the
-			// connection is healthy and nothing here should be retried.
+			// The key already exists; the connection stays healthy.
 			return false, nil
 		}
 
 		if errors.Is(doErr, ErrCommandReply) {
-			// A RESP '-' reply (e.g. -READONLY, -OOM, -MISCONF) proves
-			// Redis read the command and refused it — unlike a lost reply,
-			// this is a DEFINITIVE outcome: the SET NX was never applied.
-			// Reporting it as ErrSetNXAmbiguous would make
-			// checkAndMarkLogoutJTIProcessed accept the caller's claim
-			// outright (the ambiguous branch exists precisely to avoid a
-			// false replay report for a write that may have landed), which
-			// here would let a captured logout token replay forever while
-			// Redis rejects writes. Surface it as a plain error instead, so
-			// the caller falls through to its own local fallback.
+			// A RESP '-' reply (-READONLY, -OOM) proves the SET NX was not applied. Not
+			// ambiguous: ErrSetNXAmbiguous would accept the claim and let a logout token
+			// replay while Redis rejects writes.
 			return false, doErr
 		}
 
 		if sent {
-			// The command reached the wire before reading its reply
-			// failed (timeout, EOF, connection reset): Redis may have
-			// applied it. This is checked BEFORE ctx.Err() (FIX-17
-			// round-3): UniversalCache.setIfAbsentBackend gives SetNX a
-			// 500ms context, and the pool's read deadline on this same
-			// write is also 500ms, started strictly after the ctx
-			// deadline began ticking — so when a reply is lost, ctx has
-			// almost always already expired by the time this line runs.
-			// Checking ctx.Err() first therefore reported
-			// context.DeadlineExceeded for what is actually an ambiguous
-			// outcome, and checkAndMarkLogoutJTIProcessed does not
-			// special-case a plain deadline error: it fell through to the
-			// mutex-guarded Get+Set fallback, whose Get saw this call's
-			// own possible write and misreported a first-ever logout
-			// token as a replay. Retrying here (instead of returning) would
-			// see this call's own possible write and misreport a
-			// first-ever claim as already-claimed, same reasoning as
-			// above — surface the ambiguity instead of guessing.
+			// Sent, reply lost: Redis may have applied it. Check this before ctx.Err(): the
+			// caller's 500ms context and the 500ms read deadline expire together, and a plain
+			// deadline error makes the caller re-read its own write as a replay. Do not retry.
 			return false, ErrSetNXAmbiguous
 		}
 
@@ -310,11 +256,7 @@ func (r *RedisBackend) Get(ctx context.Context, key string) ([]byte, time.Durati
 			return err
 		}
 
-		// Get TTL with millisecond precision (PTTL, not TTL). TTL's second
-		// precision maps both "no expiry" (-1) and "under one second left"
-		// to a reported ttl of 0 once truncated to whole seconds, so a
-		// caller cannot tell them apart (FIX-31). PTTL keeps "no expiry"
-		// distinct via NoExpiryTTL.
+		// PTTL, not TTL: whole seconds cannot tell no expiry from under 1s left.
 		ttlResp, err := conn.Do("PTTL", prefixedKey)
 		if err != nil {
 			// If PTTL fails, still return the value; report no TTL info.
@@ -334,8 +276,7 @@ func (r *RedisBackend) Get(ctx context.Context, key string) ([]byte, time.Durati
 		case ttlMillis > 0:
 			ttl = time.Duration(ttlMillis) * time.Millisecond
 		default:
-			// -2 (key vanished between GET and PTTL) or 0 (under 1ms
-			// left): report "expire now", not "no expiry".
+			// -2 (vanished) or 0: expire now, not "no expiry".
 			ttl = 0
 		}
 
@@ -519,12 +460,10 @@ func (r *RedisBackend) prefixKey(key string) string {
 	return r.config.RedisPrefix + key
 }
 
-// executeWithRetry executes a Redis operation with exponential backoff retry logic.
-// It checks context cancellation at multiple points to ensure fast abort when the
-// caller's context is canceled (e.g., due to request timeout).
+// executeWithRetry retries with exponential backoff and stops when ctx ends.
 func (r *RedisBackend) executeWithRetry(ctx context.Context, operation func(*RedisConn) error) error {
 	maxRetries := 3
-	baseDelay := 50 * time.Millisecond // Reduced from 100ms to fail faster
+	baseDelay := 50 * time.Millisecond
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		// Check context before each attempt to fail fast
@@ -550,20 +489,14 @@ func (r *RedisBackend) executeWithRetry(ctx context.Context, operation func(*Red
 		}
 
 		// Execute the operation, guaranteeing the borrowed connection is
-		// returned to the pool even if the operation panics (previously a
-		// panic here leaked the connection and desynced the pool counters;
-		// other pool call sites use defer for this).
+		// Return the connection even if operation panics.
 		func() {
 			defer func() { r.pool.Put(conn) }()
 			err = operation(conn)
 		}()
 
-		// Check err == nil BEFORE ctx.Err(): the operation already completed
-		// against the connection (op returned), so a nil error means Redis
-		// applied it. Reporting ctx.Err() first would tell the caller (e.g.
-		// UniversalCache.Set) that a write failed when it actually landed,
-		// which previously triggered a Delete that erased the just-applied
-		// value (FIX-04).
+		// Check err before ctx.Err(): a nil error means Redis applied the write, and
+		// reporting ctx.Err() makes UniversalCache delete the applied value.
 		if err == nil {
 			return nil
 		}
@@ -642,9 +575,7 @@ func (r *RedisBackend) SetMany(ctx context.Context, items map[string][]byte, ttl
 	}
 
 	if ttl < 0 {
-		// Already-expired TTL: nothing to persist (see Set's guard). Avoids
-		// creating permanent entries for past-dated values via the multi path.
-		// Zero retains the "no expiry" contract (see SetManyNoTTL).
+		// Already expired: store nothing. Zero means no expiry.
 		return nil
 	}
 

@@ -9,13 +9,8 @@ import (
 	"strings"
 )
 
-// RESP (REdis Serialization Protocol) implementation
-// Pure Go implementation compatible with Yaegi interpreter (no unsafe package)
-//
-// NOTE: sync.Pool was intentionally removed for Yaegi compatibility.
-// Yaegi (Traefik's Go interpreter) has issues with sync.Pool and reflection
-// that cause "reflect: call of reflect.Value.Field on zero Value" panics.
-// See: https://github.com/lukaszraczylo/traefikoidc/issues/120
+// Pure-Go RESP implementation. Do not add sync.Pool: under yaegi it panics with
+// "reflect.Value.Field on zero Value" (issue #120).
 
 var (
 	ErrInvalidRESP = errors.New("invalid RESP response")
@@ -37,9 +32,8 @@ func NewRESPWriter(w io.Writer) *RESPWriter {
 	return &RESPWriter{w: w}
 }
 
-// Release is a no-op for API compatibility (pooling removed for Yaegi compatibility)
+// Release is a no-op: there is no pooling.
 func (w *RESPWriter) Release() {
-	// No-op: pooling removed for Yaegi compatibility
 }
 
 // WriteCommand writes a Redis command in RESP array format
@@ -72,9 +66,8 @@ func NewRESPReader(r io.Reader) *RESPReader {
 	}
 }
 
-// Release is a no-op for API compatibility (pooling removed for Yaegi compatibility)
+// Release is a no-op: there is no pooling.
 func (r *RESPReader) Release() {
-	// No-op: pooling removed for Yaegi compatibility
 }
 
 // ReadResponse reads a RESP response and returns the parsed value
@@ -177,14 +170,8 @@ func (r *RESPReader) readArray() (interface{}, error) {
 		return nil, ErrNilResponse
 	}
 
-	// Read each element. A nested "-ERR" reply and a nested nil value
-	// ("$-1" or "*-1") are both valid protocol values, not connection-level
-	// failures: store the element (the error, or nil) and keep reading so
-	// every element is drained off the wire. Leaving unread elements on the
-	// connection would let the next command's reader pick up this array's
-	// leftover bytes as its own reply (response desync) once Do returns the
-	// connection to the pool. Any other error (IO or protocol) still aborts
-	// the array, since the connection is no longer trustworthy.
+	// A nested error or nil is a value: store it and drain every element, else the
+	// next command reads the leftovers. IO or protocol errors abort.
 	result := make([]interface{}, length)
 	for i := 0; i < length; i++ {
 		elem, err := r.ReadResponse()

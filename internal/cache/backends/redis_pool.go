@@ -305,13 +305,8 @@ func (c *RedisConn) Do(command string, args ...string) (interface{}, error) {
 }
 
 // doTracked is Do's implementation. It additionally reports whether the
-// command was already written to the connection when it failed: SetNX uses
-// this to tell "definitely not applied" (the write itself failed) from
-// "outcome unknown, may have applied" (the write succeeded but reading the
-// reply failed). SET NX is not safe to retry blindly the way Set's
-// idempotent SETEX/PSETEX is — a retried SET NX after a lost reply sees its
-// own possible write and reports "already claimed" for what may have been a
-// first-ever claim (FIX-17 round-2).
+// doTracked also reports whether the command was written before a failure, so
+// SetNX can tell not-applied from outcome-unknown.
 func (c *RedisConn) doTracked(command string, args ...string) (interface{}, bool, error) {
 	if c.closed.Load() {
 		return nil, false, ErrBackendClosed

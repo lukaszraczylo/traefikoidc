@@ -14,13 +14,8 @@ type CircuitBreakerBackend struct {
 	cb      *CircuitBreaker
 }
 
-// backendSetNXer is the optional distributed check-and-set primitive a
-// wrapped backend can provide (backends.RedisBackend does, via Redis SET key
-// value NX PX <ttl-ms>). Declared locally, matching by method set rather
-// than by name, because backends.CacheBackend itself does not require it —
-// only UniversalCache.SetIfAbsent (FIX-17) needs it, and widening
-// CacheBackend would force every implementer to add a method only that one
-// caller uses.
+// backendSetNXer is the optional SetNX of a wrapped backend, used by
+// UniversalCache.SetIfAbsent.
 type backendSetNXer interface {
 	SetNX(ctx context.Context, key string, value []byte, ttl time.Duration) (bool, error)
 }
@@ -112,15 +107,9 @@ func (c *CircuitBreakerBackend) Clear(ctx context.Context) error {
 	return err
 }
 
-// SetNX forwards to the wrapped backend's SetNX when it provides one,
-// through the same circuit-breaker accounting as every other operation.
-// Round-2 fix for FIX-17's cross-replica gap: without this passthrough,
-// UniversalCache.SetIfAbsent's optional-interface type assertion against a
-// CircuitBreakerBackend-wrapped Redis backend always failed, silently
-// degrading the backchannel-logout jti replay check to a per-process-only
-// guarantee for any deployment with enableCircuitBreaker on (recommended in
-// docs/REDIS.md). When the wrapped backend does not implement SetNX at all,
-// reports backends.ErrSetNXUnsupported rather than guessing.
+// SetNX forwards to the wrapped backend under breaker accounting. Without this
+// UniversalCache's type assertion fails and the logout jti replay check is
+// per-process only. Returns backends.ErrSetNXUnsupported if the backend lacks it.
 func (c *CircuitBreakerBackend) SetNX(ctx context.Context, key string, value []byte, ttl time.Duration) (bool, error) {
 	nx, ok := c.backend.(backendSetNXer)
 	if !ok {
