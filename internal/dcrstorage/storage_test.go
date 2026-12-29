@@ -463,6 +463,19 @@ func TestFileStore_DirectoryCreation(t *testing.T) {
 	}
 }
 
+// requireOnlyFile fails if the directory of path holds anything but path, such as
+// a temp file that WriteFileAtomic left behind.
+func requireOnlyFile(t *testing.T, path string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+		t.Fatalf("directory holds %v, want only %s", entries, filepath.Base(path))
+	}
+}
+
 // After Save the file is valid JSON with mode 0600.
 func TestFileStore_AtomicWrite(t *testing.T) {
 	t.Parallel()
@@ -484,11 +497,7 @@ func TestFileStore_AtomicWrite(t *testing.T) {
 
 	filePath := store.GetFilePath(providerURL)
 
-	// WriteFileAtomic uses a random temp name, so this ".tmp" check does not find
-	// a leftover temp file.
-	if _, err := os.Stat(filePath + ".tmp"); !os.IsNotExist(err) {
-		t.Errorf("expected no %q scratch file after Save, stat err=%v", filePath+".tmp", err)
-	}
+	requireOnlyFile(t, filePath)
 
 	raw, err := os.ReadFile(filePath)
 	if err != nil {
@@ -513,9 +522,7 @@ func TestFileStore_AtomicWrite(t *testing.T) {
 	if err := store.Save(ctx, providerURL, &ClientRegistrationResponse{ClientID: "updated"}); err != nil {
 		t.Fatalf("second Save failed: %v", err)
 	}
-	if _, err := os.Stat(filePath + ".tmp"); !os.IsNotExist(err) {
-		t.Errorf("expected no %q scratch file after overwrite", filePath+".tmp")
-	}
+	requireOnlyFile(t, filePath)
 	loaded, err := store.Load(ctx, providerURL)
 	if err != nil {
 		t.Fatalf("Load after overwrite failed: %v", err)
