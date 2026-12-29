@@ -92,8 +92,8 @@ func TestValidateTokenExpiryRS_AppliesClockSkewLeeway(t *testing.T) {
 	}
 }
 
-// A genuine CORS preflight (Origin and Access-Control-Request-Method) carries no cookie and must
-// pass, or the browser blocks cross-origin calls.
+// With allowUnauthenticatedPreflight, a CORS preflight (Origin and Access-Control-Request-Method, no
+// cookie) passes, or the browser blocks cross-origin calls.
 func TestShouldBypassAuth_PassesOptions(t *testing.T) {
 	tObj := &TraefikOidc{
 		logger: GetSingletonNoOpLogger(),

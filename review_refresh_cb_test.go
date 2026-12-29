@@ -74,7 +74,7 @@ func TestRefreshCoordinator_SuccessOnlyAfterCombinedOperations(t *testing.T) {
 	logger := GetSingletonNoOpLogger()
 	config := DefaultRefreshCoordinatorConfig()
 	config.MaxRefreshAttempts = 1000
-	// Zero delay removes the in-flight entry before CoordinateRefresh returns.
+	// Zero delay removes the in-flight entry with no timer, right after done closes.
 	config.DeduplicationCleanupDelay = 0
 	coordinator := NewRefreshCoordinator(config, logger)
 	defer coordinator.Shutdown()

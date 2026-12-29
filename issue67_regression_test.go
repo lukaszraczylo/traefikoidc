@@ -388,8 +388,8 @@ func TestRefreshCoordinatorIntegration(t *testing.T) {
 	config.RefreshCooldownPeriod = 2 * time.Second
 	config.MaxConcurrentRefreshes = 3
 	config.CleanupInterval = 500 * time.Millisecond
-	// DeduplicationCleanupDelay=0 removes the in-flight entry before CoordinateRefresh returns, so
-	// each iteration is its own operation without sleeping.
+	// DeduplicationCleanupDelay=0 removes the in-flight entry with no timer, right after done
+	// closes, so iterations do not sleep.
 	config.DeduplicationCleanupDelay = 0
 
 	coordinator := NewRefreshCoordinator(config, logger)

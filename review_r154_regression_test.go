@@ -25,7 +25,7 @@ func TestSetRefreshToken_AbortPreservesPrevious(t *testing.T) {
 		t.Fatalf("setup: expected original token stored, got %q", got)
 	}
 
-	// With no request the chunked write aborts at the first chunk.
+	// With no request the chunked write aborts before any chunk is written.
 	session.request = nil
 
 	big := incompressibleToken(4000) // above maxCookieSize after compression, so chunked

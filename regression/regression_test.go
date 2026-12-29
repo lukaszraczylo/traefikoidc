@@ -85,7 +85,8 @@ func testIssue53CSRFRegression(t *testing.T) {
 	session.SetIncomingPath("/protected")
 	session.MarkDirty()
 
-	// Cookies must follow X-Forwarded-Proto: r.URL.Scheme is always http behind a proxy.
+	// Cookies must follow X-Forwarded-Proto: behind a TLS-terminating proxy the request itself is
+	// plain HTTP.
 	rec := httptest.NewRecorder()
 	err = session.Save(initReq, rec)
 	require.NoError(t, err)

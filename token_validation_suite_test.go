@@ -188,7 +188,8 @@ func (s *TokenValidationSuite) TestTokenAtExpiryBoundary() {
 }
 
 func (s *TokenValidationSuite) TestTokenWithClockSkewTolerance() {
-	// Expired 2 minutes ago, within a 5-minute tolerance; the result is only logged.
+	// Expired 2 minutes ago, at the edge of the 2-minute expiry tolerance; the result is only
+	// logged.
 	token, err := s.fixture.TokenWithSkew(-2 * time.Minute)
 	s.Require().NoError(err)
 

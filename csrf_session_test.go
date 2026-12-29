@@ -77,7 +77,7 @@ func TestCSRFTokenSessionManagement(t *testing.T) {
 		assert.Equal(t, csrfToken, session3.GetCSRF(), "CSRF token must persist across saves")
 	})
 
-	// MarkDirty forces a save.
+	// Save after MarkDirty.
 	t.Run("Mark_Dirty_Forces_Session_Save", func(t *testing.T) {
 		sessionManager, err := NewSessionManager("test-encryption-key-32-characters", false, "", "", 0, NewLogger("debug"))
 		require.NoError(t, err)
@@ -322,7 +322,7 @@ func TestRegressionLoginLoop(t *testing.T) {
 		// SetCSRF without an auth change.
 		session.SetCSRF("important-csrf")
 
-		// MarkDirty forces the save even if the change is not detected.
+		// MarkDirty sets IsDirty; Save writes the cookies either way.
 		session.MarkDirty()
 
 		rec := httptest.NewRecorder()

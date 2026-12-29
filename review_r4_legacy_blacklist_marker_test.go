@@ -1,7 +1,7 @@
 package traefikoidc
 
-// A legacy blacklist miss is cached locally for a short window, so each key costs at most one
-// extra Redis lookup. A real legacy marker is matched against the bytes of serialize(true).
+// A legacy blacklist miss is cached locally for legacyBlacklistMissCacheTTL, so repeats skip the two
+// legacy lookups. A real legacy marker is matched against the bytes of serialize(true).
 
 import (
 	"context"

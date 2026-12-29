@@ -11,7 +11,8 @@ import (
 	"github.com/gorilla/sessions"
 )
 
-// The chunk read scan stops at MaxChunks (50), so junk chunk cookies cannot amplify decrypt work.
+// The chunk read scan stops one index past the 50-chunk cap, so junk chunk cookies cannot amplify
+// decrypt work.
 func TestR183_ChunkReadScanIsBounded(t *testing.T) {
 	spy := &chunkSpyStore{}
 	sm := createTestSessionManager(t)

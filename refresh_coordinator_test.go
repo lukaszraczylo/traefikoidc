@@ -135,7 +135,7 @@ func TestRefreshRateLimiting(t *testing.T) {
 	config.MaxRefreshAttempts = 3
 	config.RefreshAttemptWindow = 1 * time.Second
 	config.RefreshCooldownPeriod = 2 * time.Second
-	// DeduplicationCleanupDelay=0 removes the in-flight entry synchronously.
+	// DeduplicationCleanupDelay=0 removes the in-flight entry with no timer.
 	config.DeduplicationCleanupDelay = 0
 
 	coordinator := NewRefreshCoordinator(config, logger)
@@ -199,7 +199,7 @@ func TestRefreshRateLimiting(t *testing.T) {
 func TestCircuitBreakerProtection(t *testing.T) {
 	logger := GetSingletonNoOpLogger()
 	config := DefaultRefreshCoordinatorConfig()
-	// DeduplicationCleanupDelay=0 removes the in-flight entry synchronously.
+	// DeduplicationCleanupDelay=0 removes the in-flight entry with no timer.
 	config.DeduplicationCleanupDelay = 0
 	coordinator := NewRefreshCoordinator(config, logger)
 	defer coordinator.Shutdown()

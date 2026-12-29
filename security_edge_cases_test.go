@@ -543,7 +543,8 @@ func TestSessionFixationAttack(t *testing.T) {
 	}
 }
 
-// TestCSRFProtection checks CSRF token matching on POST requests.
+// TestCSRFProtection checks that the session keeps the CSRF token; the test itself compares it with
+// the request header.
 func TestCSRFProtection(t *testing.T) {
 	logger := NewLogger("debug")
 	sm, err := NewSessionManager("test-secret-key-that-is-at-least-32-bytes", false, "", "", 0, logger)

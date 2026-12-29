@@ -1,7 +1,7 @@
 package traefikoidc
 
-// Config.Validate rejects a LogoutURL with query, fragment or relative form (matched by exact
-// path), and EnableBearerAuth without an explicit Audience (clientID would accept ID tokens).
+// Config.Validate rejects a LogoutURL with query, fragment or relative form (matched by exact path),
+// and EnableBearerAuth without Audience or Resource (a clientID audience would accept ID tokens).
 
 import (
 	"fmt"
@@ -93,7 +93,8 @@ func TestValidate_LogoutURL_MustBeBarePath(t *testing.T) {
 }
 
 func TestValidate_EnableBearerAuthRequiresAudience(t *testing.T) {
-	// Standalone Validate() enforces bearer-requires-audience, not only the constructor.
+	// Standalone Validate() enforces the Audience-or-Resource rule for bearer auth, not only the
+	// constructor.
 	c := r134ValidConfig()
 	c.EnableBearerAuth = true
 	c.Audience = ""
