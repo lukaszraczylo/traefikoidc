@@ -2,7 +2,7 @@ package chunking
 
 import (
 	"fmt"
-	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -158,429 +158,121 @@ func TestTokenConfigValidation(t *testing.T) {
 	}
 }
 
-// The key generators give only 10 distinct keys per prefix, and
-// CleanupExpiredSessions does nothing within 1h of lastCleanup. These entries
-// bypass StoreSession, so this test does not exercise any limit.
-func TestSessionMapBounds_HardLimitEnforcement(t *testing.T) {
-	tests := []struct {
-		name           string
-		description    string
-		maxSessions    int
-		sessionCount   int
-		expectEviction bool
-	}{
-		{
-			name:           "within_limit",
-			maxSessions:    100,
-			sessionCount:   50,
-			expectEviction: false,
-			description:    "Sessions within limit should not trigger eviction",
-		},
-		{
-			name:           "at_limit",
-			maxSessions:    100,
-			sessionCount:   100,
-			expectEviction: false,
-			description:    "Sessions at exact limit should not trigger eviction",
-		},
-		{
-			name:           "exceeds_limit",
-			maxSessions:    100,
-			sessionCount:   150,
-			expectEviction: true,
-			description:    "Sessions exceeding limit should trigger eviction",
-		},
-		{
-			name:           "small_limit",
-			maxSessions:    10,
-			sessionCount:   20,
-			expectEviction: true,
-			description:    "Small limit should be strictly enforced",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cm := NewChunkManager(nil)
-			cm.maxSessions = tt.maxSessions
-
-			runtime.GC()
-			var m1 runtime.MemStats
-			runtime.ReadMemStats(&m1)
-
-			for i := 0; i < tt.sessionCount; i++ {
-				sessionKey := generateSessionKey(i)
-
-				cm.mutex.Lock()
-				cm.sessionMap[sessionKey] = &SessionEntry{
-					Session:   &sessions.Session{Values: make(map[interface{}]interface{})},
-					ExpiresAt: time.Now().Add(24 * time.Hour),
-					LastUsed:  time.Now(),
-				}
-				cm.mutex.Unlock()
-
-				if i%10 == 9 {
-					cm.CleanupExpiredSessions()
-				}
-			}
-
-			cm.CleanupExpiredSessions()
-
-			cm.mutex.RLock()
-			finalSessionCount := len(cm.sessionMap)
-			cm.mutex.RUnlock()
-
-			if finalSessionCount > tt.maxSessions {
-				t.Errorf("Hard limit not enforced: %s\nMax sessions: %d\nFinal session count: %d\nExpected eviction: %v",
-					tt.description, tt.maxSessions, finalSessionCount, tt.expectEviction)
-			}
-
-			if tt.expectEviction && finalSessionCount >= tt.sessionCount {
-				t.Errorf("Expected eviction did not occur: %s\nCreated sessions: %d\nFinal sessions: %d",
-					tt.description, tt.sessionCount, finalSessionCount)
-			}
-
-			runtime.GC()
-			var m2 runtime.MemStats
-			runtime.ReadMemStats(&m2)
-			memoryGrowth := m2.Alloc - m1.Alloc
-
-			t.Logf("Test %s: Created %d sessions, Final count: %d, Memory growth: %d bytes",
-				tt.name, tt.sessionCount, finalSessionCount, memoryGrowth)
-
-			maxExpectedMemoryPerSession := int64(1024) // 1KB per session
-			maxExpectedMemory := int64(tt.maxSessions) * maxExpectedMemoryPerSession
-			if int64(memoryGrowth) > maxExpectedMemory*2 { // Allow 2x tolerance
-				t.Errorf("Memory growth exceeds expected bounds: %d bytes (max expected: %d)",
-					memoryGrowth, maxExpectedMemory)
-			}
-		})
-	}
-}
-
-func TestSessionMapBounds_EmergencyCleanup(t *testing.T) {
-	cm := NewChunkManager(nil)
-	cm.maxSessions = 50
-
-	// CleanupExpiredSessions runs only when lastCleanup is over 1h old.
-	cm.lastCleanup = time.Now().Add(-2 * time.Hour)
-
-	nearCapacity := cm.maxSessions - 5
-	for i := 0; i < nearCapacity; i++ {
-		sessionKey := generateSessionKey(i)
-		cm.mutex.Lock()
-		cm.sessionMap[sessionKey] = &SessionEntry{
-			Session:   &sessions.Session{Values: make(map[interface{}]interface{})},
-			ExpiresAt: time.Now().Add(24 * time.Hour),
-			LastUsed:  time.Now().Add(time.Duration(-i) * time.Hour), // Vary ages for LRU
-		}
-		cm.mutex.Unlock()
-	}
-
-	expiredCount := 10
-	for i := 0; i < expiredCount; i++ {
-		sessionKey := generateExpiredSessionKey(i)
-		cm.mutex.Lock()
-		cm.sessionMap[sessionKey] = &SessionEntry{
-			Session:   &sessions.Session{Values: make(map[interface{}]interface{})},
-			ExpiresAt: time.Now().Add(-24 * time.Hour), // Expired
-			LastUsed:  time.Now().Add(-48 * time.Hour),
-		}
-		cm.mutex.Unlock()
-	}
-
-	cm.mutex.RLock()
-	beforeCleanup := len(cm.sessionMap)
-	cm.mutex.RUnlock()
-
-	cm.CleanupExpiredSessions()
-
-	cm.mutex.RLock()
-	afterCleanup := len(cm.sessionMap)
-	cm.mutex.RUnlock()
-
-	cleanedUp := beforeCleanup - afterCleanup
-	if cleanedUp < expiredCount {
-		t.Errorf("Emergency cleanup insufficient: cleaned %d sessions, expected at least %d",
-			cleanedUp, expiredCount)
-	}
-
-	if afterCleanup > cm.maxSessions {
-		t.Errorf("Emergency cleanup failed to enforce limits: %d sessions > %d max",
-			afterCleanup, cm.maxSessions)
-	}
-
-	t.Logf("Emergency cleanup: Before: %d, After: %d, Cleaned: %d",
-		beforeCleanup, afterCleanup, cleanedUp)
-}
-
-// The key generators give only 10 distinct keys per prefix and lastCleanup is
-// recent, so this checks concurrent map access, not eviction.
-func TestSessionMapBounds_EvictionUnderHighLoad(t *testing.T) {
-	cm := NewChunkManager(nil)
-	cm.maxSessions = 100
-
-	runtime.GC()
-	var m1 runtime.MemStats
-	runtime.ReadMemStats(&m1)
-
-	const numGoroutines = 10
-	const sessionsPerGoroutine = 50
-	var wg sync.WaitGroup
-
-	for g := 0; g < numGoroutines; g++ {
-		wg.Add(1)
-		go func(goroutineID int) {
-			defer wg.Done()
-			for i := 0; i < sessionsPerGoroutine; i++ {
-				sessionKey := generateConcurrentSessionKey(goroutineID, i)
-
-				cm.mutex.Lock()
-				cm.sessionMap[sessionKey] = &SessionEntry{
-					Session:   &sessions.Session{Values: make(map[interface{}]interface{})},
-					ExpiresAt: time.Now().Add(24 * time.Hour),
-					LastUsed:  time.Now(),
-				}
-
-				if i%10 == goroutineID%10 {
-					cm.mutex.Unlock()
-					cm.CleanupExpiredSessions()
-				} else {
-					cm.mutex.Unlock()
-				}
-
-				time.Sleep(time.Microsecond)
-			}
-		}(g)
-	}
-
-	wg.Wait()
-
-	cm.CleanupExpiredSessions()
-
-	cm.mutex.RLock()
-	finalCount := len(cm.sessionMap)
-	cm.mutex.RUnlock()
-
-	if finalCount > cm.maxSessions {
-		t.Errorf("High load caused limit breach: %d sessions > %d max", finalCount, cm.maxSessions)
-	}
-
-	runtime.GC()
-	var m2 runtime.MemStats
-	runtime.ReadMemStats(&m2)
-	memoryGrowth := m2.Alloc - m1.Alloc
-
-	t.Logf("High load test: Created %d total sessions, Final count: %d, Memory growth: %d bytes",
-		numGoroutines*sessionsPerGoroutine, finalCount, memoryGrowth)
-
-	maxExpectedMemory := int64(cm.maxSessions * 2048) // 2KB per session
-	if int64(memoryGrowth) > maxExpectedMemory {
-		t.Errorf("Memory growth under high load: %d bytes > %d expected max",
-			memoryGrowth, maxExpectedMemory)
-	}
-}
-
-// The key generators give only 10 distinct keys per prefix per wave: this
-// does not reach the session limit.
-func TestSessionMapBounds_NoMemoryGrowthBeyondLimits(t *testing.T) {
-	const maxSessions = 200
-	const testIterations = 1000 // Create way more sessions than limit
-
+// newSessionMap returns a manager limited to maxSessions. The session count is
+// process-global, so these tests reset it and do not run in parallel.
+func newSessionMap(t *testing.T, maxSessions int) *ChunkManager {
+	t.Helper()
+	ResetGlobalSessionCounters()
+	t.Cleanup(ResetGlobalSessionCounters)
 	cm := NewChunkManager(nil)
 	cm.maxSessions = maxSessions
+	return cm
+}
 
-	runtime.GC()
-	runtime.GC()
-	var baseline runtime.MemStats
-	runtime.ReadMemStats(&baseline)
+func sessionMapKeys(cm *ChunkManager) []string {
+	cm.mutex.RLock()
+	defer cm.mutex.RUnlock()
+	keys := make([]string, 0, len(cm.sessionMap))
+	for key := range cm.sessionMap {
+		keys = append(keys, key)
+	}
+	return keys
+}
 
-	for wave := 0; wave < 5; wave++ {
-		for i := 0; i < testIterations/5; i++ {
-			sessionKey := generateWaveSessionKey(wave, i)
+func TestSessionMap_StoreSessionKeepsLimit(t *testing.T) {
+	const limit = 8
+	cm := newSessionMap(t, limit)
 
-			cm.mutex.Lock()
-			cm.sessionMap[sessionKey] = &SessionEntry{
-				Session:   &sessions.Session{Values: make(map[interface{}]interface{})},
-				ExpiresAt: time.Now().Add(24 * time.Hour),
-				LastUsed:  time.Now(),
-			}
-			cm.mutex.Unlock()
+	for i := 0; i < 50; i++ {
+		key := fmt.Sprintf("session_%d", i)
+		cm.StoreSession(key, &sessions.Session{})
 
-			if i%50 == 49 {
-				cm.CleanupExpiredSessions()
-			}
+		if got := len(sessionMapKeys(cm)); got > limit {
+			t.Fatalf("after %s: %d sessions, limit %d", key, got, limit)
 		}
-
-		cm.CleanupExpiredSessions()
-
-		cm.mutex.RLock()
-		currentCount := len(cm.sessionMap)
-		cm.mutex.RUnlock()
-
-		if currentCount > maxSessions {
-			t.Errorf("Session count exceeded limit in wave %d: %d > %d",
-				wave, currentCount, maxSessions)
+		if cm.GetSession(key) == nil {
+			t.Fatalf("%s is missing right after StoreSession", key)
 		}
-
-		runtime.GC()
-		var current runtime.MemStats
-		runtime.ReadMemStats(&current)
-		memoryGrowth := current.Alloc - baseline.Alloc
-
-		maxExpectedMemory := uint64(maxSessions * 3072) // 3KB per session with overhead
-		if memoryGrowth > maxExpectedMemory {
-			t.Errorf("Memory growth exceeded bounds in wave %d: %d bytes > %d expected",
-				wave, memoryGrowth, maxExpectedMemory)
-		}
-
-		t.Logf("Wave %d: Sessions: %d, Memory growth: %d bytes",
-			wave, currentCount, memoryGrowth)
 	}
 }
 
-// The key generators give only 10 distinct keys per prefix: 10 entries
-// exist and CleanupExpiredSessions does nothing, so no eviction is tested.
-func TestSessionMapBounds_LRUEvictionOrder(t *testing.T) {
-	cm := NewChunkManager(nil)
-	cm.maxSessions = 10
+func TestSessionMap_EvictsLeastRecentlyUsed(t *testing.T) {
+	cm := newSessionMap(t, 4)
+	for i := 0; i < 4; i++ {
+		cm.StoreSession(fmt.Sprintf("session_%d", i), &sessions.Session{})
+	}
+	// Explicit ages: consecutive stores can read the same clock value.
+	cm.mutex.Lock()
+	for i := 0; i < 4; i++ {
+		cm.sessionMap[fmt.Sprintf("session_%d", i)].LastUsed = time.Now().Add(time.Duration(i-10) * time.Minute)
+	}
+	cm.mutex.Unlock()
 
-	sessionOrder := make([]string, 0, 15)
+	// The read makes session_0 recent, so session_1 is now the oldest.
+	cm.GetSession("session_0")
+	cm.StoreSession("session_4", &sessions.Session{})
 
-	for i := 0; i < 15; i++ {
-		sessionKey := generateOrderedSessionKey(i)
-		sessionOrder = append(sessionOrder, sessionKey)
+	want := []string{"session_0", "session_2", "session_3", "session_4"}
+	got := sessionMapKeys(cm)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("sessions after eviction = %v, want %v", got, want)
+	}
+}
 
-		cm.mutex.Lock()
-		cm.sessionMap[sessionKey] = &SessionEntry{
-			Session:   &sessions.Session{Values: make(map[interface{}]interface{})},
-			ExpiresAt: time.Now().Add(24 * time.Hour),
-			LastUsed:  time.Now().Add(time.Duration(-i) * time.Minute), // Older sessions have earlier LastUsed
-		}
-		cm.mutex.Unlock()
+func TestSessionMap_CleanupRemovesExpiredAndIdle(t *testing.T) {
+	cm := newSessionMap(t, 10)
+	for _, key := range []string{"fresh", "expired", "idle"} {
+		cm.StoreSession(key, &sessions.Session{})
+	}
+	cm.mutex.Lock()
+	cm.sessionMap["expired"].ExpiresAt = time.Now().Add(-time.Minute)
+	cm.sessionMap["idle"].LastUsed = time.Now().Add(-cm.sessionTTL - time.Minute)
+	cm.mutex.Unlock()
+
+	// Cleanup runs at most once per hour.
+	cm.CleanupExpiredSessions()
+	if got := len(sessionMapKeys(cm)); got != 3 {
+		t.Fatalf("%d sessions after an early cleanup, want 3", got)
 	}
 
+	cm.mutex.Lock()
+	cm.lastCleanup = time.Now().Add(-2 * time.Hour)
+	cm.mutex.Unlock()
 	cm.CleanupExpiredSessions()
 
-	cm.mutex.RLock()
-	remainingSessions := make([]string, 0, len(cm.sessionMap))
-	for key := range cm.sessionMap {
-		remainingSessions = append(remainingSessions, key)
-	}
-	cm.mutex.RUnlock()
-
-	if len(remainingSessions) != cm.maxSessions {
-		t.Errorf("Incorrect number of sessions after eviction: got %d, expected %d",
-			len(remainingSessions), cm.maxSessions)
-	}
-
-	expectedRemaining := sessionOrder[:cm.maxSessions]
-	for _, expectedKey := range expectedRemaining {
-		found := false
-		for _, remainingKey := range remainingSessions {
-			if remainingKey == expectedKey {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Errorf("Expected session %s to remain after LRU eviction", expectedKey)
-		}
+	if got := sessionMapKeys(cm); !slices.Equal(got, []string{"fresh"}) {
+		t.Errorf("sessions after cleanup = %v, want [fresh]", got)
 	}
 }
 
-func generateSessionKey(id int) string {
-	return "session_" + strings.Repeat("0", 5-len(string(rune(id)))) + string(rune('0'+id%10))
-}
+func TestSessionMap_ConcurrentUseKeepsLimit(t *testing.T) {
+	const limit = 16
+	cm := newSessionMap(t, limit)
 
-func generateExpiredSessionKey(id int) string {
-	return "expired_session_" + strings.Repeat("0", 5-len(string(rune(id)))) + string(rune('0'+id%10))
-}
-
-func generateConcurrentSessionKey(goroutineID, sessionID int) string {
-	return generateSessionKey(goroutineID*1000 + sessionID)
-}
-
-func generateWaveSessionKey(wave, id int) string {
-	return "wave_" + string(rune('0'+wave)) + "_" + generateSessionKey(id)
-}
-
-func generateOrderedSessionKey(id int) string {
-	return "ordered_" + strings.Repeat("0", 5-len(string(rune(id)))) + string(rune('0'+id%10))
-}
-
-func BenchmarkSessionMapBounds_EvictionPerformance(b *testing.B) {
-	cm := NewChunkManager(nil)
-	cm.maxSessions = 1000
-
-	for i := 0; i < cm.maxSessions; i++ {
-		sessionKey := generateSessionKey(i)
-		cm.mutex.Lock()
-		cm.sessionMap[sessionKey] = &SessionEntry{
-			Session:   &sessions.Session{Values: make(map[interface{}]interface{})},
-			ExpiresAt: time.Now().Add(24 * time.Hour),
-			LastUsed:  time.Now().Add(time.Duration(-i) * time.Minute),
-		}
-		cm.mutex.Unlock()
-	}
-
-	b.ResetTimer()
-
-	for i := 0; i < b.N; i++ {
-		sessionKey := generateSessionKey(cm.maxSessions + i)
-		cm.mutex.Lock()
-		cm.sessionMap[sessionKey] = &SessionEntry{
-			Session:   &sessions.Session{Values: make(map[interface{}]interface{})},
-			ExpiresAt: time.Now().Add(24 * time.Hour),
-			LastUsed:  time.Now(),
-		}
-		cm.mutex.Unlock()
-
-		cm.CleanupExpiredSessions()
-	}
-}
-
-func BenchmarkSessionMapBounds_ConcurrentAccess(b *testing.B) {
-	cm := NewChunkManager(nil)
-	cm.maxSessions = 500
-
-	for i := 0; i < cm.maxSessions/2; i++ {
-		sessionKey := generateSessionKey(i)
-		cm.mutex.Lock()
-		cm.sessionMap[sessionKey] = &SessionEntry{
-			Session:   &sessions.Session{Values: make(map[interface{}]interface{})},
-			ExpiresAt: time.Now().Add(24 * time.Hour),
-			LastUsed:  time.Now(),
-		}
-		cm.mutex.Unlock()
-	}
-
-	b.ResetTimer()
-
-	b.RunParallel(func(pb *testing.PB) {
-		i := 0
-		for pb.Next() {
-			sessionKey := generateSessionKey(i)
-
-			switch i % 3 {
-			case 0:
-				cm.mutex.Lock()
-				cm.sessionMap[sessionKey] = &SessionEntry{
-					Session:   &sessions.Session{Values: make(map[interface{}]interface{})},
-					ExpiresAt: time.Now().Add(24 * time.Hour),
-					LastUsed:  time.Now(),
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				key := fmt.Sprintf("session_%d_%d", g, i)
+				cm.StoreSession(key, &sessions.Session{})
+				cm.GetSession(key)
+				if i%25 == 0 {
+					cm.mutex.Lock()
+					cm.lastCleanup = time.Now().Add(-2 * time.Hour)
+					cm.mutex.Unlock()
+					cm.CleanupExpiredSessions()
 				}
-				cm.mutex.Unlock()
-			case 1:
-				cm.CleanupExpiredSessions()
-			case 2:
-				cm.mutex.RLock()
-				_ = len(cm.sessionMap)
-				cm.mutex.RUnlock()
 			}
-			i++
-		}
-	})
+		}()
+	}
+	wg.Wait()
+
+	if got := len(sessionMapKeys(cm)); got == 0 || got > limit {
+		t.Errorf("%d sessions after concurrent use, want 1..%d", got, limit)
+	}
 }
 
 func TestEstimateChunkCount(t *testing.T) {
@@ -1236,22 +928,6 @@ func TestStoreSessionGetSession(t *testing.T) {
 	nonExistent := cm.GetSession("non_existent_key")
 	if nonExistent != nil {
 		t.Error("Expected nil for non-existent session, but got a session")
-	}
-
-	// StoreSession evicts when the map is at maxSessions.
-	cm.maxSessions = 2
-	for i := 0; i < 5; i++ {
-		key := fmt.Sprintf("session_%d", i)
-		session := &sessions.Session{Values: map[interface{}]interface{}{"id": i}}
-		cm.StoreSession(key, session)
-	}
-
-	cm.mutex.RLock()
-	sessionCount := len(cm.sessionMap)
-	cm.mutex.RUnlock()
-
-	if sessionCount > cm.maxSessions {
-		t.Errorf("Session count %d exceeds limit %d", sessionCount, cm.maxSessions)
 	}
 }
 
