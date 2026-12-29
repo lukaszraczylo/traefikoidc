@@ -7,32 +7,29 @@ import (
 	"testing"
 )
 
-// TestMiddlewareContextCancellation tests request context cancellation
 func TestMiddlewareContextCancellation(t *testing.T) {
 	oidc := &TraefikOidc{
 		logger:                       NewLogger("debug"),
-		initComplete:                 make(chan struct{}), // Never close to simulate waiting
+		initComplete:                 make(chan struct{}), // never closed, to simulate waiting
 		sessionManager:               createTestSessionManager(t),
 		firstRequestStarted:          1,
 		metadataRefreshStartedAtomic: 1,
 	}
 
-	// Create request with canceled context
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // Cancel immediately
+	cancel()
 
 	req := httptest.NewRequest("GET", "/api/test", nil).WithContext(ctx)
 	rw := httptest.NewRecorder()
 
 	oidc.ServeHTTP(rw, req)
 
-	// Should return timeout/cancel error
+	// Expect a timeout or cancel error.
 	if rw.Code != http.StatusRequestTimeout && rw.Code != http.StatusServiceUnavailable {
 		t.Errorf("Expected timeout status for canceled context, got %d", rw.Code)
 	}
 }
 
-// TestMiddlewareSessionErrorRecovery tests session error recovery
 func TestMiddlewareSessionErrorRecovery(t *testing.T) {
 	oidc := &TraefikOidc{
 		next:                         http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
@@ -50,7 +47,6 @@ func TestMiddlewareSessionErrorRecovery(t *testing.T) {
 	}
 	close(oidc.initComplete)
 
-	// Create request with corrupted session cookie
 	req := httptest.NewRequest("GET", "/api/test", nil)
 	req.AddCookie(&http.Cookie{
 		Name:  "_oidc_session",
@@ -60,13 +56,12 @@ func TestMiddlewareSessionErrorRecovery(t *testing.T) {
 
 	oidc.ServeHTTP(rw, req)
 
-	// Should handle gracefully and initiate auth
+	// A corrupted cookie is handled and starts authentication.
 	if rw.Code != http.StatusFound && rw.Code != http.StatusSeeOther {
 		t.Errorf("Expected redirect for corrupted session, got %d", rw.Code)
 	}
 }
 
-// TestMiddlewareAJAXRequestHandling tests AJAX-specific request handling
 func TestMiddlewareAJAXRequestHandling(t *testing.T) {
 	oidc := &TraefikOidc{
 		next:                         http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
@@ -89,18 +84,17 @@ func TestMiddlewareAJAXRequestHandling(t *testing.T) {
 
 	oidc.ServeHTTP(rw, req)
 
-	// AJAX request without auth should get 401, not redirect
+	// AJAX requests get 401, not a redirect.
 	if rw.Code != http.StatusUnauthorized {
 		t.Errorf("Expected 401 for unauthenticated AJAX request, got %d", rw.Code)
 	}
 }
 
-// TestLogoutWorksWithoutOIDCInitialization tests that logout works even if OIDC provider is unavailable
-// This is critical for allowing users to clear their session when the provider is down
+// Logout must work when the provider is unavailable.
 func TestLogoutWorksWithoutOIDCInitialization(t *testing.T) {
 	oidc := &TraefikOidc{
 		logger:                       NewLogger("debug"),
-		initComplete:                 make(chan struct{}), // Never close to simulate provider unavailable
+		initComplete:                 make(chan struct{}), // never closed: provider unavailable
 		sessionManager:               createTestSessionManager(t),
 		firstRequestStarted:          1,
 		metadataRefreshStartedAtomic: 1,
@@ -108,7 +102,6 @@ func TestLogoutWorksWithoutOIDCInitialization(t *testing.T) {
 		postLogoutRedirectURI:        "/",
 		forceHTTPS:                   false,
 	}
-	// Note: initComplete is NOT closed, simulating OIDC provider being unavailable
 
 	req := httptest.NewRequest("GET", "/logout", nil)
 	req.Host = "example.com"
@@ -116,7 +109,7 @@ func TestLogoutWorksWithoutOIDCInitialization(t *testing.T) {
 
 	oidc.ServeHTTP(rw, req)
 
-	// Should redirect to post-logout URI even without OIDC initialization
+	// Redirects to the post-logout URI.
 	if rw.Code != http.StatusFound {
 		t.Errorf("Expected redirect (302) for logout, got %d", rw.Code)
 	}
@@ -127,153 +120,6 @@ func TestLogoutWorksWithoutOIDCInitialization(t *testing.T) {
 	}
 }
 
-// TestMiddlewareDomainRestrictions tests domain-based access control
-// NOTE: Currently commented out due to complex session setup requirements
-// These scenarios are tested indirectly through integration tests
-/*
-func TestMiddlewareDomainRestrictions(t *testing.T) {
-	sessionManager := createTestSessionManager(t)
-
-	t.Run("allowed_domain_passes", func(t *testing.T) {
-		oidc := &TraefikOidc{
-			next: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusOK)
-			}),
-			logger:         NewLogger("debug"),
-			initComplete:   make(chan struct{}),
-			sessionManager: sessionManager,
-			firstRequestStarted: 1,
-			metadataRefreshStartedAtomic: 1,
-			issuerURL:      "https://provider.example.com",
-			redirURLPath:   "/callback",
-			logoutURLPath:  "/logout",
-			clientID:       "test-client",
-			audience:       "test-client",
-			allowedUserDomains: map[string]struct{}{
-				"example.com": {},
-			},
-			extractClaimsFunc: func(token string) (map[string]interface{}, error) {
-				return map[string]interface{}{"email": "user@example.com"}, nil
-			},
-		}
-		close(oidc.initComplete)
-
-		// Create authenticated session
-		req := httptest.NewRequest("GET", "/api/test", nil)
-		session, _ := sessionManager.GetSession(req)
-		session.SetUserIdentifier("user@example.com")
-		session.SetAuthenticated(true)
-		session.SetIDToken("dummy-token")
-		session.Save(req, httptest.NewRecorder())
-
-		// Add session cookies to request
-		rw := httptest.NewRecorder()
-		session.Save(req, rw)
-		for _, cookie := range rw.Result().Cookies() {
-			req.AddCookie(cookie)
-		}
-
-		rw = httptest.NewRecorder()
-		oidc.ServeHTTP(rw, req)
-
-		if rw.Code != http.StatusOK {
-			t.Errorf("Expected 200 for allowed domain, got %d", rw.Code)
-		}
-	})
-
-	t.Run("forbidden_domain_blocked", func(t *testing.T) {
-		oidc := &TraefikOidc{
-			next:                   http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
-			logger:                 NewLogger("debug"),
-			initComplete:           make(chan struct{}),
-			sessionManager:         sessionManager,
-			firstRequestStarted: 1,
-			metadataRefreshStartedAtomic: 1,
-			issuerURL:              "https://provider.example.com",
-			redirURLPath:           "/callback",
-			logoutURLPath:          "/logout",
-			clientID:               "test-client",
-			audience:               "test-client",
-			allowedUserDomains: map[string]struct{}{
-				"example.com": {},
-			},
-		}
-		close(oidc.initComplete)
-
-		// Create session with forbidden domain
-		req := httptest.NewRequest("GET", "/api/test", nil)
-		session, _ := sessionManager.GetSession(req)
-		session.SetUserIdentifier("user@forbidden.com")
-		session.SetAuthenticated(true)
-
-		// Save and inject cookies
-		rw := httptest.NewRecorder()
-		session.Save(req, rw)
-		for _, cookie := range rw.Result().Cookies() {
-			req.AddCookie(cookie)
-		}
-
-		rw = httptest.NewRecorder()
-		oidc.ServeHTTP(rw, req)
-
-		if rw.Code != http.StatusForbidden {
-			t.Errorf("Expected 403 for forbidden domain, got %d", rw.Code)
-		}
-	})
-}
-*/
-
-// TestMiddlewareOpaqueTokenHandling tests opaque (non-JWT) token handling
-// NOTE: Currently commented out due to complex session setup requirements
-/*
-func TestMiddlewareOpaqueTokenHandling(t *testing.T) {
-	sessionManager := createTestSessionManager(t)
-
-	oidc := &TraefikOidc{
-		next: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-		}),
-		logger:                 NewLogger("debug"),
-		initComplete:           make(chan struct{}),
-		sessionManager:         sessionManager,
-		firstRequestStarted: 1,
-		metadataRefreshStartedAtomic: 1,
-		issuerURL:              "https://provider.example.com",
-		redirURLPath:           "/callback",
-		logoutURLPath:          "/logout",
-		clientID:               "test-client",
-		audience:               "test-client",
-		extractClaimsFunc: func(token string) (map[string]interface{}, error) {
-			return map[string]interface{}{"email": "user@example.com"}, nil
-		},
-	}
-	close(oidc.initComplete)
-
-	// Create session with opaque token
-	req := httptest.NewRequest("GET", "/api/test", nil)
-	session, _ := sessionManager.GetSession(req)
-	session.SetUserIdentifier("user@example.com")
-	session.SetAccessToken("sk_live_abcdefghijklmnopqrstuvwxyz")  // Opaque token (no dots)
-	session.SetAuthenticated(true)
-
-	// Save and inject cookies
-	rw := httptest.NewRecorder()
-	session.Save(req, rw)
-	for _, cookie := range rw.Result().Cookies() {
-		req.AddCookie(cookie)
-	}
-
-	rw = httptest.NewRecorder()
-	oidc.ServeHTTP(rw, req)
-
-	// Should process successfully without JWT verification
-	if rw.Code != http.StatusOK {
-		t.Errorf("Expected 200 for opaque token, got %d", rw.Code)
-	}
-}
-*/
-
-// TestMiddlewareProcessAuthorizedRequestEdgeCases tests processAuthorizedRequest edge cases
 func TestMiddlewareProcessAuthorizedRequestEdgeCases(t *testing.T) {
 	sessionManager := createTestSessionManager(t)
 
@@ -298,7 +144,7 @@ func TestMiddlewareProcessAuthorizedRequestEdgeCases(t *testing.T) {
 		redirectURL := "https://example.com/callback"
 		oidc.processAuthorizedRequest(rw, req, session, redirectURL)
 
-		// Should initiate re-auth
+		// No email starts re-authentication.
 		if rw.Code != http.StatusFound && rw.Code != http.StatusSeeOther {
 			t.Errorf("Expected redirect when email is missing, got %d", rw.Code)
 		}
@@ -329,17 +175,15 @@ func TestMiddlewareProcessAuthorizedRequestEdgeCases(t *testing.T) {
 		redirectURL := "https://example.com/callback"
 		oidc.processAuthorizedRequest(rw, req, session, redirectURL)
 
-		// Should initiate re-auth when token is missing but role checks required
+		// A missing token with role checks starts re-authentication.
 		if rw.Code != http.StatusFound && rw.Code != http.StatusSeeOther {
 			t.Errorf("Expected redirect when token is missing with role checks, got %d", rw.Code)
 		}
 	})
 
 	t.Run("security_headers_applied", func(t *testing.T) {
-		// R132: security headers are applied at the TOP of ServeHTTP so
-		// every middleware-authored response (including bypass forwards,
-		// redirects and error pages) carries them — not just the
-		// forwardAuthorized tail where they previously lived.
+		// Security headers are applied at the top of ServeHTTP, so every middleware-authored
+		// response carries them.
 		var applied http.Header
 		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
@@ -362,9 +206,7 @@ func TestMiddlewareProcessAuthorizedRequestEdgeCases(t *testing.T) {
 		}
 		close(oidc.initComplete)
 
-		// Serve an unauthenticated request through the real entry point.
-		// It is forwarded (bypass), yet must still get the security
-		// headers because they are applied before routing.
+		// A bypassed request gets the headers too.
 		req := httptest.NewRequest("GET", "/api/test", nil)
 		rw := httptest.NewRecorder()
 		oidc.ServeHTTP(rw, req)
@@ -405,13 +247,12 @@ func TestMiddlewareProcessAuthorizedRequestEdgeCases(t *testing.T) {
 		redirectURL := "https://example.com/callback"
 		oidc.processAuthorizedRequest(rw, req, session, redirectURL)
 
-		// Verify authentication headers
 		if req.Header.Get("X-Forwarded-User") != testEmail {
 			t.Errorf("Expected X-Forwarded-User=%s, got %s", testEmail, req.Header.Get("X-Forwarded-User"))
 		}
 		if req.Header.Get("X-Auth-Request-User") != testEmail {
 			t.Errorf("Expected X-Auth-Request-User=%s, got %s", testEmail, req.Header.Get("X-Auth-Request-User"))
 		}
-		// Token header may not be set in all scenarios, just verify it's not causing errors
+		// The token header may be absent here.
 	})
 }

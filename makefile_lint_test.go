@@ -9,13 +9,8 @@ import (
 	"testing"
 )
 
-// TestMakeLintPropagatesGolangciLintResult pins NEW-02. The old lint recipe,
-// `golangci-lint run ./... || echo "golangci-lint not installed; skipping"`,
-// turned every lint failure into exit 0, so `make lint` and the review
-// preflight always reported success. The target must now fail when
-// golangci-lint fails, pass when it passes, and still skip with exit 0 when
-// golangci-lint is not installed. A fake golangci-lint on PATH stands in for
-// the real one.
+// `make lint` must fail when golangci-lint fails, pass when it passes, and skip with exit 0 when
+// it is not installed. A fake golangci-lint on PATH stands in.
 func TestMakeLintPropagatesGolangciLintResult(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the lint recipe needs a POSIX shell")
@@ -41,8 +36,8 @@ func TestMakeLintPropagatesGolangciLintResult(t *testing.T) {
 			}
 		}
 		env = append(env, "PATH="+dir)
-		// GO=true keeps the Makefile's `$(shell $(GO) env GOPATH)` from
-		// needing a real go binary on the restricted PATH.
+		// GO=true keeps the Makefile's `$(shell $(GO) env GOPATH)` from needing go on the
+		// restricted PATH.
 		cmd := exec.Command(makeBin, "-s", "GO=true", "lint")
 		cmd.Env = env
 		out, err := cmd.CombinedOutput()

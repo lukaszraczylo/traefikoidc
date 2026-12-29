@@ -6,17 +6,8 @@ import (
 	"testing"
 )
 
-// TestPerSourceRateLimit_XFFSpoofDoesNotBypassThrottle regresses FIX-11:
-// sourceIP() preferred the first X-Forwarded-For value, and isInternalSource
-// then classified a spoofed loopback/private address as internal, trusting
-// it unconditionally. An external attacker sending
-// X-Forwarded-For: 127.0.0.1 (or any RFC 1918 address) was therefore
-// classified internal and never throttled, making PerSourceLoginRateLimit a
-// no-op against the exact attacker it exists to stop. The request's real
-// source (RemoteAddr, set by Traefik/net/http from the TCP peer, not
-// attacker-controlled) must be the only thing PerSourceLoginRateLimit keys
-// and classifies on - mirroring clientIPForBearer (bearer_auth.go), which
-// already deliberately ignores X-Forwarded-For for the same reason.
+// Per-source rate limiting must key and classify on RemoteAddr, never X-Forwarded-For: an attacker
+// sending X-Forwarded-For: 127.0.0.1 would be treated as internal and never throttled.
 func TestPerSourceRateLimit_XFFSpoofDoesNotBypassThrottle(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -38,11 +29,8 @@ func TestPerSourceRateLimit_XFFSpoofDoesNotBypassThrottle(t *testing.T) {
 	var throttled bool
 	for i := 0; i < 6; i++ {
 		rw := httptest.NewRecorder()
-		// httptest.NewRequest sets RemoteAddr to "192.0.2.1:1234" (RFC 5737
-		// TEST-NET-1: a real, external, non-internal address) - the genuine
-		// source of this request. The attacker spoofs X-Forwarded-For to a
-		// loopback address to try to be classified internal and skip the
-		// throttle.
+		// httptest sets RemoteAddr to 192.0.2.1, an external address; X-Forwarded-For spoofs
+		// loopback.
 		req := httptest.NewRequest(http.MethodGet, "/callback?state=s&code=c", nil)
 		req.Header.Set("Accept", "text/html")
 		req.Header.Set("X-Forwarded-For", "127.0.0.1")
@@ -57,9 +45,7 @@ func TestPerSourceRateLimit_XFFSpoofDoesNotBypassThrottle(t *testing.T) {
 	}
 }
 
-// TestSourceIP_IgnoresXForwardedFor pins the same contract directly at the
-// sourceIP() unit: the returned address must always be derived from
-// RemoteAddr, never from the attacker-controlled X-Forwarded-For header.
+// sourceIP() derives the address from RemoteAddr only.
 func TestSourceIP_IgnoresXForwardedFor(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/callback", nil)
 	req.RemoteAddr = "203.0.113.7:54321" // RFC 5737 TEST-NET-3, external

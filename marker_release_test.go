@@ -10,9 +10,9 @@ import (
 	"time"
 )
 
-// A signed back-channel logout that rewrites a sid marker first admitted by
-// the unauthenticated front-channel endpoint must survive a later flood from
-// the same peer, and that flood must not stop a victim behind a load balancer.
+// A signed back-channel logout that rewrites a sid marker first admitted by the unauthenticated
+// front-channel endpoint must survive a later flood from the same peer, and that flood must not
+// block a victim behind a load balancer.
 func TestBackchannelMarkerSurvivesFrontchannelFlood(t *testing.T) {
 	const peer = "198.51.100.2:1000"
 	cases := []struct {
@@ -34,7 +34,6 @@ func TestBackchannelMarkerSurvivesFrontchannelFlood(t *testing.T) {
 				t.Fatal(err)
 			}
 			o.trustedProxies = proxies
-			// The harness cache is a mock without a quota.
 			o.sessionInvalidationCache = newFairnessOIDC(t, nil).sessionInvalidationCache
 
 			frontchannel := func(sid string) int {

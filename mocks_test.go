@@ -17,7 +17,6 @@ import (
 	"github.com/gorilla/sessions"
 )
 
-// MockOAuthProvider simulates an OAuth/OIDC provider for testing
 type MockOAuthProvider struct {
 	TokenExchangeFunc   func(grantType, codeOrToken, redirectURL, codeVerifier string) (*TokenResponse, error)
 	LastRequest         *http.Request
@@ -40,7 +39,6 @@ type MockOAuthProvider struct {
 	SimulateTimeout     bool
 }
 
-// NewMockOAuthProvider creates a new mock OAuth provider with default endpoints
 func NewMockOAuthProvider() *MockOAuthProvider {
 	return &MockOAuthProvider{
 		TokenEndpoint:      "https://mock-provider.example.com/token",
@@ -52,7 +50,6 @@ func NewMockOAuthProvider() *MockOAuthProvider {
 	}
 }
 
-// ServeHTTP handles HTTP requests to the mock provider
 func (m *MockOAuthProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	atomic.AddInt32(&m.RequestCount, 1)
 
@@ -66,32 +63,27 @@ func (m *MockOAuthProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.RequestHistory = append(m.RequestHistory, r)
 	m.mu.Unlock()
 
-	// Simulate delays
 	if m.ResponseDelay > 0 {
 		time.Sleep(m.ResponseDelay)
 	}
 
-	// Simulate timeout
 	if m.SimulateTimeout {
 		time.Sleep(m.TimeoutDuration)
 		return
 	}
 
-	// Simulate rate limiting
 	if m.SimulateRateLimit {
 		w.WriteHeader(http.StatusTooManyRequests)
 		w.Write([]byte(`{"error": "rate_limit_exceeded"}`))
 		return
 	}
 
-	// Simulate server error
 	if m.SimulateServerError {
 		w.WriteHeader(http.StatusInternalServerError)
 		w.Write([]byte(`{"error": "internal_server_error"}`))
 		return
 	}
 
-	// Route to appropriate handler
 	switch {
 	case strings.Contains(r.URL.Path, "/token"):
 		m.handleTokenRequest(w, r)
@@ -121,7 +113,6 @@ func (m *MockOAuthProvider) handleTokenRequest(w http.ResponseWriter, r *http.Re
 		if m.TokenExchangeFunc != nil {
 			response, err = m.TokenExchangeFunc(grantType, code, redirectURL, codeVerifier)
 		} else {
-			// Default successful response
 			response = &TokenResponse{
 				AccessToken:  "mock_access_token",
 				IDToken:      "mock_id_token",
@@ -136,7 +127,6 @@ func (m *MockOAuthProvider) handleTokenRequest(w http.ResponseWriter, r *http.Re
 		if m.RefreshTokenFunc != nil {
 			response, err = m.RefreshTokenFunc(refreshToken)
 		} else {
-			// Default successful refresh response
 			response = &TokenResponse{
 				AccessToken:  "new_mock_access_token",
 				IDToken:      "new_mock_id_token",
@@ -167,7 +157,6 @@ func (m *MockOAuthProvider) handleJWKSRequest(w http.ResponseWriter, r *http.Req
 	if m.JWKSResponseFunc != nil {
 		response, err = m.JWKSResponseFunc()
 	} else {
-		// Default JWKS response
 		response = []byte(`{
 			"keys": [
 				{
@@ -210,12 +199,10 @@ func (m *MockOAuthProvider) handleRevokeRequest(w http.ResponseWriter, r *http.R
 	w.WriteHeader(http.StatusOK)
 }
 
-// GetRequestCount returns the number of requests received
 func (m *MockOAuthProvider) GetRequestCount() int {
 	return int(atomic.LoadInt32(&m.RequestCount))
 }
 
-// Reset resets the mock provider state
 func (m *MockOAuthProvider) Reset() {
 	atomic.StoreInt32(&m.RequestCount, 0)
 	m.mu.Lock()
@@ -228,7 +215,6 @@ func (m *MockOAuthProvider) Reset() {
 	m.SimulateServerError = false
 }
 
-// MockSessionManager implements a mock session manager for testing
 type MockSessionManager struct {
 	Sessions          map[string]*SessionData
 	GetSessionFunc    func(r *http.Request) (*SessionData, error)
@@ -242,14 +228,12 @@ type MockSessionManager struct {
 	SimulateNotFound  bool
 }
 
-// NewMockSessionManager creates a new mock session manager
 func NewMockSessionManager() *MockSessionManager {
 	return &MockSessionManager{
 		Sessions: make(map[string]*SessionData),
 	}
 }
 
-// GetSession retrieves a session
 func (m *MockSessionManager) GetSession(r *http.Request) (*SessionData, error) {
 	atomic.AddInt32(&m.GetCallCount, 1)
 
@@ -265,7 +249,7 @@ func (m *MockSessionManager) GetSession(r *http.Request) (*SessionData, error) {
 		return nil, nil
 	}
 
-	// Default implementation using a simple cookie
+	// A simple cookie-based default.
 	cookie, err := r.Cookie("session_id")
 	if err != nil {
 		return nil, nil
@@ -282,7 +266,6 @@ func (m *MockSessionManager) GetSession(r *http.Request) (*SessionData, error) {
 	return session, nil
 }
 
-// SaveSession saves a session
 func (m *MockSessionManager) SaveSession(r *http.Request, w http.ResponseWriter, session *SessionData) error {
 	atomic.AddInt32(&m.SaveCallCount, 1)
 
@@ -294,14 +277,12 @@ func (m *MockSessionManager) SaveSession(r *http.Request, w http.ResponseWriter,
 		return errors.New("save error")
 	}
 
-	// Generate session ID
 	sessionID := fmt.Sprintf("session_%d", time.Now().UnixNano())
 
 	m.mu.Lock()
 	m.Sessions[sessionID] = session
 	m.mu.Unlock()
 
-	// Set cookie
 	http.SetCookie(w, &http.Cookie{
 		Name:     "session_id",
 		Value:    sessionID,
@@ -314,7 +295,6 @@ func (m *MockSessionManager) SaveSession(r *http.Request, w http.ResponseWriter,
 	return nil
 }
 
-// DeleteSession deletes a session
 func (m *MockSessionManager) DeleteSession(r *http.Request, w http.ResponseWriter) error {
 	atomic.AddInt32(&m.DeleteCallCount, 1)
 
@@ -331,7 +311,6 @@ func (m *MockSessionManager) DeleteSession(r *http.Request, w http.ResponseWrite
 	delete(m.Sessions, cookie.Value)
 	m.mu.Unlock()
 
-	// Clear cookie
 	http.SetCookie(w, &http.Cookie{
 		Name:     "session_id",
 		Value:    "",
@@ -344,7 +323,6 @@ func (m *MockSessionManager) DeleteSession(r *http.Request, w http.ResponseWrite
 	return nil
 }
 
-// Reset resets the mock session manager
 func (m *MockSessionManager) Reset() {
 	m.mu.Lock()
 	m.Sessions = make(map[string]*SessionData)
@@ -356,7 +334,6 @@ func (m *MockSessionManager) Reset() {
 	m.SimulateNotFound = false
 }
 
-// MockHTTPClient implements a mock HTTP client for testing
 type MockHTTPClient struct {
 	ResponseFunc      func(req *http.Request) (*http.Response, error)
 	DefaultHeaders    map[string]string
@@ -370,7 +347,6 @@ type MockHTTPClient struct {
 	SimulateError     bool
 }
 
-// NewMockHTTPClient creates a new mock HTTP client
 func NewMockHTTPClient() *MockHTTPClient {
 	return &MockHTTPClient{
 		DefaultStatusCode: http.StatusOK,
@@ -379,7 +355,6 @@ func NewMockHTTPClient() *MockHTTPClient {
 	}
 }
 
-// Do executes a mock HTTP request
 func (m *MockHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	m.mu.Lock()
 	m.Requests = append(m.Requests, req)
@@ -391,7 +366,6 @@ func (m *MockHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	}
 	m.mu.Unlock()
 
-	// Simulate timeout
 	if m.SimulateTimeout {
 		ctx, cancel := context.WithTimeout(req.Context(), m.TimeoutDuration)
 		defer cancel()
@@ -399,29 +373,24 @@ func (m *MockHTTPClient) Do(req *http.Request) (*http.Response, error) {
 		return nil, context.DeadlineExceeded
 	}
 
-	// Simulate error
 	if m.SimulateError {
 		return nil, errors.New("http client error")
 	}
 
-	// Use custom response function if provided
 	if m.ResponseFunc != nil {
 		return m.ResponseFunc(req)
 	}
 
-	// Default response
 	resp := &http.Response{
 		StatusCode: m.DefaultStatusCode,
 		Header:     make(http.Header),
 		Request:    req,
 	}
 
-	// Set headers
 	for k, v := range m.DefaultHeaders {
 		resp.Header.Set(k, v)
 	}
 
-	// Set body
 	if m.DefaultBody != "" {
 		resp.Body = io.NopCloser(strings.NewReader(m.DefaultBody))
 		resp.ContentLength = int64(len(m.DefaultBody))
@@ -432,7 +401,6 @@ func (m *MockHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// Reset resets the mock HTTP client
 func (m *MockHTTPClient) Reset() {
 	m.mu.Lock()
 	m.Requests = nil
@@ -442,27 +410,20 @@ func (m *MockHTTPClient) Reset() {
 	m.SimulateError = false
 }
 
-// GetRequestCount returns the number of requests made
 func (m *MockHTTPClient) GetRequestCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.Requests)
 }
 
-// Note: MockTokenExchanger is already defined in main_test.go
-// These mock types are provided for additional testing scenarios
-
-// CreateTestHTTPServer creates a test HTTP server with the given handler
 func CreateTestHTTPServer(handler http.Handler) *httptest.Server {
 	return httptest.NewServer(handler)
 }
 
-// CreateTestHTTPSServer creates a test HTTPS server with the given handler
 func CreateTestHTTPSServer(handler http.Handler) *httptest.Server {
 	return httptest.NewTLSServer(handler)
 }
 
-// CreateMockSessionData creates a mock SessionData for testing
 func CreateMockSessionData() *SessionData {
 	return &SessionData{
 		mainSession:        nil,
@@ -475,14 +436,12 @@ func CreateMockSessionData() *SessionData {
 	}
 }
 
-// MockRoundTripper implements http.RoundTripper for testing
 type MockRoundTripper struct {
 	RoundTripFunc func(req *http.Request) (*http.Response, error)
 	Requests      []*http.Request
 	mu            sync.Mutex
 }
 
-// RoundTrip executes a mock HTTP round trip
 func (m *MockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	m.mu.Lock()
 	m.Requests = append(m.Requests, req)
@@ -500,7 +459,6 @@ func (m *MockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 	}, nil
 }
 
-// Reset resets the mock round tripper
 func (m *MockRoundTripper) Reset() {
 	m.mu.Lock()
 	m.Requests = nil

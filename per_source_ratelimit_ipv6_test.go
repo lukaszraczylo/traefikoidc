@@ -6,8 +6,7 @@ import (
 	"testing"
 )
 
-// An IPv6 /64 holder must share one bucket; per-address keys let one host
-// mint 2^64 buckets and bypass the throttle.
+// An IPv6 /64 must share one bucket, or one host can mint 2^64 buckets and bypass the throttle.
 func TestPerSourceLimiter_IPv6SamePrefixSharesBucket(t *testing.T) {
 	const burst = 3
 	l := newPerSourceAuthLimiter(burst)

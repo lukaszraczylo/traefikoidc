@@ -1,15 +1,7 @@
 package traefikoidc
 
-// Regression test for the re-review finding at middleware.go:141:
-// optionsPreflightWriter.WriteHeader deletes any stale Content-Length next
-// set, but only WriteHeader does that -- Write does not commit through
-// WriteHeader at all, it just discards the body bytes. A next handler that
-// uses the common "set Content-Length, then Write with no explicit
-// WriteHeader" idiom (net/http's implicit-200 path) therefore leaves the
-// real Content-Length header in place while zero body bytes actually reach
-// the client: the browser's preflight request gets "Content-Length: 5" and
-// an empty body, net/http (or the test transport here) reports it as a
-// truncated/incomplete response instead of a clean empty 200.
+// optionsPreflightWriter must strip Content-Length on Write too: with net/http's implicit 200,
+// WriteHeader is never called and the discarded body would leave a truncated response.
 
 import (
 	"net/http"
@@ -17,17 +9,12 @@ import (
 	"testing"
 )
 
-// TestOptionsPreflightWriter_WriteWithoutExplicitWriteHeaderDropsContentLength
-// pins that Write alone (no preceding WriteHeader call from next) must still
-// strip a Content-Length next set, exactly as an explicit WriteHeader call
-// would.
+// Write alone strips Content-Length.
 func TestOptionsPreflightWriter_WriteWithoutExplicitWriteHeaderDropsContentLength(t *testing.T) {
 	rec := httptest.NewRecorder()
 	w := &optionsPreflightWriter{ResponseWriter: rec}
 
-	// The implicit-200 idiom: a handler sets headers (including
-	// Content-Length, as it would for a real response body) and calls
-	// Write directly, never WriteHeader.
+	// Content-Length set, then Write without WriteHeader.
 	w.Header().Set("Content-Length", "5")
 	n, err := w.Write([]byte("hello"))
 	if err != nil {
@@ -48,11 +35,7 @@ func TestOptionsPreflightWriter_WriteWithoutExplicitWriteHeaderDropsContentLengt
 	}
 }
 
-// TestOptionsPreflightWriter_ExplicitWriteHeaderStillWorks is the existing
-// (already-passing) contract: an explicit WriteHeader call strips
-// Content-Length and commits the given status. Kept alongside the new test
-// so a future change to WriteHeader can't silently break this path while
-// fixing the implicit one.
+// An explicit WriteHeader also strips it.
 func TestOptionsPreflightWriter_ExplicitWriteHeaderStillWorks(t *testing.T) {
 	rec := httptest.NewRecorder()
 	w := &optionsPreflightWriter{ResponseWriter: rec}

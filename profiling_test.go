@@ -12,8 +12,7 @@ import (
 	"time"
 )
 
-// isRaceDetectorEnabled returns true if the Go race detector is enabled.
-// This is determined by checking the build info for the race build tag.
+// isRaceDetectorEnabled reports whether the race detector is on (the race build tag).
 func isRaceDetectorEnabled() bool {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
@@ -24,7 +23,7 @@ func isRaceDetectorEnabled() bool {
 			return true
 		}
 	}
-	// Alternative method: check if GORACE environment variable is set
+	// Fallback: GORACE is set.
 	return os.Getenv("GORACE") != ""
 }
 
@@ -32,7 +31,6 @@ func TestProfilingManager(t *testing.T) {
 	logger := NewLogger("debug")
 	pm := NewProfilingManager(logger)
 
-	// Test taking a snapshot
 	snapshot, err := pm.TakeSnapshot()
 	if err != nil {
 		t.Fatalf("Failed to take snapshot: %v", err)
@@ -64,7 +62,6 @@ func TestMemoryTestOrchestrator(t *testing.T) {
 
 	mto := NewMemoryTestOrchestrator(config, logger)
 
-	// Test registering a component
 	sessionManager, err := NewSessionManager("test-key-32-chars-long-for-testing", false, "", "", 0, logger)
 	if err != nil {
 		t.Fatalf("Failed to create session manager: %v", err)
@@ -73,13 +70,11 @@ func TestMemoryTestOrchestrator(t *testing.T) {
 	profiler := NewSessionPoolProfiler(sessionManager, logger)
 	mto.RegisterComponent("session_pool", profiler)
 
-	// Test getting leak analysis (should return false initially since no checks have been performed)
 	_, exists := mto.GetLeakAnalysis("session_pool")
 	if exists {
 		t.Error("Should not have leak analysis before any checks are performed")
 	}
 
-	// Perform a manual leak check
 	baseline, err := profiler.TakeSnapshot()
 	if err != nil {
 		t.Fatalf("Failed to take baseline snapshot: %v", err)
@@ -87,12 +82,10 @@ func TestMemoryTestOrchestrator(t *testing.T) {
 
 	time.Sleep(10 * time.Millisecond) // Small delay
 
-	// Manually trigger leak check with baseline
 	baselineSnapshots := make(map[string]*MemorySnapshot)
 	baselineSnapshots["session_pool"] = baseline
 	mto.performLeakCheck(baselineSnapshots)
 
-	// Now test getting leak analysis
 	analysis, exists := mto.GetLeakAnalysis("session_pool")
 	if !exists {
 		t.Error("Should have leak analysis after performing checks")
@@ -110,7 +103,6 @@ func TestComponentProfilers(t *testing.T) {
 
 	logger := NewLogger("debug")
 
-	// Test Session Pool Profiler
 	sessionManager, err := NewSessionManager("test-key-32-chars-long-for-testing", false, "", "", 0, logger)
 	if err != nil {
 		t.Fatalf("Failed to create session manager: %v", err)
@@ -126,7 +118,6 @@ func TestComponentProfilers(t *testing.T) {
 		t.Fatal("Session pool snapshot is nil")
 	}
 
-	// Test Cache Memory Profiler
 	cache := NewCache()
 	cmp := NewCacheMemoryProfiler(cache, logger)
 	snapshot, err = cmp.TakeSnapshot()
@@ -138,7 +129,6 @@ func TestComponentProfilers(t *testing.T) {
 		t.Fatal("Cache snapshot is nil")
 	}
 
-	// Test HTTP Client Profiler
 	httpClient := CreateDefaultHTTPClient()
 	hcp := NewHTTPClientProfiler(httpClient, logger)
 	snapshot, err = hcp.TakeSnapshot()
@@ -150,7 +140,7 @@ func TestComponentProfilers(t *testing.T) {
 		t.Fatal("HTTP client snapshot is nil")
 	}
 
-	// Token Compression Profiler removed - use internal/pool statistics instead
+	// No token compression profiler; use the internal/pool statistics.
 	t.Log("Token compression profiler deprecated - use internal/pool stats")
 }
 
@@ -162,29 +152,25 @@ func TestLeakAnalysis(t *testing.T) {
 	logger := NewLogger("debug")
 	pm := NewProfilingManager(logger)
 
-	// Create baseline snapshot
 	baseline, err := pm.TakeSnapshot()
 	if err != nil {
 		t.Fatalf("Failed to create baseline: %v", err)
 	}
 
-	// Wait a bit and create current snapshot
 	time.Sleep(10 * time.Millisecond)
 	current, err := pm.TakeSnapshot()
 	if err != nil {
 		t.Fatalf("Failed to create current snapshot: %v", err)
 	}
 
-	// Test leak analysis
 	analysis := pm.AnalyzeLeaks(baseline, current)
 	if analysis == nil {
 		t.Fatal("Leak analysis is nil")
 	}
 
-	// Analysis should not have leaks for normal operation
+	// Memory varies in tests, so a reported leak is tolerated.
 	if analysis.HasLeak {
 		t.Logf("Leak detected: %s", analysis.LeakDescription)
-		// This is acceptable as the test environment may have varying memory usage
 	}
 }
 
@@ -193,19 +179,16 @@ func TestGlobalInstances(t *testing.T) {
 		t.Skip("Skipping test in short mode")
 	}
 
-	// Test global profiling manager
 	gpm := GetGlobalProfilingManager()
 	if gpm == nil {
 		t.Fatal("Global profiling manager is nil")
 	}
 
-	// Test global test orchestrator
 	gto := GetGlobalTestOrchestrator()
 	if gto == nil {
 		t.Fatal("Global test orchestrator is nil")
 	}
 
-	// Test that they're singletons
 	gpm2 := GetGlobalProfilingManager()
 	if gpm != gpm2 {
 		t.Error("Global profiling manager should be singleton")
@@ -273,7 +256,6 @@ func TestLeakDetectionConfig(t *testing.T) {
 	}
 }
 
-// ProviderMetadataProfiler monitors provider metadata fetching and caching operations
 type ProviderMetadataProfiler struct {
 	metadataCache *MetadataCache
 	httpClient    *http.Client
@@ -281,7 +263,6 @@ type ProviderMetadataProfiler struct {
 	providerURL   string
 }
 
-// NewProviderMetadataProfiler creates a new provider metadata profiler
 func NewProviderMetadataProfiler(metadataCache *MetadataCache, httpClient *http.Client, providerURL string, logger *Logger) *ProviderMetadataProfiler {
 	if logger == nil {
 		logger = newNoOpLogger()
@@ -294,42 +275,35 @@ func NewProviderMetadataProfiler(metadataCache *MetadataCache, httpClient *http.
 	}
 }
 
-// TakeSnapshot captures current memory statistics for metadata operations
 func (pmp *ProviderMetadataProfiler) TakeSnapshot() (*MemorySnapshot, error) {
 	snapshot := &MemorySnapshot{
 		Timestamp:     time.Now(),
 		CustomMetrics: make(map[string]interface{}),
 	}
 
-	// Capture runtime memory statistics
 	runtime.ReadMemStats(&snapshot.RuntimeStats)
 
-	// Add metadata-specific metrics
-	snapshot.CustomMetrics["metadata_cache_size"] = 1  // Placeholder for cache size
-	snapshot.CustomMetrics["metadata_fetch_count"] = 0 // Placeholder for fetch count
+	snapshot.CustomMetrics["metadata_cache_size"] = 1  // placeholder cache size
+	snapshot.CustomMetrics["metadata_fetch_count"] = 0 // placeholder fetch count
 	snapshot.CustomMetrics["background_goroutines"] = runtime.NumGoroutine()
 
 	return snapshot, nil
 }
 
-// StartProfiling begins profiling (no-op for metadata profiler)
 func (pmp *ProviderMetadataProfiler) StartProfiling(config ProfilingConfig) error {
 	return nil
 }
 
-// StopProfiling ends profiling
 func (pmp *ProviderMetadataProfiler) StopProfiling() (*MemorySnapshot, error) {
 	return pmp.TakeSnapshot()
 }
 
-// GetCurrentStats returns current memory statistics
 func (pmp *ProviderMetadataProfiler) GetCurrentStats() *runtime.MemStats {
 	stats := &runtime.MemStats{}
 	runtime.ReadMemStats(stats)
 	return stats
 }
 
-// AnalyzeLeaks analyzes metadata operations for memory leaks
 func (pmp *ProviderMetadataProfiler) AnalyzeLeaks(baseline, current *MemorySnapshot) *LeakAnalysis {
 	analysis := &LeakAnalysis{
 		SuspectedLeaks:  make([]string, 0),
@@ -341,9 +315,8 @@ func (pmp *ProviderMetadataProfiler) AnalyzeLeaks(baseline, current *MemorySnaps
 		return analysis
 	}
 
-	// Check for memory leaks
 	memoryIncrease := current.RuntimeStats.Alloc - baseline.RuntimeStats.Alloc
-	if memoryIncrease > 5*1024*1024 { // 5MB threshold for metadata operations
+	if memoryIncrease > 5*1024*1024 { // 5MB threshold
 		analysis.HasLeak = true
 		analysis.SuspectedLeaks = append(analysis.SuspectedLeaks,
 			"Metadata operations memory usage increased significantly")
@@ -351,7 +324,6 @@ func (pmp *ProviderMetadataProfiler) AnalyzeLeaks(baseline, current *MemorySnaps
 			"Check for metadata cache not being cleaned up properly")
 	}
 
-	// Check for goroutine leaks
 	goroutineIncrease := current.CustomMetrics["background_goroutines"].(int) - baseline.CustomMetrics["background_goroutines"].(int)
 	if goroutineIncrease > 2 { // Allow some variance
 		analysis.HasLeak = true
@@ -364,13 +336,12 @@ func (pmp *ProviderMetadataProfiler) AnalyzeLeaks(baseline, current *MemorySnaps
 	return analysis
 }
 
-// TestProviderMetadataMemoryLeakDetection tests for memory leaks in provider metadata operations
+// Provider metadata fetching must not leak memory or goroutines.
 func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping provider metadata memory leak detection test in short mode")
 	}
 
-	// Reset singleton cache manager to ensure clean state
 	ResetUniversalCacheManagerForTesting()
 	defer ResetUniversalCacheManagerForTesting() // Clean up after test
 
@@ -390,7 +361,6 @@ func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 
 	mto := NewMemoryTestOrchestrator(config, logger)
 
-	// Create mock HTTP server for metadata endpoint with failure simulation
 	requestCount := 0
 	serverFailures := 0
 	mockServer := &http.Server{
@@ -422,7 +392,6 @@ func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 		}),
 	}
 
-	// Start mock server
 	listener, err := net.Listen("tcp", "localhost:0")
 	if err != nil {
 		t.Fatalf("Failed to create listener: %v", err)
@@ -433,14 +402,11 @@ func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 	providerURL := fmt.Sprintf("http://%s", listener.Addr().String())
 	httpClient := CreateDefaultHTTPClient()
 
-	// Create metadata cache
 	metadataCache := NewMetadataCacheWithLogger(nil, logger)
 
-	// Create profiler
 	profiler := NewProviderMetadataProfiler(metadataCache, httpClient, providerURL, logger)
 	mto.RegisterComponent("provider_metadata", profiler)
 
-	// Take initial baseline
 	baseline, err := profiler.TakeSnapshot()
 	if err != nil {
 		t.Fatalf("Failed to take baseline snapshot: %v", err)
@@ -448,7 +414,6 @@ func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 
 	initialGoroutines := runtime.NumGoroutine()
 
-	// Phase 1: Simulate periodic metadata fetching with some failures
 	t.Log("Phase 1: Testing periodic fetching with occasional failures...")
 	for i := 0; i < 20; i++ {
 		_, err := metadataCache.GetMetadata(providerURL, httpClient, logger)
@@ -460,26 +425,22 @@ func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 
-	// Wait for background cleanup (normally every 5 minutes)
+	// Let background cleanup run; its normal interval is 5 minutes.
 	time.Sleep(300 * time.Millisecond)
 
-	// Take intermediate snapshot
 	intermediate, err := profiler.TakeSnapshot()
 	if err != nil {
 		t.Fatalf("Failed to take intermediate snapshot: %v", err)
 	}
 
-	// Phase 2: Continue with more fetches to test sustained operation
-	// Adjust iterations based on race detector presence to avoid timeouts
+	// Fewer iterations under the race detector to avoid timeouts.
 	var phase2Iterations int
 	var sleepDuration time.Duration
 	if isRaceDetectorEnabled() {
-		// With race detector: reduce iterations significantly to stay well within timeout
 		phase2Iterations = 100
 		sleepDuration = 100 * time.Millisecond // Slightly longer sleep to reduce CPU contention
 		t.Log("Phase 2: Testing sustained operation with 100 iterations (race detector enabled)...")
 	} else {
-		// Without race detector: use original values for thorough testing
 		phase2Iterations = 1000
 		sleepDuration = 50 * time.Millisecond
 		t.Log("Phase 2: Testing sustained operation with 1000 iterations...")
@@ -493,7 +454,6 @@ func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 		time.Sleep(sleepDuration)
 	}
 
-	// Take final snapshot
 	current, err := profiler.TakeSnapshot()
 	if err != nil {
 		t.Fatalf("Failed to take current snapshot: %v", err)
@@ -501,10 +461,8 @@ func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 
 	finalGoroutines := runtime.NumGoroutine()
 
-	// Analyze for leaks
 	analysis := profiler.AnalyzeLeaks(baseline, current)
 
-	// Assertions for memory leaks
 	if analysis.HasLeak {
 		if strictMode {
 			t.Errorf("Memory leak detected in provider metadata operations: %s", analysis.LeakDescription)
@@ -522,7 +480,6 @@ func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 		}
 	}
 
-	// Check total memory growth
 	totalMemoryIncrease := current.RuntimeStats.Alloc - baseline.RuntimeStats.Alloc
 	if totalMemoryIncrease > 20*1024*1024 { // 20MB threshold for entire test
 		if strictMode {
@@ -532,7 +489,6 @@ func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 		}
 	}
 
-	// Check for gradual memory growth patterns
 	intermediateMemoryIncrease := intermediate.RuntimeStats.Alloc - baseline.RuntimeStats.Alloc
 	if intermediateMemoryIncrease > 10*1024*1024 { // 10MB threshold for first phase
 		if strictMode {
@@ -542,7 +498,6 @@ func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 		}
 	}
 
-	// Check goroutine count stability
 	goroutineIncrease := finalGoroutines - initialGoroutines
 	if goroutineIncrease > 5 { // Allow some variance for test environment
 		if strictMode {
@@ -554,13 +509,10 @@ func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 		}
 	}
 
-	// Phase 3: Test cache extension behavior on persistent failures
 	t.Log("Phase 3: Testing cache extension on persistent failures...")
 
-	// Stop mock server to simulate provider unavailability
 	mockServer.Close()
 
-	// Try multiple fetches after server shutdown
 	postShutdownFailures := 0
 	for i := 0; i < 5; i++ {
 		_, err = metadataCache.GetMetadata(providerURL, httpClient, logger)
@@ -581,26 +533,20 @@ func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 		}
 	}
 
-	// Phase 4: Test background goroutine lifecycle and cleanup
 	t.Log("Phase 4: Testing background goroutine lifecycle...")
 
-	// Wait longer to allow background cleanup to run
+	// Let background cleanup run.
 	time.Sleep(GetTestDuration(1 * time.Second))
 
-	// Take final snapshot after cleanup
 	finalAfterCleanup, err := profiler.TakeSnapshot()
 	if err != nil {
 		t.Fatalf("Failed to take final snapshot after cleanup: %v", err)
 	}
 
-	// Check if memory decreased after cleanup
 	if finalAfterCleanup.RuntimeStats.Alloc < current.RuntimeStats.Alloc {
 		memoryDecrease := current.RuntimeStats.Alloc - finalAfterCleanup.RuntimeStats.Alloc
 		t.Logf("Memory decreased by %.2f MB after cleanup phase", float64(memoryDecrease)/(1024*1024))
 	}
-
-	// Clean up resources
-	// The cache manager cleanup is handled by the defer at the beginning of the test
 
 	t.Logf("Test completed: %d total requests, %d server failures, %d post-shutdown failures",
 		requestCount, serverFailures, postShutdownFailures)
@@ -610,7 +556,6 @@ func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 		float64(current.RuntimeStats.Alloc)/(1024*1024))
 }
 
-// TestMemoryPoolLeakDetection tests for memory leaks in memory pool operations
 func TestMemoryPoolLeakDetection(t *testing.T) {
 	t.Skip("Deprecated - memory pool profilers removed. Use internal/pool statistics instead")
 }
@@ -619,13 +564,10 @@ func TestProfilingManager_RegisterUnregisterProfiler(t *testing.T) {
 	logger := NewLogger("info")
 	pm := NewProfilingManager(logger)
 
-	// Create a mock profiler using an existing type
 	mockProfiler := NewCacheMemoryProfiler(nil, logger)
 
-	// Register profiler
 	pm.RegisterProfiler("test-profiler", mockProfiler)
 
-	// Get registered profilers
 	profilers := pm.GetRegisteredProfilers()
 	found := false
 	for _, name := range profilers {
@@ -638,10 +580,8 @@ func TestProfilingManager_RegisterUnregisterProfiler(t *testing.T) {
 		t.Error("Expected to find registered profiler")
 	}
 
-	// Unregister profiler
 	pm.UnregisterProfiler("test-profiler")
 
-	// Verify it's gone
 	profilers = pm.GetRegisteredProfilers()
 	for _, name := range profilers {
 		if name == "test-profiler" {
@@ -653,12 +593,11 @@ func TestProfilingManager_RegisterUnregisterProfiler(t *testing.T) {
 func TestMemoryTestOrchestrator_LeakDetectionDisabled(t *testing.T) {
 	logger := NewLogger("info")
 	config := LeakDetectionConfig{
-		EnableLeakDetection: false, // Disabled
+		EnableLeakDetection: false,
 	}
 
 	mto := NewMemoryTestOrchestrator(config, logger)
 
-	// Should fail because detection is disabled
 	err := mto.StartLeakDetection()
 	if err == nil {
 		t.Error("Expected error when leak detection is disabled")

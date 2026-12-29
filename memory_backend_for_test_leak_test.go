@@ -6,16 +6,8 @@ import (
 	"time"
 )
 
-// TestNewMemoryBackendForTest_ClosesMiniredisOnCleanup is a regression test
-// for the finding that NewMemoryBackendForTest started a miniredis server
-// and never closed it: callers only deferred backend.Close(), which closes
-// the RedisBackend connection pool, not the underlying miniredis listener
-// and its goroutines. Each call leaked a listener for the rest of the test
-// binary.
-//
-// NewMemoryBackendForTest must register the miniredis server against the
-// given *testing.T's Cleanup, so the server (and its listener goroutine) is
-// closed when the owning test ends, not left running indefinitely.
+// NewMemoryBackendForTest must close its miniredis server via t.Cleanup; backend.Close() closes
+// only the client pool, so the listener would leak.
 func TestNewMemoryBackendForTest_ClosesMiniredisOnCleanup(t *testing.T) {
 	var addr string
 
@@ -33,11 +25,7 @@ func TestNewMemoryBackendForTest_ClosesMiniredisOnCleanup(t *testing.T) {
 		addr = a
 	})
 
-	// The "inner" subtest has returned, so its t.Cleanup callbacks (in LIFO
-	// order: our backend.Close(), then whatever NewMemoryBackendForTest
-	// registered) have already run. If NewMemoryBackendForTest closed the
-	// miniredis server as part of that cleanup, nothing should be
-	// listening on addr anymore.
+	// The subtest's cleanups have run, so nothing may still listen on addr.
 	conn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond)
 	if err == nil {
 		conn.Close()

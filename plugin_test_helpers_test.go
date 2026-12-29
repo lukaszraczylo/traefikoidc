@@ -1,12 +1,6 @@
 package traefikoidc
 
-// Shared *TraefikOidc plugin-construction helper for round-regression tests.
-//
-// Moved here for FIX-41: newR154TestPlugin was declared inside
-// review_r154_regression_test.go but consumed by review_r155_regression_test.go,
-// so deleting or renaming the declaring file silently broke the consumer.
-// Every review_rNN*_test.go file must depend only on shared helpers like
-// this one, never on another round file.
+// Shared plugin construction helper.
 
 import (
 	"context"
@@ -14,8 +8,7 @@ import (
 	"testing"
 )
 
-// newR154TestPlugin mirrors the standard test setup from audience_test:
-// a real middleware instance backed by a real session manager.
+// newR154TestPlugin returns a middleware instance with a real session manager.
 func newR154TestPlugin(t *testing.T) *TraefikOidc {
 	t.Helper()
 	config := CreateConfig()

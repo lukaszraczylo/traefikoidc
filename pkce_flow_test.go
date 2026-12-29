@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGenerateNonce tests the nonce generation for OIDC flows
 func TestGenerateNonce(t *testing.T) {
 	t.Run("basic generation", func(t *testing.T) {
 		nonce, err := generateNonce()
@@ -19,8 +18,7 @@ func TestGenerateNonce(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotEmpty(t, nonce)
 
-		// 32 bytes base64 URL encoded should produce 44 characters (with potential padding)
-		// but typically 43 characters without padding
+		// 32 bytes encode to 43 or 44 base64url characters.
 		assert.GreaterOrEqual(t, len(nonce), 43, "nonce should be at least 43 characters")
 	})
 
@@ -29,7 +27,6 @@ func TestGenerateNonce(t *testing.T) {
 
 		require.NoError(t, err)
 
-		// Should be valid base64 URL encoding
 		_, err = base64.URLEncoding.DecodeString(nonce)
 		assert.NoError(t, err, "nonce should be valid base64 URL encoding")
 	})
@@ -45,7 +42,6 @@ func TestGenerateNonce(t *testing.T) {
 	})
 
 	t.Run("nonce has sufficient entropy", func(t *testing.T) {
-		// Generate multiple nonces and verify they're all unique
 		nonces := make(map[string]bool)
 		iterations := 100
 
@@ -53,7 +49,6 @@ func TestGenerateNonce(t *testing.T) {
 			nonce, err := generateNonce()
 			require.NoError(t, err)
 
-			// Check for duplicates
 			assert.False(t, nonces[nonce], "nonce should be unique across multiple generations")
 			nonces[nonce] = true
 		}
@@ -72,7 +67,6 @@ func TestGenerateNonce(t *testing.T) {
 	})
 }
 
-// TestGenerateCodeVerifier tests the PKCE code verifier generation
 func TestGenerateCodeVerifier(t *testing.T) {
 	t.Run("basic generation", func(t *testing.T) {
 		verifier, err := generateCodeVerifier()
@@ -80,8 +74,7 @@ func TestGenerateCodeVerifier(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotEmpty(t, verifier)
 
-		// RFC 7636 requires 43-128 characters for code verifier
-		// With 32 bytes base64 raw URL encoded, we get 43 characters
+		// 32 random bytes give a 43-character verifier (RFC 7636 allows 43 to 128).
 		assert.Len(t, verifier, 43, "code verifier should be 43 characters (32 bytes base64 encoded)")
 	})
 
@@ -90,7 +83,6 @@ func TestGenerateCodeVerifier(t *testing.T) {
 
 		require.NoError(t, err)
 
-		// Should be valid base64 URL encoding
 		_, err = base64.RawURLEncoding.DecodeString(verifier)
 		assert.NoError(t, err, "verifier should be valid base64 URL encoding")
 	})
@@ -110,7 +102,7 @@ func TestGenerateCodeVerifier(t *testing.T) {
 
 		require.NoError(t, err)
 
-		// Base64 URL encoding should only contain A-Z, a-z, 0-9, -, _
+		// Only base64url characters.
 		for _, char := range verifier {
 			validChar := (char >= 'A' && char <= 'Z') ||
 				(char >= 'a' && char <= 'z') ||
@@ -125,12 +117,10 @@ func TestGenerateCodeVerifier(t *testing.T) {
 
 		require.NoError(t, err)
 
-		// Raw URL encoding should not have padding
 		assert.False(t, strings.Contains(verifier, "="), "verifier should not contain padding")
 	})
 }
 
-// TestDeriveCodeChallenge tests the PKCE code challenge derivation
 func TestDeriveCodeChallenge(t *testing.T) {
 	t.Run("basic derivation", func(t *testing.T) {
 		verifier := "test-verifier-value-1234567890abcdefghij"
@@ -143,7 +133,6 @@ func TestDeriveCodeChallenge(t *testing.T) {
 	t.Run("challenge is SHA256 hash", func(t *testing.T) {
 		verifier := "test-code-verifier"
 
-		// Manually compute expected challenge
 		hasher := sha256.New()
 		hasher.Write([]byte(verifier))
 		expectedHash := hasher.Sum(nil)
@@ -177,7 +166,6 @@ func TestDeriveCodeChallenge(t *testing.T) {
 		verifier := "test-verifier"
 		challenge := deriveCodeChallenge(verifier)
 
-		// Should be valid base64 URL encoding
 		_, err := base64.RawURLEncoding.DecodeString(challenge)
 		assert.NoError(t, err, "challenge should be valid base64 URL encoding")
 	})
@@ -186,7 +174,6 @@ func TestDeriveCodeChallenge(t *testing.T) {
 		verifier := "some-random-verifier"
 		challenge := deriveCodeChallenge(verifier)
 
-		// SHA256 produces 32 bytes, which when base64 encoded becomes 43 characters
 		assert.Len(t, challenge, 43, "SHA256 hash should produce 43-character base64 string")
 	})
 
@@ -206,41 +193,32 @@ func TestDeriveCodeChallenge(t *testing.T) {
 	})
 }
 
-// TestPKCEFlowIntegration tests the complete PKCE flow
 func TestPKCEFlowIntegration(t *testing.T) {
 	t.Run("complete PKCE flow", func(t *testing.T) {
-		// Step 1: Generate code verifier
 		verifier, err := generateCodeVerifier()
 		require.NoError(t, err)
 
-		// Step 2: Derive code challenge
 		challenge := deriveCodeChallenge(verifier)
 
-		// Verify challenge was derived from verifier
 		expectedChallenge := deriveCodeChallenge(verifier)
 		assert.Equal(t, expectedChallenge, challenge)
 
-		// Verify verifier can be used to recreate challenge
 		rechallenge := deriveCodeChallenge(verifier)
 		assert.Equal(t, challenge, rechallenge, "verifier should consistently produce same challenge")
 	})
 
 	t.Run("multiple PKCE flows are independent", func(t *testing.T) {
-		// Flow 1
 		verifier1, err1 := generateCodeVerifier()
 		require.NoError(t, err1)
 		challenge1 := deriveCodeChallenge(verifier1)
 
-		// Flow 2
 		verifier2, err2 := generateCodeVerifier()
 		require.NoError(t, err2)
 		challenge2 := deriveCodeChallenge(verifier2)
 
-		// Flows should be independent
 		assert.NotEqual(t, verifier1, verifier2)
 		assert.NotEqual(t, challenge1, challenge2)
 
-		// Each flow should be internally consistent
 		assert.Equal(t, challenge1, deriveCodeChallenge(verifier1))
 		assert.Equal(t, challenge2, deriveCodeChallenge(verifier2))
 	})
@@ -251,35 +229,27 @@ func TestPKCEFlowIntegration(t *testing.T) {
 
 		challenge := deriveCodeChallenge(verifier)
 
-		// RFC 7636 Section 4.2:
-		// - code_verifier: high-entropy cryptographic random string
-		// - Minimum length: 43 characters
-		// - Maximum length: 128 characters
-		// - Character set: [A-Z] / [a-z] / [0-9] / "-" / "." / "_" / "~"
+		// RFC 7636 4.2: verifier of 43 to 128 characters from [A-Za-z0-9-._~].
 		assert.GreaterOrEqual(t, len(verifier), 43, "verifier should be at least 43 characters")
 		assert.LessOrEqual(t, len(verifier), 128, "verifier should be at most 128 characters")
 
-		// RFC 7636 Section 4.2:
-		// - code_challenge = BASE64URL(SHA256(code_verifier))
+		// code_challenge = BASE64URL(SHA256(code_verifier)) (RFC 7636 4.2).
 		assert.NotEmpty(t, challenge)
 		assert.Len(t, challenge, 43, "S256 challenge should be 43 characters")
 	})
 }
 
-// TestTokenCacheCleanupAndClose tests the no-op Cleanup and Close methods
 func TestTokenCacheCleanupAndClose(t *testing.T) {
 	cache := NewTokenCache()
 	require.NotNil(t, cache)
 
 	t.Run("cleanup is safe to call", func(t *testing.T) {
-		// Should not panic
 		assert.NotPanics(t, func() {
 			cache.Cleanup()
 		})
 	})
 
 	t.Run("close is safe to call", func(t *testing.T) {
-		// Should not panic
 		assert.NotPanics(t, func() {
 			cache.Close()
 		})
@@ -304,7 +274,6 @@ func TestTokenCacheCleanupAndClose(t *testing.T) {
 	t.Run("operations work after cleanup", func(t *testing.T) {
 		cache.Cleanup()
 
-		// Should still work
 		testClaims := map[string]interface{}{"sub": "user123"}
 		cache.Set("token1", testClaims, 1*time.Minute)
 
@@ -316,7 +285,6 @@ func TestTokenCacheCleanupAndClose(t *testing.T) {
 	t.Run("operations work after close", func(t *testing.T) {
 		cache.Close()
 
-		// Should still work (close is a no-op)
 		testClaims := map[string]interface{}{"sub": "user456"}
 		cache.Set("token2", testClaims, 1*time.Minute)
 
@@ -326,7 +294,6 @@ func TestTokenCacheCleanupAndClose(t *testing.T) {
 	})
 }
 
-// TestCreateStringMap tests the createStringMap utility function
 func TestCreateStringMap(t *testing.T) {
 	t.Run("empty slice", func(t *testing.T) {
 		result := createStringMap([]string{})
@@ -352,7 +319,6 @@ func TestCreateStringMap(t *testing.T) {
 
 	t.Run("duplicate items", func(t *testing.T) {
 		result := createStringMap([]string{"key1", "key2", "key1", "key3", "key2"})
-		// Map should only contain unique keys
 		assert.Len(t, result, 3)
 
 		for _, key := range []string{"key1", "key2", "key3"} {

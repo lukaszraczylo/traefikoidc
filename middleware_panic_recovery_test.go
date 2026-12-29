@@ -1,40 +1,16 @@
 package traefikoidc
 
-// Regression tests for the re-review findings at middleware.go:440 and
-// middleware.go:466: ServeHTTP's deferred panic recovery must not swallow
-// http.ErrAbortHandler, and once t.next has been called it must not guess
-// at a response by answering (or silently swallowing) the panic itself --
-// it must re-panic the original value instead.
-//
-// http.ErrAbortHandler is the sentinel net/http (and httputil.ReverseProxy,
-// when copyResponse fails mid-body) panics with to mean "abort this
-// connection silently, write nothing else" -- recovering it here and
-// returning normally lets net/http finish the in-flight response as if it
-// were complete, so a truncated upstream body reaches the client as a
-// clean 200 instead of a closed/reset connection.
-//
-// Separately, t.next.ServeHTTP always receives the real ResponseWriter
-// (FIX-06, downstreamWriter), never *trackingWriter, so tw.wroteHeader
-// stays false even after next fully commits a response. A downstream panic
-// after that point must not guess: answering with our own WriteHeader(500)
-// risks a superfluous call on top of a response next already sent, while
-// silently swallowing the panic and returning turns a mid-body panic into
-// a falsely-clean 200 -- the same defect class the ErrAbortHandler branch
-// above exists to prevent. The recover re-panics the original value
-// instead, so net/http's own top-level recovery -- or, in production,
-// Traefik's compiled recovery middleware -- makes the real call from
-// outside this plugin.
+// ServeHTTP's panic recovery must re-panic http.ErrAbortHandler, or a truncated upstream body
+// reaches the client as a clean 200. It must also re-panic any panic after t.next was called: next
+// gets the unwrapped writer, so tw.wroteHeader cannot show whether a response was committed.
 import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
 
-// writeHeaderCountingWriter is a bare http.ResponseWriter (deliberately not
-// wrapping httptest.ResponseRecorder, which silently discards a second
-// WriteHeader call) that records every WriteHeader/Write call it receives,
-// so a test can assert exactly how many times -- and with what status --
-// the panic recovery writes to the real writer.
+// writeHeaderCountingWriter records every WriteHeader and Write. httptest.ResponseRecorder would
+// silently drop a second WriteHeader.
 type writeHeaderCountingWriter struct {
 	header           http.Header
 	writeHeaderCalls []int
@@ -57,9 +33,7 @@ func (w *writeHeaderCountingWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// newExcludedPathTraefikOidc builds the minimal TraefikOidc needed to drive
-// ServeHTTP down the bypassReasonExcluded path straight to next, with no
-// session manager, provider init wait, or cookie required.
+// newExcludedPathTraefikOidc drives ServeHTTP down the excluded path straight to next.
 func newExcludedPathTraefikOidc(next http.Handler) *TraefikOidc {
 	return &TraefikOidc{
 		logger:       GetSingletonNoOpLogger(),
@@ -69,10 +43,7 @@ func newExcludedPathTraefikOidc(next http.Handler) *TraefikOidc {
 	}
 }
 
-// TestServeHTTP_PanicWithErrAbortHandler_Repanics pins that ServeHTTP must
-// not swallow http.ErrAbortHandler: it must re-panic with the same value
-// (so the outer net/http conn.serve recovers it and aborts the connection
-// silently) and must not write any response of its own first.
+// http.ErrAbortHandler is re-panicked and nothing is written.
 func TestServeHTTP_PanicWithErrAbortHandler_Repanics(t *testing.T) {
 	tObj := newExcludedPathTraefikOidc(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler)
@@ -94,18 +65,7 @@ func TestServeHTTP_PanicWithErrAbortHandler_Repanics(t *testing.T) {
 	}
 }
 
-// TestServeHTTP_PanicAfterNextCommitted_NoSuperfluousWriteHeader pins that
-// once t.next has been called and has already committed a full response, a
-// later panic (e.g. in code that runs after t.next.ServeHTTP returns) must
-// not send a second WriteHeader on the real writer -- net/http logs
-// "superfluous response.WriteHeader call" for that and it serves no
-// purpose, since the client already has next's response. The recover
-// re-panics the original value instead of guessing (middleware.go:466
-// re-review): this pins that the writer received ONLY next's own
-// WriteHeader/Write calls, and that the same panic value comes back out of
-// ServeHTTP so net/http's own top-level recovery -- or, in production,
-// Traefik's compiled recovery middleware -- can abort the already-
-// committed connection correctly.
+// A panic after next committed a response adds no second WriteHeader and is re-panicked.
 func TestServeHTTP_PanicAfterNextCommitted_NoSuperfluousWriteHeader(t *testing.T) {
 	tObj := newExcludedPathTraefikOidc(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -132,10 +92,7 @@ func TestServeHTTP_PanicAfterNextCommitted_NoSuperfluousWriteHeader(t *testing.T
 	}
 }
 
-// TestServeHTTP_PanicBeforeNextCalled_StillAnswers500 is the existing
-// contract this fix must not regress: a panic that happens BEFORE t.next
-// is ever reached (e.g. in this middleware's own auth/session code) must
-// still answer a clean 500 with no cached response, exactly as before.
+// A panic before t.next is reached still answers 500.
 func TestServeHTTP_PanicBeforeNextCalled_StillAnswers500(t *testing.T) {
 	tObj := &TraefikOidc{
 		logger: GetSingletonNoOpLogger(),

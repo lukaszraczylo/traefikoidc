@@ -6,7 +6,6 @@ import (
 )
 
 func TestGetMemoryOptimizations(t *testing.T) {
-	// Reset first
 	ResetGlobalMemoryOptimizations()
 
 	opts1 := GetMemoryOptimizations()
@@ -14,13 +13,11 @@ func TestGetMemoryOptimizations(t *testing.T) {
 		t.Fatal("Expected GetMemoryOptimizations to return non-nil")
 	}
 
-	// Verify singleton behavior
 	opts2 := GetMemoryOptimizations()
 	if opts1 != opts2 {
 		t.Error("Expected GetMemoryOptimizations to return the same instance")
 	}
 
-	// Verify components are initialized
 	if opts1.bufferPool == nil {
 		t.Error("Expected bufferPool to be initialized")
 	}
@@ -57,7 +54,6 @@ func TestMemoryOptimizations_GetSingletonLogger(t *testing.T) {
 		t.Fatal("Expected GetSingletonLogger to return non-nil")
 	}
 
-	// Verify singleton behavior
 	logger2 := opts.GetSingletonLogger("debug")
 	if logger1 != logger2 {
 		t.Error("Expected GetSingletonLogger to return the same instance")
@@ -82,10 +78,8 @@ func TestCompressTokenOptimized_RoundTrip(t *testing.T) {
 func TestSimplifiedSessionData_SetGetToken(t *testing.T) {
 	session := NewSimplifiedSessionData()
 
-	// Set a token
 	session.SetToken("access_token", "test-token-value")
 
-	// Get the token
 	value, exists := session.GetToken("access_token")
 	if !exists {
 		t.Error("Expected token to exist")
@@ -95,7 +89,6 @@ func TestSimplifiedSessionData_SetGetToken(t *testing.T) {
 		t.Errorf("Expected 'test-token-value', got '%s'", value)
 	}
 
-	// Get non-existent token
 	_, exists = session.GetToken("non-existent")
 	if exists {
 		t.Error("Expected non-existent token to not exist")
@@ -105,19 +98,15 @@ func TestSimplifiedSessionData_SetGetToken(t *testing.T) {
 func TestSimplifiedSessionData_Clear(t *testing.T) {
 	session := NewSimplifiedSessionData()
 
-	// Add some data
 	session.SetToken("access_token", "test-value")
 	session.SetToken("refresh_token", "refresh-value")
 
-	// Verify data exists
 	if _, exists := session.GetToken("access_token"); !exists {
 		t.Error("Expected token to exist before clear")
 	}
 
-	// Clear all data
 	session.Clear()
 
-	// Verify data is gone
 	if _, exists := session.GetToken("access_token"); exists {
 		t.Error("Expected token to not exist after clear")
 	}
@@ -130,7 +119,6 @@ func TestSimplifiedSessionData_Clear(t *testing.T) {
 func TestSimplifiedSessionData_ConcurrentAccessRace(t *testing.T) {
 	session := NewSimplifiedSessionData()
 
-	// Concurrent writes
 	done := make(chan bool)
 	for i := 0; i < 10; i++ {
 		go func(id int) {
@@ -139,18 +127,15 @@ func TestSimplifiedSessionData_ConcurrentAccessRace(t *testing.T) {
 				value := "value_" + string(rune(j))
 				session.SetToken(key, value)
 
-				// Read back
 				session.GetToken(key)
 			}
 			done <- true
 		}(i)
 	}
 
-	// Wait for all goroutines
 	for i := 0; i < 10; i++ {
 		<-done
 	}
 
-	// Clear should work after concurrent access
 	session.Clear()
 }

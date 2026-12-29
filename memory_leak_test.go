@@ -16,11 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// =============================================================================
-// Test Framework and Types
-// =============================================================================
-
-// MemoryLeakFixesTestSuite provides comprehensive memory leak testing using unified infrastructure
 type MemoryLeakFixesTestSuite struct {
 	runner   *TestSuiteRunner
 	factory  *TestDataFactory
@@ -29,7 +24,6 @@ type MemoryLeakFixesTestSuite struct {
 	logger   *Logger
 }
 
-// NewMemoryLeakFixesTestSuite creates a new test suite for memory leak fixes
 func NewMemoryLeakFixesTestSuite() *MemoryLeakFixesTestSuite {
 	return &MemoryLeakFixesTestSuite{
 		runner:   NewTestSuiteRunner(),
@@ -40,7 +34,6 @@ func NewMemoryLeakFixesTestSuite() *MemoryLeakFixesTestSuite {
 	}
 }
 
-// MemoryTestCase defines a memory leak test scenario
 type MemoryTestCase struct {
 	setup        func(*MemoryTestFramework) error
 	execute      func(*MemoryTestFramework) error
@@ -53,7 +46,6 @@ type MemoryTestCase struct {
 	concurrency  int
 }
 
-// MemoryTestFramework provides common test infrastructure for memory tests
 type MemoryTestFramework struct {
 	cache   CacheInterface
 	ctx     context.Context
@@ -65,7 +57,6 @@ type MemoryTestFramework struct {
 	configs []*Config
 }
 
-// NewMemoryTestFramework creates a new test framework instance
 func NewMemoryTestFramework(t *testing.T) *MemoryTestFramework {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &MemoryTestFramework{
@@ -78,7 +69,6 @@ func NewMemoryTestFramework(t *testing.T) *MemoryTestFramework {
 	}
 }
 
-// Cleanup releases all framework resources
 func (tf *MemoryTestFramework) Cleanup() {
 	if tf.cancel != nil {
 		tf.cancel()
@@ -94,7 +84,6 @@ func (tf *MemoryTestFramework) Cleanup() {
 	}
 }
 
-// ConsolidatedMemorySnapshot captures memory statistics at a point in time
 type ConsolidatedMemorySnapshot struct {
 	Timestamp   time.Time
 	Description string
@@ -105,7 +94,6 @@ type ConsolidatedMemorySnapshot struct {
 	NumGC       uint32
 }
 
-// VerifyNoGoroutineLeaks checks for goroutine leaks
 func VerifyNoGoroutineLeaks(t *testing.T, baseline int, tolerance int, description string) {
 	time.Sleep(100 * time.Millisecond)
 
@@ -118,7 +106,6 @@ func VerifyNoGoroutineLeaks(t *testing.T, baseline int, tolerance int, descripti
 	}
 }
 
-// TakeConsolidatedMemorySnapshot captures current memory state
 func TakeConsolidatedMemorySnapshot(description string) ConsolidatedMemorySnapshot {
 	runtime.GC()
 	runtime.GC()
@@ -137,10 +124,6 @@ func TakeConsolidatedMemorySnapshot(description string) ConsolidatedMemorySnapsh
 		Description: description,
 	}
 }
-
-// =============================================================================
-// Optimized Cache Lifecycle Tests
-// =============================================================================
 
 func TestOptimizedCacheLifecycleManagement(t *testing.T) {
 	config := GetTestConfig()
@@ -235,10 +218,6 @@ func TestOptimizedCacheLifecycleManagement(t *testing.T) {
 	suite.runner.RunMemoryLeakTests(t, tests)
 }
 
-// =============================================================================
-// Chunk Manager Tests
-// =============================================================================
-
 func TestChunkManagerBoundedSessions(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeLeakDetection) {
@@ -324,10 +303,6 @@ func TestChunkManagerBoundedSessions(t *testing.T) {
 	suite.runner.RunMemoryLeakTests(t, leakTests)
 }
 
-// =============================================================================
-// Provider Registry Tests
-// =============================================================================
-
 func TestProviderRegistryBoundedCache(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeLeakDetection) {
@@ -398,10 +373,6 @@ func TestProviderRegistryBoundedCache(t *testing.T) {
 	suite.runner.RunMemoryLeakTests(t, leakTests)
 }
 
-// =============================================================================
-// Error Recovery Lifecycle Tests
-// =============================================================================
-
 func TestErrorRecoveryLifecycleManagement(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeLeakDetection) {
@@ -470,10 +441,6 @@ func TestErrorRecoveryLifecycleManagement(t *testing.T) {
 
 	suite.runner.RunMemoryLeakTests(t, tests)
 }
-
-// =============================================================================
-// Background Task Shutdown Tests
-// =============================================================================
 
 func TestBackgroundTaskProperShutdown(t *testing.T) {
 	config := GetTestConfig()
@@ -551,10 +518,6 @@ func TestBackgroundTaskProperShutdown(t *testing.T) {
 	suite.runner.RunMemoryLeakTests(t, tests)
 }
 
-// =============================================================================
-// Metadata Cache Tests
-// =============================================================================
-
 func TestMetadataCacheResourceCleanup(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeLeakDetection) {
@@ -624,10 +587,6 @@ func TestMetadataCacheResourceCleanup(t *testing.T) {
 
 	suite.runner.RunMemoryLeakTests(t, tests)
 }
-
-// =============================================================================
-// Secure Data Cleanup Tests
-// =============================================================================
 
 func TestSecureDataCleanup(t *testing.T) {
 	config := GetTestConfig()
@@ -728,10 +687,6 @@ func TestSecureDataCleanup(t *testing.T) {
 	suite.runner.RunMemoryLeakTests(t, leakTests)
 }
 
-// =============================================================================
-// Memory Growth Prevention Tests
-// =============================================================================
-
 func TestMemoryGrowthPrevention(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping memory growth prevention test in short mode")
@@ -810,10 +765,6 @@ func TestMemoryGrowthPrevention(t *testing.T) {
 
 	suite.runner.RunMemoryLeakTests(t, tests)
 }
-
-// =============================================================================
-// Goroutine Leak Prevention Tests
-// =============================================================================
 
 func TestGoroutineLeakPrevention(t *testing.T) {
 	if testing.Short() {
@@ -915,10 +866,6 @@ func TestGoroutineLeakPrevention(t *testing.T) {
 	suite.runner.RunMemoryLeakTests(t, tests)
 }
 
-// =============================================================================
-// Lazy Background Task Tests
-// =============================================================================
-
 func TestLazyBackgroundTask(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeLeakDetection) {
@@ -1004,10 +951,6 @@ func TestLazyBackgroundTask(t *testing.T) {
 	suite.runner.RunMemoryLeakTests(t, tests)
 }
 
-// =============================================================================
-// Lazy Cache Tests
-// =============================================================================
-
 func TestLazyCache(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeLeakDetection) {
@@ -1076,10 +1019,6 @@ func TestLazyCache(t *testing.T) {
 	suite.runner.RunMemoryLeakTests(t, tests)
 }
 
-// =============================================================================
-// Optimized Middleware Config Tests
-// =============================================================================
-
 func TestOptimizedMiddlewareConfig(t *testing.T) {
 	t.Run("DefaultOptimizedConfig", func(t *testing.T) {
 		config := DefaultOptimizedConfig()
@@ -1105,10 +1044,6 @@ func TestOptimizedMiddlewareConfig(t *testing.T) {
 		assert.True(t, config.MinimalCacheSize)
 	})
 }
-
-// =============================================================================
-// Cleanup Idle Connections Tests
-// =============================================================================
 
 func TestCleanupIdleConnections(t *testing.T) {
 	config := GetTestConfig()
@@ -1166,10 +1101,6 @@ func TestCleanupIdleConnections(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	})
 }
-
-// =============================================================================
-// Unit Tests (Non-Leak Detection)
-// =============================================================================
 
 func TestNewLazyBackgroundTaskUnit(t *testing.T) {
 	logger := GetSingletonNoOpLogger()
@@ -1355,10 +1286,6 @@ func TestDefaultOptimizedConfigUnit(t *testing.T) {
 	assert.True(t, config.AggressiveConnectionCleanup)
 	assert.True(t, config.MinimalCacheSize)
 }
-
-// =============================================================================
-// Consolidated Memory Leak Tests
-// =============================================================================
 
 func TestMemoryLeakConsolidated(t *testing.T) {
 	baselineGoroutines := runtime.NumGoroutine()
@@ -1595,10 +1522,6 @@ func TestMemoryLeakConsolidated(t *testing.T) {
 	}
 }
 
-// =============================================================================
-// Goroutine Leak Tests
-// =============================================================================
-
 func TestGoroutineLeaks(t *testing.T) {
 	testCases := []struct {
 		test func(t *testing.T)
@@ -1670,10 +1593,6 @@ func TestGoroutineLeaks(t *testing.T) {
 		t.Run(tc.name, tc.test)
 	}
 }
-
-// =============================================================================
-// Memory Thresholds Tests
-// =============================================================================
 
 func TestMemoryThresholds(t *testing.T) {
 	thresholds := map[string]uint64{

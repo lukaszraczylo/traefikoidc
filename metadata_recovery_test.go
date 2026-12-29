@@ -14,10 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newFlakyDiscovery serves failStatus for the first failures discovery
-// requests, then a valid document whose endpoints share the server's host.
-// The returned provider URL is unique to the test, so the process-wide
-// metadata cache never answers with another test's document.
+// newFlakyDiscovery serves failStatus for the first failures requests, then a valid same-host
+// document. The URL is unique per test, so the process-wide metadata cache cannot answer with
+// another test's document.
 func newFlakyDiscovery(t *testing.T, failStatus int, failures int32) (*httptest.Server, string, *atomic.Int32) {
 	t.Helper()
 	hits := &atomic.Int32{}
@@ -47,8 +46,8 @@ func fastRetry(cfg RetryConfig, attempts int) RetryConfig {
 	return cfg
 }
 
-// newRecoveryTestOIDC builds an instance whose provider metadata is not yet
-// known and whose startup gate is still open, as New leaves it before init.
+// newRecoveryTestOIDC has no provider metadata yet and an open startup gate, as New leaves it
+// before init.
 func newRecoveryTestOIDC(t *testing.T, srv *httptest.Server, providerURL string) *TraefikOidc {
 	t.Helper()
 	return newTestOIDC(t, func(o *TraefikOidc) {
@@ -294,7 +293,7 @@ func TestNew_CloseStopsStartupRetries(t *testing.T) {
 	m, ok := handler.(*TraefikOidc)
 	require.True(t, ok)
 
-	// The first retry delay is 1s, so a second request proves the retries run.
+	// The first retry delay is 1s, so a second request proves retries run.
 	require.Eventually(t, func() bool { return hits.Load() >= 2 }, 10*time.Second, 10*time.Millisecond)
 
 	start := time.Now()
