@@ -17,7 +17,8 @@ import (
 
 // backchannelLogoutJTIMu guards the fallback Get-then-Set of
 // checkAndMarkLogoutJTIProcessed, used when the cache has no atomic SetIfAbsent
-// or SetIfAbsent fails. It is process-local: replicas are not coordinated. The
+// or SetIfAbsent fails other than with ErrSetNXAmbiguous, which is accepted. It
+// is process-local: replicas are not coordinated. The
 // primary path (CacheInterfaceWrapper, Redis SET NX PX when distributed) needs
 // no mutex and holds across replicas.
 var backchannelLogoutJTIMu sync.Mutex
