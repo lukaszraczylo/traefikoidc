@@ -10,14 +10,8 @@ import (
 	"testing"
 )
 
-// TestGetPublicKeyFresh_RespectsForceRefreshCooldown verifies that
-// getPublicKeyFresh (the signature-failure retry path) performs at most one
-// live upstream JWKS fetch per cooldown window per URL. The FIRST call
-// after an in-place rotation fetches (picking up the new key, R109); a
-// repeated signature failure within the window must be served from the
-// cached keyset without another fetch (R140). Without the gate, an
-// attacker presenting a valid kid with a bogus signature would trigger one
-// upstream fetch per request, bypassing the anti-amplification bound.
+// getPublicKeyFresh does at most one upstream fetch per cooldown window per URL, so bogus
+// signatures with a valid kid cannot amplify.
 func TestGetPublicKeyFresh_RespectsForceRefreshCooldown(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -34,14 +28,12 @@ func TestGetPublicKeyFresh_RespectsForceRefreshCooldown(t *testing.T) {
 
 	cache := NewJWKCache()
 
-	// First signature-failure refresh MUST fetch (picks up a rotated key)
-	// and records the dedicated cooldown.
+	// The first refresh fetches and starts the cooldown.
 	if _, err := cache.getPublicKeyFresh(context.Background(), srv.URL, kid, srv.Client()); err != nil {
 		t.Fatalf("first refresh should fetch the key: %v", err)
 	}
 
-	// A repeated signature-failure within the cooldown window must serve the
-	// cached keyset without another upstream fetch.
+	// Within the cooldown the cached keyset is served.
 	before := atomic.LoadInt32(&fetches)
 	if _, err := cache.getPublicKeyFresh(context.Background(), srv.URL, kid, srv.Client()); err != nil {
 		t.Fatalf("getPublicKeyFresh within cooldown should serve cached key: %v", err)
@@ -53,20 +45,16 @@ func TestGetPublicKeyFresh_RespectsForceRefreshCooldown(t *testing.T) {
 }
 
 func TestJoinBoundedClaimHeader(t *testing.T) {
-	// A small well-formed list is joined normally with commas.
 	if got := joinBoundedClaimHeader([]string{"a", "b", "c"}); got != "a,b,c" {
 		t.Fatalf("small list: got %q", got)
 	}
-	// Single value within budget is passed through.
 	if got := joinBoundedClaimHeader([]string{"group-1"}); got != "group-1" {
 		t.Fatalf("single value: got %q", got)
 	}
-	// Empty input yields empty output.
 	if got := joinBoundedClaimHeader(nil); got != "" {
 		t.Fatalf("nil input: got %q", got)
 	}
-	// Many large-but-per-value-valid entries must be bounded to
-	// headerTemplateMaxLen instead of being joined unbounded.
+	// Many valid-sized entries are bounded to headerTemplateMaxLen.
 	long := string(make([]byte, headerTemplateMaxLen/4)) // ~2KB each
 	in := []string{long, long, long, long, long}
 	got := joinBoundedClaimHeader(in)
@@ -76,8 +64,7 @@ func TestJoinBoundedClaimHeader(t *testing.T) {
 	if got == "" || len(got) < len(long) {
 		t.Fatalf("expected leading values to survive: got %d bytes", len(got))
 	}
-	// A single value that alone exceeds the budget fails closed to empty
-	// (caller drops the header) rather than emitting an oversized one.
+	// One value over the budget yields empty, so the header is dropped.
 	huge := string(make([]byte, headerTemplateMaxLen+1))
 	if got := joinBoundedClaimHeader([]string{huge}); got != "" {
 		t.Fatalf("oversized single value must drop the header; got %d bytes", len(got))

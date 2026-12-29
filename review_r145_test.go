@@ -17,15 +17,8 @@ func r145BaseConfig() *Config {
 	return c
 }
 
-// TestConfigValidates_RefreshDurationOverflow guards the R145 fix in
-// settings.go Validate: RefreshGracePeriodSeconds and
-// MaxRefreshTokenAgeSeconds are converted to time.Duration as
-// time.Duration(x) * time.Second at startup. Values above
-// ~9.22e9 seconds overflow int64 nanoseconds and wrap negative — a
-// wrapped-negative grace pulls the refresh threshold into the past
-// (perpetual refresh), and a wrapped-negative max-age marks every
-// session refresh-token-expired (mass re-auth). This is the same bug
-// class already guarded for SessionMaxAge (R141), now extended here.
+// Refresh durations that overflow time.Duration are rejected: negative values cause perpetual
+// refresh or mass re-authentication.
 func TestConfigValidates_RefreshDurationOverflow(t *testing.T) {
 	for _, field := range []string{"refreshGracePeriodSeconds", "maxRefreshTokenAgeSeconds"} {
 		t.Run(field, func(t *testing.T) {
@@ -43,11 +36,7 @@ func TestConfigValidates_RefreshDurationOverflow(t *testing.T) {
 	}
 }
 
-// TestConfigValidates_CookieDomain guards the R145 fix in settings.go
-// Validate: cookieDomain is applied verbatim to the session cookie's
-// Domain option. An invalid value (a full URL, or chars illegal in a
-// cookie domain) makes every browser reject the Set-Cookie, surfacing
-// only as a login loop at runtime; it must fail at startup instead.
+// An invalid cookieDomain makes browsers reject Set-Cookie (a login loop), so Validate rejects it.
 func TestConfigValidates_CookieDomain(t *testing.T) {
 	urlDomain := r145BaseConfig()
 	urlDomain.CookieDomain = "https://example.com"
@@ -68,12 +57,7 @@ func TestConfigValidates_CookieDomain(t *testing.T) {
 	}
 }
 
-// TestCleanupOldCookies_DeleteCookieSecureCaseInsensitive guards the R145
-// fix in session.go CleanupOldCookies: the delete-cookie Secure
-// attribute compared X-Forwarded-Proto case-sensitively (an exact
-// residual of the R143 goto for session.Save). A proxy emitting a
-// non-canonical "HTTPS" value downgraded even the deletion cookie to
-// non-Secure. The check must be case-insensitive.
+// The deletion cookie's Secure flag also matches X-Forwarded-Proto case-insensitively.
 func TestCleanupOldCookies_DeleteCookieSecureCaseInsensitive(t *testing.T) {
 	sm, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -105,13 +89,8 @@ func TestCleanupOldCookies_DeleteCookieSecureCaseInsensitive(t *testing.T) {
 	}
 }
 
-// TestCallback_ErrorDescriptionSanitized guards the R145 fix in
-// auth_flow.go handleCallback: the provider error / error_description
-// query params are attacker-controlled and were concatenated verbatim
-// into the log line and echoed into the error response. An embedded
-// newline could inject a forged line into structured logs; unbounded
-// length would bloat the log and response. Values must be
-// newline-sanitized and length-capped.
+// The provider error and error_description are attacker-controlled: strip newlines and cap the
+// length before logging or echoing.
 func TestCallback_ErrorDescriptionSanitized(t *testing.T) {
 	sm, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",

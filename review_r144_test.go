@@ -9,14 +9,7 @@ import (
 	"time"
 )
 
-// TestExecuteWithRecovery_RetryCountsOnce guards the R144 fix in
-// error_recovery.go ExecuteWithRecovery: the circuit breaker was nested
-// INSIDE the retry loop, so each retry attempt recorded a separate
-// failure — a single flaky-but-retryable call with two attempts opened
-// the circuit (2 failures) in one logical operation. The correct
-// compositing (matching TokenResilienceManager's R106 rule) is retry
-// inner, circuit outer: one logical call must count as ONE circuit
-// failure regardless of internal retries.
+// Retry runs inside the circuit breaker, so one logical call counts as one failure.
 func TestExecuteWithRecovery_RetryCountsOnce(t *testing.T) {
 	logger := newNoOpLogger()
 	mgr := &ErrorRecoveryManager{
@@ -50,14 +43,8 @@ func TestExecuteWithRecovery_RetryCountsOnce(t *testing.T) {
 	}
 }
 
-// TestCookiePath_StripsInboundAuthorization guards the R144 fix in
-// middleware.go forwardAuthorized: the raw inbound Authorization header
-// was only stripped on the bearer path, while the cookie/session path
-// forwarded a client-supplied Authorization verbatim. A session user
-// could therefore present an arbitrary — possibly more privileged —
-// bearer that a downstream verifier might trust over X-Forwarded-User,
-// or leak a raw token into downstream logs. The header must be stripped
-// for the session path too when stripAuthorizationHeader is set.
+// stripAuthorizationHeader also strips a client Authorization header on the cookie path, not only
+// on the bearer path.
 func TestCookiePath_StripsInboundAuthorization(t *testing.T) {
 	var captured http.Header
 	oidc := &TraefikOidc{

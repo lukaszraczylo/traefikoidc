@@ -6,13 +6,7 @@ import (
 	"testing"
 )
 
-// TestUpdateMetadataEndpoints_PreservesEndpointsOnEmpty guards the R151
-// fix to main.go updateMetadataEndpoints: jwks_uri, authorization and
-// token endpoints got unconditional assignment from discovery, so a
-// refresh document that omitted (or SSRF-blanked) one would wipe the
-// live value — permanently breaking signature verification with no
-// operator override to recover. Mirror the R124 issuer guard: preserve
-// a previously-good value on empty.
+// A refresh document that omits jwks_uri, authorization or token keeps the previous values.
 func TestUpdateMetadataEndpoints_PreservesEndpointsOnEmpty(t *testing.T) {
 	tObj := &TraefikOidc{
 		logger:      GetSingletonNoOpLogger(),
@@ -35,17 +29,10 @@ func TestUpdateMetadataEndpoints_PreservesEndpointsOnEmpty(t *testing.T) {
 	}
 }
 
-// TestUpdateMetadataEndpoints_PinsTokenRevocationToProvider guards the
-// R151 fix to main.go updateMetadataEndpoints: the token endpoint
-// receives the client secret and the revocation endpoint the token +
-// client credentials. R151 pinned these to the operator-configured
-// provider host to stop a poisoned discovery doc capturing that material
-// on an arbitrary public host. R158 relaxed that: mainstream providers
-// (Google: accounts.google.com issuer, oauth2.googleapis.com token)
-// legitimately split hosts, so pinning broke them. SSRF validation
-// (blocking private/loopback/cloud-metadata) is retained as the gate.
+// Discovery may put token and revocation endpoints on a different host than the provider (Google
+// does). SSRF validation is the gate.
 func TestUpdateMetadataEndpoints_PinsTokenRevocationToProvider(t *testing.T) {
-	// Split-host token/revoke endpoints must now be accepted (R158).
+	// Split-host endpoints are accepted.
 	tObj := &TraefikOidc{
 		logger:      GetSingletonNoOpLogger(),
 		providerURL: "https://provider.example.com",
@@ -63,7 +50,7 @@ func TestUpdateMetadataEndpoints_PinsTokenRevocationToProvider(t *testing.T) {
 		t.Fatalf("split-host revocation endpoint must be accepted, got %q", tObj.revocationURL)
 	}
 
-	// Same-host endpoints must still be accepted (positive side).
+	// Same-host too.
 	tObj2 := &TraefikOidc{
 		logger:      GetSingletonNoOpLogger(),
 		providerURL: "https://provider.example.com",
@@ -77,11 +64,7 @@ func TestUpdateMetadataEndpoints_PinsTokenRevocationToProvider(t *testing.T) {
 	}
 }
 
-// TestServeHTTP_BypassStripsAuthorization guards the R151 fix to
-// middleware.go: stripAuthorizationHeader (default true) was honored only
-// in forwardAuthorized, so the SSE/WebSocket/excluded bypass forwarded a
-// raw client-supplied Authorization header verbatim — the same leak R144
-// closed for the normal path was left open on the streaming bypass.
+// The streaming and excluded bypasses honor stripAuthorizationHeader too.
 func TestServeHTTP_BypassStripsAuthorization(t *testing.T) {
 	var captured http.Header
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

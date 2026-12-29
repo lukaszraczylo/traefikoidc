@@ -8,10 +8,8 @@ import (
 	"time"
 )
 
-// TestConfigValidate_SessionMaxAgeUpperBound verifies that an oversized
-// sessionMaxAge (which overflows the time.Duration (ns) conversion and
-// wraps negative, locking every session out) is rejected at Validate time
-// rather than failing at runtime (R141).
+// An oversized sessionMaxAge would wrap time.Duration negative and lock everyone out, so Validate
+// rejects it.
 func TestConfigValidate_SessionMaxAgeUpperBound(t *testing.T) {
 	base := func() *Config {
 		c := CreateConfig()
@@ -27,8 +25,7 @@ func TestConfigValidate_SessionMaxAgeUpperBound(t *testing.T) {
 		t.Fatalf("baseline config should validate: %v", err)
 	}
 
-	// ~317 years in seconds: overflows int64 nanoseconds -> would wrap
-	// negative without the upper bound.
+	// About 317 years: overflows int64 nanoseconds.
 	c := base()
 	c.SessionMaxAge = 10_000_000_000
 	err := c.Validate()
@@ -37,10 +34,7 @@ func TestConfigValidate_SessionMaxAgeUpperBound(t *testing.T) {
 	}
 }
 
-// TestUniversalCache_UpdateAtMaxSizeDoesNotEvictLiveEntry verifies that an
-// in-place update of an existing key at MaxSize does NOT evict an unrelated
-// live LRU entry (there is no net growth), mirroring the shard backend fix
-// (R141).
+// Updating an existing key at MaxSize must not evict another live entry.
 func TestUniversalCache_UpdateAtMaxSizeDoesNotEvictLiveEntry(t *testing.T) {
 	c := NewUniversalCache(UniversalCacheConfig{
 		Type:           CacheTypeToken,
@@ -55,9 +49,7 @@ func TestUniversalCache_UpdateAtMaxSizeDoesNotEvictLiveEntry(t *testing.T) {
 	if err := c.SetLocal("A", "v1", time.Minute); err != nil {
 		t.Fatalf("set A: %v", err)
 	}
-	// Cache is full, and A is the most-recently-used entry (front of the
-	// LRU). Updating A is a pure in-place update (no net size change); it
-	// must not evict the least-recently-used live entry B.
+	// Updating A is in place and must not evict B.
 	if err := c.SetLocal("A", "v2", time.Minute); err != nil {
 		t.Fatalf("update A: %v", err)
 	}
@@ -69,10 +61,7 @@ func TestUniversalCache_UpdateAtMaxSizeDoesNotEvictLiveEntry(t *testing.T) {
 	}
 }
 
-// TestDCR_BuildRegistrationRequest_ValidatesURIMetadata verifies that the
-// optional URI metadata fields (logo_uri, client_uri, policy_uri,
-// tos_uri, jwks_uri) are validated as absolute http(s) URLs like
-// redirect_uris, so a malformed jwks_uri cannot reach the IdP (R141).
+// The DCR URI metadata fields must be absolute http(s) URLs.
 func TestDCR_BuildRegistrationRequest_ValidatesURIMetadata(t *testing.T) {
 	base := func() *DynamicClientRegistrationConfig {
 		return &DynamicClientRegistrationConfig{
@@ -82,21 +71,21 @@ func TestDCR_BuildRegistrationRequest_ValidatesURIMetadata(t *testing.T) {
 		}
 	}
 
-	// A relative jwks_uri must be rejected.
+	// relative jwks_uri
 	cfg := base()
 	cfg.ClientMetadata.JWKSURI = "example.com/keys"
 	if _, err := NewDynamicClientRegistrar(nil, nil, cfg, "").buildRegistrationRequest(); err == nil {
 		t.Fatal("relative jwks_uri must be rejected as a non-absolute URL")
 	}
 
-	// A javascript: client_uri must be rejected.
+	// javascript: client_uri
 	cfg = base()
 	cfg.ClientMetadata.ClientURI = "javascript:alert(1)"
 	if _, err := NewDynamicClientRegistrar(nil, nil, cfg, "").buildRegistrationRequest(); err == nil {
 		t.Fatal("javascript: client_uri must be rejected")
 	}
 
-	// A valid full set must be accepted unchanged.
+	// A valid full set.
 	cfg = base()
 	cfg.ClientMetadata.LogoURI = "https://app.example.com/logo.png"
 	cfg.ClientMetadata.TOSURI = "https://app.example.com/tos"
@@ -105,9 +94,7 @@ func TestDCR_BuildRegistrationRequest_ValidatesURIMetadata(t *testing.T) {
 	}
 }
 
-// TestDecompressTokenInternal_RoundTrip guards the decompression change
-// (drop the single-Read shortcut for the pooled buffer) by confirming a
-// gzip round-trip still returns the exact original bytes (R141).
+// A gzip round-trip returns the exact bytes.
 func TestDecompressTokenInternal_RoundTrip(t *testing.T) {
 	original := "header.payload.signature-part-with-extra-length"
 	var buf bytes.Buffer

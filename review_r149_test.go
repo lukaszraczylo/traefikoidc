@@ -5,25 +5,21 @@ import (
 	"time"
 )
 
-// TestBearerIntrospection_RefreshTokenTypeRejected guards the R149 fix in
-// introspectOnBearerPath: RFC 7662 TokenType is the only classifier for
-// an opaque credential (no JWT header). An active introspection result
-// whose token_type is a refresh token must not be honored as a bearer
-// access token.
+// An introspection token_type of refresh token must not be accepted as a bearer access token (RFC
+// 7662).
 func TestBearerIntrospection_RefreshTokenTypeRejected(t *testing.T) {
 	refresh := &IntrospectionResponse{Active: true, TokenType: "refresh_token"}
 	tObj := &TraefikOidc{
 		introspectionCache: &stubIntrospectionCache{v: refresh},
 		logger:             newNoOpLogger(),
-		clientID:           "client-abc", // audience == "" so no audience discriminator
+		clientID:           "client-abc", // audience is empty, so it cannot discriminate
 	}
 	if bErr := tObj.introspectOnBearerPath("tok"); bErr == nil {
 		t.Fatal("an active introspection result classified as a refresh token must be rejected on the bearer path")
 	}
 }
 
-// TestBearerIntrospection_AccessTokenTypeAccepted guards the positive side:
-// a proper access_token type (and an omitted one) must still pass.
+// access_token and an omitted type pass.
 func TestBearerIntrospection_AccessTokenTypeAccepted(t *testing.T) {
 	for name, tt := range map[string]string{
 		"access_token": "access_token",
@@ -44,14 +40,13 @@ func TestBearerIntrospection_AccessTokenTypeAccepted(t *testing.T) {
 	}
 }
 
-// TestOpaqueToken_RefreshTokenTypeRejected guards the session-path
-// (validateOpaqueToken) counterpart of the same R149 fix.
+// The same check on the session path (validateOpaqueToken).
 func TestOpaqueToken_RefreshTokenTypeRejected(t *testing.T) {
 	refresh := &IntrospectionResponse{Active: true, TokenType: "refresh_token"}
 	tObj := &TraefikOidc{
 		introspectionCache: &stubIntrospectionCache{v: refresh},
 		logger:             newNoOpLogger(),
-		clientID:           "client-abc", // audience == "" so no audience discriminator
+		clientID:           "client-abc", // audience is empty, so it cannot discriminate
 		allowOpaqueTokens:  true,
 		introspectionURL:   "https://introspect.example.com/introspect",
 	}
@@ -60,15 +55,11 @@ func TestOpaqueToken_RefreshTokenTypeRejected(t *testing.T) {
 	}
 }
 
-// TestBackgroundTask_ZeroIntervalNoPanic guards the R149 fix in
-// NewBackgroundTask: run() calls time.NewTicker(interval), which panics
-// for interval <= 0 inside the started goroutine, crashing the whole
-// process. Non-positive intervals are now normalized at construction.
+// A non-positive interval is normalized, since time.NewTicker panics on it inside the goroutine.
 func TestBackgroundTask_ZeroIntervalNoPanic(t *testing.T) {
 	bt := NewBackgroundTask("r149-zero", 0, func() {}, newNoOpLogger())
 	bt.Start()
-	// Give the goroutine time to reach NewTicker; on the un-fixed code
-	// this panics and crashes the test process.
+	// Let the goroutine reach NewTicker.
 	time.Sleep(20 * time.Millisecond)
 	bt.Stop()
 

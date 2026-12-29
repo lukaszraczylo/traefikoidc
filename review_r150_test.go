@@ -10,11 +10,7 @@ import (
 	"testing"
 )
 
-// TestConfigMarshal_RoundTripSurvives guards the R150 fix in
-// config_marshalling.go: the hand-maintained redaction list silently
-// dropped entire config areas (dynamicClientRegistration, audience,
-// client assertion settings) and never redacted their embedded secrets.
-// A JSON round-trip must now retain config and redact every secret.
+// A config JSON round-trip keeps every area and redacts every secret.
 func TestConfigMarshal_RoundTripSurvives(t *testing.T) {
 	cfg := Config{
 		ProviderURL:               "https://provider.example.com",
@@ -38,7 +34,7 @@ func TestConfigMarshal_RoundTripSurvives(t *testing.T) {
 	}
 	s := string(raw)
 
-	// Config areas that the legacy list dropped must now be present.
+	// Areas such as dynamic client registration must be present.
 	for _, want := range []string{
 		"\"audience\":\"https://api.example.com\"",
 		"\"overrideScopes\":true",
@@ -50,14 +46,14 @@ func TestConfigMarshal_RoundTripSurvives(t *testing.T) {
 			t.Errorf("marshaled config missing %s in:\n%s", want, s)
 		}
 	}
-	// The DCR initial access token must be redacted, not leaked.
+	// The DCR initial access token is redacted.
 	if containsStr(s, "dcr-bearer-secret") {
 		t.Error("marshaled config leaked DCR initialAccessToken")
 	}
 	if !containsStr(s, "initialAccessToken\":\"[REDACTED]\"") {
 		t.Error("marshaled DCR block must redact initialAccessToken")
 	}
-	// Existing secrets still redacted, none of the raw secrets leaked.
+	// No raw secret leaks.
 	for _, secret := range []string{"super-secret-client", "enc-key-here", "LEAK-CA-ASSERT"} {
 		if containsStr(s, secret) {
 			t.Errorf("marshaled config leaked secret %q", secret)
@@ -65,9 +61,7 @@ func TestConfigMarshal_RoundTripSurvives(t *testing.T) {
 	}
 }
 
-// TestClientAssertionSign_EmptyAudienceRejected guards the R150 fix in
-// ClientAssertionSigner.Sign: signing with an empty audience previously
-// minted an assertion with "aud":"" that the IdP would reject.
+// Sign rejects an empty audience.
 func TestClientAssertionSign_EmptyAudienceRejected(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -86,7 +80,7 @@ func TestClientAssertionSign_EmptyAudienceRejected(t *testing.T) {
 	if _, err := signer.Sign("", "client-abc"); err == nil {
 		t.Fatal("Sign with an empty audience must return an error")
 	}
-	// A real audience still works.
+	// A real audience works.
 	if tok, err := signer.Sign("https://provider.example.com/token", "client-abc"); err != nil || tok == "" {
 		t.Fatalf("Sign with a valid audience must succeed, err=%v", err)
 	}

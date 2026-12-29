@@ -1,7 +1,5 @@
 package traefikoidc
 
-// R136 review-fix round regressions.
-
 import (
 	"context"
 	"net/http"
@@ -9,16 +7,12 @@ import (
 	"testing"
 )
 
-// TestIsOriginAllowed_HttpsWildcardRejectsHttpScheme guards the R136 fix:
-// the CORS wildcard branch for "https://*.example.com" previously checked
-// only the Host suffix, so "http://api.example.com" was admitted and then
-// reflected verbatim as Access-Control-Allow-Origin with AllowCredentials
-// (a credentialed http brother for an https-only wildcard). The scheme part
-// of the wildcard must be honored.
+// An https wildcard origin must not admit http: the origin would be reflected with
+// AllowCredentials.
 func TestIsOriginAllowed_HttpsWildcardRejectsHttpScheme(t *testing.T) {
 	allowed := []string{"https://*.example.com"}
 
-	// https siblings (exact apex or subdomain) still allowed.
+	// https apex and subdomains pass.
 	if !isOriginAllowed("https://example.com", allowed) {
 		t.Errorf("expected https apex to be allowed")
 	}
@@ -29,14 +23,13 @@ func TestIsOriginAllowed_HttpsWildcardRejectsHttpScheme(t *testing.T) {
 		t.Errorf("expected nested https subdomain to be allowed")
 	}
 
-	// http sibling must be rejected (fail-on-old: it was previously allowed).
+	// http must be rejected.
 	for _, origin := range []string{"http://example.com", "http://api.example.com"} {
 		if isOriginAllowed(origin, allowed) {
 			t.Errorf("expected %q to be rejected for https wildcard", origin)
 		}
 	}
 
-	// http wildcard branch behaves symmetrically.
 	httpAllowed := []string{"http://*.example.com"}
 	if !isOriginAllowed("http://api.example.com", httpAllowed) {
 		t.Errorf("expected http subdomain to be allowed for http wildcard")
@@ -65,9 +58,7 @@ func TestIsOriginAllowed_ExactAndCatchAll(t *testing.T) {
 	}
 }
 
-// TestApplySecurityHeaders_CorsWildcardEnsuresScheme asserts that the CORS
-// reflection path (which feeds isOriginAllowed) does not set
-// Access-Control-Allow-Origin for a scheme-mismatched origin.
+// No Access-Control-Allow-Origin for a scheme-mismatched origin.
 func TestApplySecurityHeaders_CorsWildcardEnsuresScheme(t *testing.T) {
 	c := CreateConfig()
 	c.SecurityHeaders.CORSEnabled = true
@@ -86,12 +77,8 @@ func TestApplySecurityHeaders_CorsWildcardEnsuresScheme(t *testing.T) {
 	}
 }
 
-// TestCallback_UsesPersistedRedirectURL guards the R136 fix: the token
-// exchange must use the redirect_uri persisted at auth initiate, not a value
-// rebuilt from the (client-affectable) callback request's X-Forwarded-Host.
-// An attacker who steers the callback request's host must not change the
-// redirect_uri sent to the provider (mismatch would fail the login; a
-// provider-registered attacker origin makes it a bounded open redirect).
+// The token exchange uses the redirect_uri persisted at authentication start, never one rebuilt
+// from the callback's X-Forwarded-Host.
 func TestCallback_UsesPersistedRedirectURL(t *testing.T) {
 	const persistedRedirect = "https://app.example/callback"
 
@@ -120,7 +107,7 @@ func TestCallback_UsesPersistedRedirectURL(t *testing.T) {
 				return &TokenResponse{AccessToken: "access-token", IDToken: "id-token"}, nil
 			},
 		},
-		// Ends the flow after the exchange so we can assert redirect_uri.
+		// Fail after the exchange, to assert redirect_uri.
 		tokenVerifier: &EnhancedMockTokenVerifier{Err: errRedirectIntoStub},
 	}
 
@@ -139,8 +126,7 @@ func TestCallback_UsesPersistedRedirectURL(t *testing.T) {
 	}
 	session.returnToPoolSafely()
 
-	// Callback request that, if the redirect_uri were rebuilt from it, would
-	// yield a different value (simulating a drifted X-Forwarded-Host).
+	// A drifted X-Forwarded-Host that would give a different redirect_uri.
 	req2 := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrf, nil)
 	for _, c := range rw.Result().Cookies() {
 		req2.AddCookie(c)
@@ -153,7 +139,7 @@ func TestCallback_UsesPersistedRedirectURL(t *testing.T) {
 	}
 }
 
-// errRedirectIntoStub is a marker error for the test's token verifier stub.
+// errRedirectIntoStub is the verifier stub's marker error.
 var errRedirectIntoStub = &testRedirectError{}
 
 type testRedirectError struct{}

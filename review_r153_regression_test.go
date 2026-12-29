@@ -6,14 +6,7 @@ import (
 	"time"
 )
 
-// R153 review-round regressions.
-
-// TestRedactCallbackURL covers the callback-log redaction helper: the
-// one-time authorization code and the state value must be redacted from
-// the URL used in the callback Debug/Error log lines, while unrelated
-// query values survive. Fail-on-old: the helper previously returned the
-// full req.URL.String() (auth_flow.go Debug ~line 195 / Error ~line 230),
-// which published the single-use code into the log pipeline.
+// Callback log lines redact code and state from the URL and keep other query values.
 func TestRedactCallbackURL(t *testing.T) {
 	raw := "https://auth.example/callback?code=SECRETCODE123&state=coolstate&issuer=idp"
 	got := redactCallbackURL(raw)
@@ -30,18 +23,13 @@ func TestRedactCallbackURL(t *testing.T) {
 		t.Fatalf("redactCallbackURL(%q) dropped unrelated query param: %q", raw, got)
 	}
 
-	// Malformed input returned unchanged, never panics.
+	// Malformed input is returned unchanged.
 	if s := redactCallbackURL("%zz"); s != "%zz" {
 		t.Fatalf("malformed URL should pass through unchanged, got %q", s)
 	}
 }
 
-// TestCacheVerifiedToken_ExpiredNotCached covers the negative-TTL guard in
-// cacheVerifiedToken. An already-expired token must not be written to the
-// verified-cache under a negative TTL; a still-valid token must be
-// cached. Fail-on-old: cacheVerifiedToken set the cache unconditionally
-// with exp-now, so an expired token (reachable via ClockSkewToleranceFuture
-// leeway) was cached as dead weight (token_manager.go ~line 256).
+// An expired token (reachable through clock-skew leeway) is not cached with a negative TTL.
 func TestCacheVerifiedToken_ExpiredNotCached(t *testing.T) {
 	ResetUniversalCacheManagerForTesting()
 

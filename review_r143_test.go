@@ -6,12 +6,7 @@ import (
 	"testing"
 )
 
-// TestSaveCookie_XForwardedProtoCaseInsensitiveSecure guards the R143 fix in
-// session.go Save: the X-Forwarded-Proto value driving the Secure attribute
-// was compared case-sensitively ("https"). A proxy emitting a non-canonical
-// "HTTPS" (or "Https") value silently downgraded the session cookie to a
-// non-Secure, transport-unsafe cookie. The check must be
-// case-insensitive.
+// X-Forwarded-Proto is matched case-insensitively, or "HTTPS" yields a non-Secure cookie.
 func TestSaveCookie_XForwardedProtoCaseInsensitiveSecure(t *testing.T) {
 	sm, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -49,12 +44,7 @@ func TestSaveCookie_XForwardedProtoCaseInsensitiveSecure(t *testing.T) {
 	}
 }
 
-// TestBearerIntrospection_AudienceMismatchRejected guards the R143 fix in
-// bearer_auth.go introspectOnBearerPath: the bearer path only checked
-// Active + Exp, while the equivalent cookie path (validateOpaqueToken)
-// also enforces the configured API audience. A token minted for a
-// different audience could pass the bearer path while the identical token
-// was rejected on the session path. Mirror the audience check.
+// The bearer path enforces the API audience on introspection results, like the cookie path.
 func TestBearerIntrospection_AudienceMismatchRejected(t *testing.T) {
 	mismatched := &IntrospectionResponse{Active: true, Aud: "https://other-aud.example.com"}
 	tObj := &TraefikOidc{
@@ -68,9 +58,7 @@ func TestBearerIntrospection_AudienceMismatchRejected(t *testing.T) {
 	}
 }
 
-// TestBearerIntrospection_AudienceMatchAccepted guards the positive side:
-// a matching audience must still be accepted (no regression for valid
-// tokens).
+// A matching audience is accepted.
 func TestBearerIntrospection_AudienceMatchAccepted(t *testing.T) {
 	matched := &IntrospectionResponse{Active: true, Aud: "https://api.example.com"}
 	tObj := &TraefikOidc{

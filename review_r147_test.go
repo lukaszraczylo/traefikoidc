@@ -9,10 +9,8 @@ import (
 	"time"
 )
 
-// r147AzureUnverifiableToken builds a JWT whose header carries the Microsoft
-// proprietary `nonce` that makes isUnverifiableAzureAccessToken return true
-// (the documented mechanism that keeps Azure access tokens opaque), with an
-// exp deep in the future so only a blacklist/leeway gate can reject it.
+// r147AzureUnverifiableToken carries the Microsoft nonce header and a far-future exp, so only the
+// blacklist can reject it.
 func r147AzureUnverifiableToken(exp time.Time) string {
 	header, _ := json.Marshal(map[string]any{"alg": "RS256", "kty": "RSA", "nonce": "proprietary-nonce"})
 	payload, _ := json.Marshal(map[string]any{
@@ -26,12 +24,7 @@ func r147AzureUnverifiableToken(exp time.Time) string {
 	return part(header) + "." + part(payload) + "." + part([]byte("sig"))
 }
 
-// TestAzureUnverifiable_BlacklistedRejected verifies the Azure
-// no-ID-token unverifiable branch now consults the token blacklist before
-// authenticating (and applies clock-skew leeway). A revoked but
-// still-present access token must not authenticate through this branch,
-// which previously returned authenticated=true with no blacklist check
-// (R147).
+// The unverifiable Azure token branch checks the blacklist.
 func TestAzureUnverifiable_BlacklistedRejected(t *testing.T) {
 	oidc := &TraefikOidc{
 		logger:         newNoOpLogger(),
@@ -43,10 +36,10 @@ func TestAzureUnverifiable_BlacklistedRejected(t *testing.T) {
 	rs := &requestState{
 		authenticated: true,
 		accessToken:   tok,
-		// no ID token -> unverifiable branch
+		// no ID token: unverifiable branch
 	}
 
-	// Blacklist the exact raw token.
+	// The exact raw token.
 	oidc.tokenBlacklist.Set(tok, time.Now().Unix(), time.Minute)
 
 	authenticated, _, _ := oidc.validateAzureTokensRS(rs)
@@ -55,8 +48,7 @@ func TestAzureUnverifiable_BlacklistedRejected(t *testing.T) {
 	}
 }
 
-// TestAzureUnverifiable_NotBlacklistedPasses sanity-checks the other side:
-// an unrevoked, unexpired unverifiable Azure token still authenticates.
+// An unrevoked token authenticates.
 func TestAzureUnverifiable_NotBlacklistedPasses(t *testing.T) {
 	oidc := &TraefikOidc{
 		logger:         newNoOpLogger(),
@@ -75,9 +67,7 @@ func TestAzureUnverifiable_NotBlacklistedPasses(t *testing.T) {
 	}
 }
 
-// TestInitializeAuthentication_RedirectNoStore verifies the 302 into the
-// IdP carries Cache-Control: no-store, so the pre-auth redirect is not
-// heuristically cacheable and replayed after re-authentication (R147).
+// The redirect to the IdP carries Cache-Control: no-store.
 func TestInitializeAuthentication_RedirectNoStore(t *testing.T) {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",

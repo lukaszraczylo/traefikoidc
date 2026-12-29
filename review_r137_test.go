@@ -7,20 +7,10 @@ import (
 	"time"
 )
 
-// TestClientCredentials_NoDataRaceWithDCRWrite verifies that request-path
-// readers of the client credential fields (clientID/clientSecret/audience)
-// snapshot them under metadataMu.RLock rather than reading them lock-free.
-//
-// DCR (performDynamicClientRegistration, main.go) rewrites these fields under
-// metadataMu.Lock at runtime (when a first registration failed and the 2h
-// metadata refresh retries), so a lock-free read is a data race (R137).
-//
-// Requires -race to discriminate: on the OLD code buildAuthURL read
-// t.clientID t.audience directly (race -> flagged); on the NEW code it
-// snapshots via clientCredentials (clean).
+// Request-path readers must snapshot the client credentials under metadataMu.RLock, since DCR
+// rewrites them at runtime. Needs -race.
 func TestClientCredentials_NoDataRaceWithDCRWrite(t *testing.T) {
-	// This test only discriminates under -race; without it there is nothing
-	// to observe, so keep it focused and fast for non-race runs.
+	// Only meaningful under -race.
 	ts := NewTestSuite(t)
 	ts.Setup()
 	oidc := ts.tOidc
@@ -28,8 +18,7 @@ func TestClientCredentials_NoDataRaceWithDCRWrite(t *testing.T) {
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 
-	// Writer goroutine mutating the credential fields under metadataMu.Lock,
-	// mirroring what performDynamicClientRegistration does at runtime.
+	// Writer mimics performDynamicClientRegistration.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -49,8 +38,7 @@ func TestClientCredentials_NoDataRaceWithDCRWrite(t *testing.T) {
 		}
 	}()
 
-	// Reader goroutines exercising request-path reader functions that touch
-	// the credential fields.
+	// Request-path readers of the credentials.
 	for r := 0; r < 8; r++ {
 		wg.Add(1)
 		go func() {
@@ -61,7 +49,7 @@ func TestClientCredentials_NoDataRaceWithDCRWrite(t *testing.T) {
 					return
 				default:
 				}
-				// buildAuthURL reads t.clientID + t.audience (via snapshot now).
+				// buildAuthURL reads clientID and audience.
 				_ = oidc.buildAuthURL("https://app.example.com/callback", "state", "nonce", "")
 			}
 		}()

@@ -9,18 +9,8 @@ import (
 	"time"
 )
 
-// TestGraceSkipDoesNotForwardUnauthenticated verifies that the grace-period
-// refresh-skip only bare-forwards a session that is genuinely
-// authenticated. skipRefreshForTokens only parseJWT's the token and reads
-// the raw exp claim — it does not verify the signature or identity, so an
-// unauthenticated session carrying a still-valid (future-exp) token must not
-// be forwarded past the auth gate by the grace fast-path (R142).
-//
-// Setup: an UNAUTHENTICATED session (SetAuthenticated left at its default
-// false) holding a refresh token and a future-exp ID token whose exp is
-// outside the grace window. shouldSkipGraceRefresh is true, but because
-// authenticated == false the new gate falls through to the refresh path
-// instead of bare-forwarding.
+// The grace-period refresh skip must not forward an unauthenticated session: skipRefreshForTokens
+// only reads exp and verifies nothing.
 func TestGraceSkipDoesNotForwardUnauthenticated(t *testing.T) {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -47,10 +37,7 @@ func TestGraceSkipDoesNotForwardUnauthenticated(t *testing.T) {
 	close(oidc.initComplete)
 
 	now := time.Now()
-	// Well-formed 3-segment JWT with future exp and proper claims. It is
-	// NOT signature-verifiable (junk signature), but parseJWT succeeds and
-	// forwardAuthorized only decodes claims, so it is enough for the skip
-	// decision and for the forwarding pipeline.
+	// Junk signature: parseJWT succeeds and forwardAuthorized only decodes claims.
 	payload, _ := json.Marshal(map[string]any{
 		"exp": float64(now.Add(time.Hour).Unix()),
 		"iat": float64(now.Add(-time.Minute).Unix()),
