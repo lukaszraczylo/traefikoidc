@@ -13,7 +13,6 @@ import (
 	"time"
 )
 
-// TestGetNewTokenWithRefreshToken tests the GetNewTokenWithRefreshToken function
 func TestGetNewTokenWithRefreshToken(t *testing.T) {
 	tests := []struct {
 		setupMock     func(*httptest.Server) *TraefikOidc
@@ -220,7 +219,7 @@ func TestGetNewTokenWithRefreshToken(t *testing.T) {
 					t.Error("expected JSON parse error, got nil")
 					return
 				}
-				// Accept various JSON parsing error messages
+				// Accept various JSON parsing messages.
 				if !strings.Contains(err.Error(), "json") && !strings.Contains(err.Error(), "unmarshal") && !strings.Contains(err.Error(), "invalid character") {
 					t.Errorf("expected JSON error, got: %v", err)
 				}
@@ -307,7 +306,7 @@ func TestGetNewTokenWithRefreshToken(t *testing.T) {
 					t.Error("expected error for empty refresh token, got nil")
 					return
 				}
-				// The actual error should contain invalid_request
+				// The error carries invalid_request.
 				if !strings.Contains(err.Error(), "invalid_request") && !strings.Contains(err.Error(), "missing") {
 					t.Errorf("expected invalid_request or missing error, got: %v", err)
 				}
@@ -342,7 +341,6 @@ func TestGetNewTokenWithRefreshToken(t *testing.T) {
 					t.Error("expected token response, got nil")
 					return
 				}
-				// Verify we got a different refresh token (rotation)
 				if resp.RefreshToken == "rotating_refresh_token" {
 					t.Error("expected new refresh token (rotation), got same token")
 				}
@@ -356,19 +354,15 @@ func TestGetNewTokenWithRefreshToken(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Create test server with various endpoints
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// Verify request method
 				if r.Method != http.MethodPost {
 					w.WriteHeader(http.StatusMethodNotAllowed)
 					return
 				}
 
-				// Parse request body
 				body, _ := io.ReadAll(r.Body)
 				values, _ := url.ParseQuery(string(body))
 
-				// Verify grant type for refresh
 				if values.Get("grant_type") != "refresh_token" {
 					w.WriteHeader(http.StatusBadRequest)
 					json.NewEncoder(w).Encode(map[string]string{
@@ -377,10 +371,8 @@ func TestGetNewTokenWithRefreshToken(t *testing.T) {
 					return
 				}
 
-				// Handle different test scenarios based on path
 				switch r.URL.Path {
 				case "/token":
-					// Check for empty refresh token
 					if values.Get("refresh_token") == "" {
 						w.WriteHeader(http.StatusBadRequest)
 						json.NewEncoder(w).Encode(map[string]string{
@@ -389,7 +381,6 @@ func TestGetNewTokenWithRefreshToken(t *testing.T) {
 						})
 						return
 					}
-					// Successful refresh
 					w.Header().Set("Content-Type", "application/json")
 					json.NewEncoder(w).Encode(TokenResponse{
 						AccessToken:  "refreshed_access_token",
@@ -400,7 +391,6 @@ func TestGetNewTokenWithRefreshToken(t *testing.T) {
 					})
 
 				case "/token/expired":
-					// Expired refresh token
 					w.WriteHeader(http.StatusBadRequest)
 					json.NewEncoder(w).Encode(map[string]string{
 						"error":             "invalid_grant",
@@ -408,7 +398,6 @@ func TestGetNewTokenWithRefreshToken(t *testing.T) {
 					})
 
 				case "/token/invalid":
-					// Invalid refresh token
 					w.WriteHeader(http.StatusBadRequest)
 					json.NewEncoder(w).Encode(map[string]string{
 						"error":             "invalid_grant",
@@ -416,7 +405,6 @@ func TestGetNewTokenWithRefreshToken(t *testing.T) {
 					})
 
 				case "/token/revoked":
-					// Revoked refresh token
 					w.WriteHeader(http.StatusBadRequest)
 					json.NewEncoder(w).Encode(map[string]string{
 						"error":             "invalid_grant",
@@ -424,42 +412,35 @@ func TestGetNewTokenWithRefreshToken(t *testing.T) {
 					})
 
 				case "/token/timeout":
-					// Simulate timeout
 					time.Sleep(200 * time.Millisecond)
 					w.WriteHeader(http.StatusOK)
 
 				case "/token/error":
-					// Server error
 					w.WriteHeader(http.StatusInternalServerError)
 					json.NewEncoder(w).Encode(map[string]string{
 						"error": "server_error",
 					})
 
 				case "/token/malformed":
-					// Malformed JSON
 					w.Header().Set("Content-Type", "application/json")
 					w.Write([]byte(`{"access_token": "test", invalid json`))
 
 				case "/token/partial":
-					// Partial response (missing ID token)
 					w.Header().Set("Content-Type", "application/json")
 					json.NewEncoder(w).Encode(map[string]interface{}{
 						"access_token":  "partial_access_token",
 						"refresh_token": "partial_refresh_token",
 						"token_type":    "Bearer",
 						"expires_in":    3600,
-						// ID token intentionally missing
 					})
 
 				case "/token/ratelimit":
-					// Rate limiting
 					w.WriteHeader(http.StatusTooManyRequests)
 					json.NewEncoder(w).Encode(map[string]string{
 						"error": "rate_limit_exceeded",
 					})
 
 				case "/token/rotating":
-					// Token rotation - return different refresh token
 					w.Header().Set("Content-Type", "application/json")
 					json.NewEncoder(w).Encode(TokenResponse{
 						AccessToken:  "rotated_access_token",
@@ -475,25 +456,20 @@ func TestGetNewTokenWithRefreshToken(t *testing.T) {
 			}))
 			defer server.Close()
 
-			// Setup TraefikOidc instance
 			oidc := tt.setupMock(server)
 
-			// Execute the function
 			resp, err := oidc.GetNewTokenWithRefreshToken(tt.refreshToken)
 
-			// Validate results
 			if tt.wantErr && err == nil {
 				t.Errorf("expected error containing %q, got nil", tt.expectedError)
 			} else if !tt.wantErr && err != nil {
 				t.Errorf("unexpected error: %v", err)
 			} else if tt.wantErr && err != nil && tt.expectedError != "" {
-				// Check if error message contains expected string
 				if !strings.Contains(err.Error(), tt.expectedError) {
 					t.Logf("Error doesn't contain expected string %q: %v", tt.expectedError, err)
 				}
 			}
 
-			// Run custom validation
 			if tt.validateFunc != nil {
 				tt.validateFunc(t, resp, err)
 			}
@@ -501,7 +477,6 @@ func TestGetNewTokenWithRefreshToken(t *testing.T) {
 	}
 }
 
-// TestGetNewTokenWithRefreshToken_Concurrency tests concurrent refresh scenarios
 func TestGetNewTokenWithRefreshToken_Concurrency(t *testing.T) {
 	t.Run("multiple concurrent refreshes with same token", func(t *testing.T) {
 		refreshCount := 0
@@ -513,7 +488,6 @@ func TestGetNewTokenWithRefreshToken_Concurrency(t *testing.T) {
 			count := refreshCount
 			mu.Unlock()
 
-			// Simulate processing time
 			time.Sleep(50 * time.Millisecond)
 
 			w.Header().Set("Content-Type", "application/json")
@@ -538,7 +512,6 @@ func TestGetNewTokenWithRefreshToken_Concurrency(t *testing.T) {
 			logger: NewLogger("debug"),
 		}
 
-		// Run multiple concurrent refreshes with the same token
 		const numRequests = 5
 		results := make(chan *TokenResponse, numRequests)
 		errors := make(chan error, numRequests)
@@ -562,7 +535,6 @@ func TestGetNewTokenWithRefreshToken_Concurrency(t *testing.T) {
 		close(results)
 		close(errors)
 
-		// Verify all requests completed
 		successCount := len(results)
 		errorCount := len(errors)
 
@@ -573,7 +545,6 @@ func TestGetNewTokenWithRefreshToken_Concurrency(t *testing.T) {
 			t.Errorf("got %d errors in concurrent refreshes", errorCount)
 		}
 
-		// Verify we actually made concurrent requests
 		mu.Lock()
 		finalCount := refreshCount
 		mu.Unlock()
@@ -585,7 +556,6 @@ func TestGetNewTokenWithRefreshToken_Concurrency(t *testing.T) {
 
 	t.Run("race condition detection", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Return successful response
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(TokenResponse{
 				AccessToken:  "race_test_access_token",
@@ -608,7 +578,6 @@ func TestGetNewTokenWithRefreshToken_Concurrency(t *testing.T) {
 			logger: NewLogger("debug"),
 		}
 
-		// Run with race detector (go test -race will catch issues)
 		const numGoroutines = 10
 		var wg sync.WaitGroup
 		wg.Add(numGoroutines)
@@ -625,14 +594,13 @@ func TestGetNewTokenWithRefreshToken_Concurrency(t *testing.T) {
 	})
 }
 
-// TestGetNewTokenWithRefreshToken_ErrorRecovery tests error recovery scenarios
 func TestGetNewTokenWithRefreshToken_ErrorRecovery(t *testing.T) {
 	t.Run("recovery after temporary failure", func(t *testing.T) {
 		attemptCount := 0
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			attemptCount++
 
-			// Fail first two attempts, succeed on third
+			// Fail twice, succeed on the third call.
 			if attemptCount <= 2 {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				json.NewEncoder(w).Encode(map[string]string{
@@ -663,7 +631,6 @@ func TestGetNewTokenWithRefreshToken_ErrorRecovery(t *testing.T) {
 			logger: NewLogger("debug"),
 		}
 
-		// First two attempts should fail
 		for i := 0; i < 2; i++ {
 			resp, err := oidc.GetNewTokenWithRefreshToken("test_refresh_token")
 			if err == nil {
@@ -674,7 +641,6 @@ func TestGetNewTokenWithRefreshToken_ErrorRecovery(t *testing.T) {
 			}
 		}
 
-		// Third attempt should succeed
 		resp, err := oidc.GetNewTokenWithRefreshToken("test_refresh_token")
 		if err != nil {
 			t.Errorf("unexpected error on recovery attempt: %v", err)

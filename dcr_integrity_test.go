@@ -115,7 +115,7 @@ func TestDCRIntegrity_DistinctMetadataDistinctRecords(t *testing.T) {
 				t.Fatalf("B adopted A's credentials: %s", respB.ClientID)
 			}
 
-			// Restarted instances each reload their own record without registering.
+			// Restarted instances reload their records without registering.
 			a2 := newDCRTestRegistrar(srv, store, "https://a.example.com/cb", dcrTestKeyA)
 			b2 := newDCRTestRegistrar(srv, store, "https://b.example.com/cb", dcrTestKeyA)
 			if got := mustRegister(t, a2, srv); got.ClientID != respA.ClientID {

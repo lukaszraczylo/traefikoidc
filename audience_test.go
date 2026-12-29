@@ -15,11 +15,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// =============================================================================
-// AUDIENCE CONFIGURATION TESTS
-// =============================================================================
-
-// TestAudienceConfiguration tests the custom audience configuration feature
+// Custom audience configuration reaches the middleware instance.
 func TestAudienceConfiguration(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -49,7 +45,6 @@ func TestAudienceConfiguration(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Create config with custom audience
 			config := CreateConfig()
 			config.ProviderURL = "https://provider.example.com"
 			config.ClientID = tt.clientID
@@ -58,7 +53,6 @@ func TestAudienceConfiguration(t *testing.T) {
 			config.CallbackURL = "/callback"
 			config.Audience = tt.configAudience
 
-			// Create middleware instance
 			next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusOK)
 			})
@@ -68,18 +62,15 @@ func TestAudienceConfiguration(t *testing.T) {
 				t.Fatalf("Failed to create middleware: %v", err)
 			}
 
-			// Verify audience is set correctly
 			if traefikOidc.audience != tt.expectedAudience {
 				t.Errorf("Expected audience %s, got %s", tt.expectedAudience, traefikOidc.audience)
 			}
 
-			// Cleanup
 			_ = traefikOidc.Close()
 		})
 	}
 }
 
-// TestAudienceValidation tests the audience validation in Config.Validate()
 func TestAudienceValidation(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -153,10 +144,6 @@ func TestAudienceValidation(t *testing.T) {
 		})
 	}
 }
-
-// =============================================================================
-// CONFIG AUDIENCE VALIDATION TESTS
-// =============================================================================
 
 // TestConfigAudienceValidation tests the Config.Validate() method for the audience field
 func TestConfigAudienceValidation(t *testing.T) {
@@ -272,28 +259,18 @@ func TestConfigAudienceValidation(t *testing.T) {
 	}
 }
 
-// =============================================================================
-// AUTH0 SCENARIO TESTS
-// =============================================================================
-
-// TestAuth0Scenario1WithCustomAudience tests Auth0 scenario 1:
-// - Custom audience configured in plugin
-// - Authorize endpoint called WITH audience parameter
-// - ID token: aud = client_id
-// - Access token: aud = [userinfo, custom_audience]
-// Expected: Both tokens validate correctly
+// Auth0 scenario 1: custom audience configured and sent to /authorize. ID token aud is client_id,
+// access token aud is [userinfo, custom audience]. Both validate.
 func TestAuth0Scenario1WithCustomAudience(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
 	customAudience := "https://my-api.example.com"
 	ts.tOidc.audience = customAudience
-	// buildAuthURL sources the outbound `audience` param from
-	// explicitAudience, not audience (see url_helpers.go); an explicitly
-	// configured custom audience must set both to behave like production.
+	// buildAuthURL takes the outbound audience parameter from explicitAudience, not audience, so
+	// set both as configuration does.
 	ts.tOidc.explicitAudience = customAudience
 
-	// Create ID token with aud = client_id (OIDC standard)
 	idToken, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 		"iss":   "https://test-issuer.com",
 		"aud":   "test-client-id",       // ID token always has client_id
@@ -308,7 +285,6 @@ func TestAuth0Scenario1WithCustomAudience(t *testing.T) {
 		t.Fatalf("Failed to create ID token: %v", err)
 	}
 
-	// Create access token with aud = [userinfo, custom_audience]
 	accessToken, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 		"iss": "https://test-issuer.com",
 		"aud": []interface{}{
@@ -325,43 +301,34 @@ func TestAuth0Scenario1WithCustomAudience(t *testing.T) {
 		t.Fatalf("Failed to create access token: %v", err)
 	}
 
-	// Verify ID token validates against client_id
 	err = ts.tOidc.VerifyToken(idToken)
 	if err != nil {
 		t.Errorf("ID token validation failed (should validate against client_id): %v", err)
 	}
 
-	// Verify access token validates against custom audience
 	err = ts.tOidc.VerifyToken(accessToken)
 	if err != nil {
 		t.Errorf("Access token validation failed (should validate against custom audience): %v", err)
 	}
 
-	// Verify buildAuthURL includes audience parameter (URL-encoded)
 	authURL := ts.tOidc.buildAuthURL("https://example.com/callback", "state", "nonce", "")
 	if !strings.Contains(authURL, "audience=") {
 		t.Errorf("Auth URL should contain audience parameter when custom audience is configured, got: %s", authURL)
 	}
-	// Verify the audience is properly URL-encoded (contains %3A for :, %2F for /)
 	if !strings.Contains(authURL, "audience=https%3A%2F%2Fmy-api.example.com") {
 		t.Errorf("Auth URL should contain URL-encoded custom audience, got: %s", authURL)
 	}
 }
 
-// TestAuth0Scenario2DefaultAudience tests Auth0 scenario 2:
-// - No custom audience configured (defaults to client_id)
-// - Authorize endpoint called WITHOUT audience parameter
-// - ID token: aud = client_id
-// - Access token: aud = [userinfo, default_audience] (no client_id)
-// Expected: ID token validates, access token falls back to ID token validation
+// Auth0 scenario 2: no custom audience (audience = client_id), no audience parameter. The access
+// token lacks client_id in aud and fails validation; the session relies on the ID token.
 func TestAuth0Scenario2DefaultAudience(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// No custom audience - defaults to client_id
+	// audience defaults to clientID.
 	ts.tOidc.audience = ts.tOidc.clientID
 
-	// Create ID token with aud = client_id
 	idToken, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 		"iss":   "https://test-issuer.com",
 		"aud":   "test-client-id",
@@ -376,8 +343,7 @@ func TestAuth0Scenario2DefaultAudience(t *testing.T) {
 		t.Fatalf("Failed to create ID token: %v", err)
 	}
 
-	// Create access token with aud = [userinfo, some_default_audience]
-	// This represents Auth0's default audience behavior
+	// Mimics Auth0's default audience.
 	accessToken, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 		"iss": "https://test-issuer.com",
 		"aud": []interface{}{
@@ -394,19 +360,16 @@ func TestAuth0Scenario2DefaultAudience(t *testing.T) {
 		t.Fatalf("Failed to create access token: %v", err)
 	}
 
-	// Verify ID token validates
 	err = ts.tOidc.VerifyToken(idToken)
 	if err != nil {
 		t.Errorf("ID token validation failed: %v", err)
 	}
 
-	// Access token won't have client_id in aud, so it will fail validation
-	// This is expected for scenario 2 - the session validation relies on ID token
+	// The access token has no client_id in aud, so validation fails.
 	err = ts.tOidc.VerifyToken(accessToken)
 	if err == nil {
 		t.Logf("Access token validation passed (unexpected but OK if client_id is in aud array)")
 	} else {
-		// Expected failure - access token doesn't have client_id in aud
 		t.Logf("Access token validation failed as expected (aud doesn't contain client_id): %v", err)
 	}
 
@@ -417,23 +380,18 @@ func TestAuth0Scenario2DefaultAudience(t *testing.T) {
 	}
 }
 
-// TestAuth0Scenario3OpaqueAccessToken tests Auth0 scenario 3:
-// - No custom audience configured
-// - No default audience in Auth0
-// - ID token: aud = client_id
-// - Access token: opaque (not JWT)
-// Expected: ID token validates, opaque access token is accepted
+// Auth0 scenario 3: opaque (non-JWT) access token. With allowOpaqueTokens the session validates
+// through the ID token.
 func TestAuth0Scenario3OpaqueAccessToken(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Enable opaque tokens for this scenario (Option C requirement)
+	// Required for the opaque token to be accepted.
 	ts.tOidc.allowOpaqueTokens = true
 
 	// No custom audience
 	ts.tOidc.audience = ts.tOidc.clientID
 
-	// Create ID token
 	idToken, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 		"iss":   "https://test-issuer.com",
 		"aud":   "test-client-id",
@@ -448,10 +406,9 @@ func TestAuth0Scenario3OpaqueAccessToken(t *testing.T) {
 		t.Fatalf("Failed to create ID token: %v", err)
 	}
 
-	// Opaque access token (not a JWT - just a random string)
+	// Not a JWT.
 	opaqueAccessToken := "opaque_access_token_random_string_12345"
 
-	// Verify ID token validates
 	err = ts.tOidc.VerifyToken(idToken)
 	if err != nil {
 		t.Errorf("ID token validation failed: %v", err)
@@ -465,8 +422,6 @@ func TestAuth0Scenario3OpaqueAccessToken(t *testing.T) {
 		t.Logf("Opaque access token correctly rejected by JWT validator: %v", err)
 	}
 
-	// Test that validateStandardTokens handles opaque tokens correctly
-	// by falling back to ID token validation
 	req := httptest.NewRequest("GET", "https://example.com/test", nil)
 
 	session, err := ts.tOidc.sessionManager.GetSession(req)
@@ -495,7 +450,6 @@ func TestAuth0AudienceArrayValidation(t *testing.T) {
 	customAudience := "https://my-api.example.com"
 	ts.tOidc.audience = customAudience
 
-	// Access token with audience as array containing our custom audience
 	accessToken, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 		"iss": "https://test-issuer.com",
 		"aud": []interface{}{
@@ -513,7 +467,6 @@ func TestAuth0AudienceArrayValidation(t *testing.T) {
 		t.Fatalf("Failed to create access token: %v", err)
 	}
 
-	// Should validate successfully - custom audience is in the array
 	err = ts.tOidc.VerifyToken(accessToken)
 	if err != nil {
 		t.Errorf("Access token with audience array should validate when custom audience is present: %v", err)
@@ -528,12 +481,11 @@ func TestAuth0MismatchedAudience(t *testing.T) {
 	customAudience := "https://my-api.example.com"
 	ts.tOidc.audience = customAudience
 
-	// Access token with WRONG audience
 	accessToken, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 		"iss": "https://test-issuer.com",
 		"aud": []interface{}{
 			"https://test-issuer.com/userinfo",
-			"https://different-api.example.com", // Wrong audience
+			"https://different-api.example.com",
 		},
 		"exp":   float64(time.Now().Add(1 * time.Hour).Unix()),
 		"iat":   float64(time.Now().Unix()),
@@ -545,7 +497,6 @@ func TestAuth0MismatchedAudience(t *testing.T) {
 		t.Fatalf("Failed to create access token: %v", err)
 	}
 
-	// Should fail validation - audience doesn't match
 	err = ts.tOidc.VerifyToken(accessToken)
 	if err == nil {
 		t.Error("Access token with wrong audience should fail validation")
@@ -554,10 +505,8 @@ func TestAuth0MismatchedAudience(t *testing.T) {
 	}
 }
 
-// TestAuth0Scenario2StrictMode tests strict audience validation mode:
-// - Scenario 2 (access token with wrong audience) should be REJECTED
-// - strictAudienceValidation=true prevents fallback to ID token
-// - This addresses Allan's security concerns about audience bypass
+// With strictAudienceValidation a wrong-audience access token is rejected, with no fallback to the
+// valid ID token.
 func TestAuth0Scenario2StrictMode(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -565,11 +514,9 @@ func TestAuth0Scenario2StrictMode(t *testing.T) {
 	// Enable strict mode to prevent Scenario 2 bypass (Option C)
 	ts.tOidc.strictAudienceValidation = true
 
-	// Configure custom audience
 	customAudience := "https://my-api.example.com"
 	ts.tOidc.audience = customAudience
 
-	// Create ID token with aud = client_id (valid)
 	idToken, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 		"iss":   "https://test-issuer.com",
 		"aud":   "test-client-id",
@@ -601,7 +548,6 @@ func TestAuth0Scenario2StrictMode(t *testing.T) {
 		t.Fatalf("Failed to create access token: %v", err)
 	}
 
-	// Test session validation with wrong access token and valid ID token
 	req := httptest.NewRequest("GET", "https://example.com/test", nil)
 	session, err := ts.tOidc.sessionManager.GetSession(req)
 	if err != nil {
@@ -629,17 +575,14 @@ func TestAuth0Scenario2StrictMode(t *testing.T) {
 	t.Logf("Strict mode correctly rejected Scenario 2 (access token audience mismatch)")
 }
 
-// TestIDTokenAlwaysValidatesAgainstClientID verifies that ID tokens
-// are ALWAYS validated against client_id, regardless of configured audience
+// ID tokens are always validated against client_id, whatever audience is configured.
 func TestIDTokenAlwaysValidatesAgainstClientID(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Configure a custom audience different from client_id
 	customAudience := "https://my-api.example.com"
 	ts.tOidc.audience = customAudience
 
-	// Create ID token with aud = client_id (per OIDC spec)
 	idToken, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 		"iss":   "https://test-issuer.com",
 		"aud":   "test-client-id", // ID token MUST have client_id
@@ -654,17 +597,15 @@ func TestIDTokenAlwaysValidatesAgainstClientID(t *testing.T) {
 		t.Fatalf("Failed to create ID token: %v", err)
 	}
 
-	// Should validate successfully - ID tokens are checked against client_id
 	err = ts.tOidc.VerifyToken(idToken)
 	if err != nil {
 		t.Errorf("ID token should validate against client_id even when custom audience is configured: %v", err)
 	}
 
-	// Create ID token with WRONG audience (should fail)
 	wrongIDToken, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 		"iss":   "https://test-issuer.com",
-		"aud":   customAudience,         // WRONG - should be client_id
-		"nonce": "test-nonce-wrong-456", // ID token has nonce, so it will be detected as ID token
+		"aud":   customAudience,
+		"nonce": "test-nonce-wrong-456", // The nonce makes it classify as an ID token.
 		"exp":   float64(time.Now().Add(1 * time.Hour).Unix()),
 		"iat":   float64(time.Now().Unix()),
 		"sub":   "test-user",
@@ -675,30 +616,22 @@ func TestIDTokenAlwaysValidatesAgainstClientID(t *testing.T) {
 		t.Fatalf("Failed to create wrong ID token: %v", err)
 	}
 
-	// Should fail - ID tokens must have client_id as audience
 	err = ts.tOidc.VerifyToken(wrongIDToken)
 	if err == nil {
 		t.Error("ID token with custom audience (not client_id) should fail validation")
 	}
 }
 
-// =============================================================================
-// JWT AUDIENCE VERIFICATION TESTS
-// =============================================================================
-
 // TestJWTAudienceVerification tests JWT verification with custom audience values
 func TestJWTAudienceVerification(t *testing.T) {
-	// Create cleanup helper
 	tc := newTestCleanup(t)
 
-	// Generate RSA key for signing JWTs
 	rsaPrivateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("Failed to generate RSA key: %v", err)
 	}
 	rsaPublicKey := &rsaPrivateKey.PublicKey
 
-	// Create JWK
 	jwk := JWK{
 		Kty: "RSA",
 		Kid: "test-key-id",
@@ -798,7 +731,6 @@ func TestJWTAudienceVerification(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Create TraefikOidc instance
 			tOidc := &TraefikOidc{
 				issuerURL:      "https://test-issuer.com",
 				clientID:       "test-client-id",
@@ -812,23 +744,18 @@ func TestJWTAudienceVerification(t *testing.T) {
 				httpClient:     &http.Client{},
 			}
 
-			// Set up the token verifier and JWT verifier
 			tOidc.jwtVerifier = tOidc
 			tOidc.tokenVerifier = tOidc
 
-			// Determine the expected audience for validation
 			expectedAudience := tt.configAudience
 			if expectedAudience == "" {
 				expectedAudience = tOidc.clientID
 			}
 
-			// Set the audience field on the tOidc instance
 			tOidc.audience = expectedAudience
 
-			// Create JWT with specified audience
 			jti := generateRandomString(16)
 			if tt.skipReplayCheck {
-				// Use a unique JTI for each test to avoid replay detection
 				jti = fmt.Sprintf("test-%s-%s", tt.name, jti)
 			}
 
@@ -845,7 +772,6 @@ func TestJWTAudienceVerification(t *testing.T) {
 				t.Fatalf("Failed to create test JWT: %v", err)
 			}
 
-			// Verify the token
 			err = tOidc.VerifyToken(jwt)
 
 			if (err != nil) != tt.wantErr {
@@ -859,13 +785,11 @@ func TestJWTAudienceVerification(t *testing.T) {
 	}
 }
 
-// TestJWTAudienceBackwardCompatibility tests that existing behavior is preserved
-// when the Audience field is not set
+// With no custom audience, the expected audience is clientID.
 func TestJWTAudienceBackwardCompatibility(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Test with no custom audience configured - should use clientID
 	jwt, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 		"iss":   "https://test-issuer.com",
 		"aud":   "test-client-id", // Should match clientID
@@ -885,13 +809,8 @@ func TestJWTAudienceBackwardCompatibility(t *testing.T) {
 	}
 }
 
-// =============================================================================
-// INTEGRATION TESTS - AUTH0
-// =============================================================================
-
 // TestAudienceIntegrationAuth0Scenario tests Auth0-specific use case
 func TestAudienceIntegrationAuth0Scenario(t *testing.T) {
-	// Create cleanup helper
 	tc := newTestCleanup(t)
 
 	// Simulate Auth0 scenario: custom audience for API access
@@ -903,12 +822,10 @@ func TestAudienceIntegrationAuth0Scenario(t *testing.T) {
 	config.SessionEncryptionKey = strings.Repeat("a", MinSessionEncryptionKeyLength)
 	config.Audience = "https://api.mycompany.com" // Custom API audience
 
-	// Validate config
 	if err := config.Validate(); err != nil {
 		t.Fatalf("Auth0 config validation failed: %v", err)
 	}
 
-	// Generate test keys
 	rsaPrivateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("Failed to generate RSA key: %v", err)
@@ -939,7 +856,7 @@ func TestAudienceIntegrationAuth0Scenario(t *testing.T) {
 		issuerURL:      config.ProviderURL,
 		clientID:       config.ClientID,
 		clientSecret:   config.ClientSecret,
-		audience:       config.Audience, // Set audience from config
+		audience:       config.Audience,
 		jwkCache:       mockJWKCache,
 		jwksURL:        "https://mycompany.auth0.com/.well-known/jwks.json",
 		tokenBlacklist: tokenBlacklist,
@@ -949,7 +866,6 @@ func TestAudienceIntegrationAuth0Scenario(t *testing.T) {
 		httpClient:     &http.Client{},
 	}
 
-	// Default audience to clientID if not specified
 	if tOidc.audience == "" {
 		tOidc.audience = tOidc.clientID
 	}
@@ -1001,13 +917,8 @@ func TestAudienceIntegrationAuth0Scenario(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// INTEGRATION TESTS - AZURE AD
-// =============================================================================
-
 // TestAudienceIntegrationAzureADScenario tests Azure AD-specific use case
 func TestAudienceIntegrationAzureADScenario(t *testing.T) {
-	// Create cleanup helper
 	tc := newTestCleanup(t)
 
 	// Simulate Azure AD scenario: Application ID URI format
@@ -1019,12 +930,10 @@ func TestAudienceIntegrationAzureADScenario(t *testing.T) {
 	config.SessionEncryptionKey = strings.Repeat("a", MinSessionEncryptionKeyLength)
 	config.Audience = "api://12345-abcd-6789-efgh" // Azure AD Application ID URI
 
-	// Validate config
 	if err := config.Validate(); err != nil {
 		t.Fatalf("Azure AD config validation failed: %v", err)
 	}
 
-	// Generate test keys
 	rsaPrivateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("Failed to generate RSA key: %v", err)
@@ -1055,7 +964,7 @@ func TestAudienceIntegrationAzureADScenario(t *testing.T) {
 		issuerURL:      config.ProviderURL,
 		clientID:       config.ClientID,
 		clientSecret:   config.ClientSecret,
-		audience:       config.Audience, // Set audience from config
+		audience:       config.Audience,
 		jwkCache:       mockJWKCache,
 		jwksURL:        config.ProviderURL + "/.well-known/jwks.json",
 		tokenBlacklist: tokenBlacklist,
@@ -1065,7 +974,6 @@ func TestAudienceIntegrationAzureADScenario(t *testing.T) {
 		httpClient:     &http.Client{},
 	}
 
-	// Default audience to clientID if not specified
 	if tOidc.audience == "" {
 		tOidc.audience = tOidc.clientID
 	}
@@ -1118,16 +1026,10 @@ func TestAudienceIntegrationAzureADScenario(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// SECURITY TESTS
-// =============================================================================
-
-// TestAudienceSecurityTokenConfusionAttack tests security against token confusion attacks
+// Token confusion: a token issued for service B must not verify on service A.
 func TestAudienceSecurityTokenConfusionAttack(t *testing.T) {
-	// Create cleanup helper
 	tc := newTestCleanup(t)
 
-	// Generate test keys
 	rsaPrivateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("Failed to generate RSA key: %v", err)
@@ -1154,7 +1056,6 @@ func TestAudienceSecurityTokenConfusionAttack(t *testing.T) {
 	tokenBlacklist := tc.addCache(NewCache())
 	tokenCache := tc.addTokenCache(NewTokenCache())
 
-	// Service A configuration
 	serviceA := &TraefikOidc{
 		issuerURL:      "https://auth.example.com",
 		clientID:       "service-a-client-id",
@@ -1175,7 +1076,7 @@ func TestAudienceSecurityTokenConfusionAttack(t *testing.T) {
 		// Create a token intended for service B
 		serviceBToken, err := createTestJWT(rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 			"iss":   "https://auth.example.com",
-			"aud":   "https://service-b.example.com", // For service B
+			"aud":   "https://service-b.example.com",
 			"exp":   float64(time.Now().Add(1 * time.Hour).Unix()),
 			"iat":   float64(time.Now().Add(-2 * time.Minute).Unix()),
 			"sub":   "attacker@example.com",
@@ -1186,7 +1087,6 @@ func TestAudienceSecurityTokenConfusionAttack(t *testing.T) {
 			t.Fatalf("Failed to create service B token: %v", err)
 		}
 
-		// Try to verify the service B token on service A
 		err = serviceA.VerifyToken(serviceBToken)
 		switch {
 		case err == nil:
@@ -1294,10 +1194,8 @@ func TestAudienceSecurityInjectionAttempts(t *testing.T) {
 
 // TestAudienceWithReplayProtection tests that replay protection works correctly with custom audiences
 func TestAudienceWithReplayProtection(t *testing.T) {
-	// Create cleanup helper
 	tc := newTestCleanup(t)
 
-	// Generate test keys
 	rsaPrivateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("Failed to generate RSA key: %v", err)
@@ -1343,7 +1241,6 @@ func TestAudienceWithReplayProtection(t *testing.T) {
 	fixedJTI := "replay-test-jti-" + generateRandomString(8)
 	customAudience := "https://api.example.com"
 
-	// Set the audience field to match what we expect
 	tOidc.audience = customAudience
 
 	jwt, err := createTestJWT(rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
@@ -1359,7 +1256,6 @@ func TestAudienceWithReplayProtection(t *testing.T) {
 		t.Fatalf("Failed to create JWT: %v", err)
 	}
 
-	// First verification should succeed
 	err = tOidc.VerifyToken(jwt)
 	if err != nil {
 		t.Fatalf("First verification failed: %v", err)
@@ -1373,22 +1269,15 @@ func TestAudienceWithReplayProtection(t *testing.T) {
 	}
 }
 
-// =============================================================================
-// END-TO-END TESTS
-// =============================================================================
-
 // TestAudienceEndToEndScenario tests a complete end-to-end scenario with middleware
 func TestAudienceEndToEndScenario(t *testing.T) {
-	// Create cleanup helper
 	tc := newTestCleanup(t)
 
-	// Create a test next handler
 	nextHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("Authenticated with custom audience"))
 	})
 
-	// Generate test keys
 	rsaPrivateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("Failed to generate RSA key: %v", err)
@@ -1450,7 +1339,6 @@ func TestAudienceEndToEndScenario(t *testing.T) {
 	close(tOidc.initComplete)
 
 	t.Run("End-to-end with correct custom audience", func(t *testing.T) {
-		// Create a valid token with the custom audience
 		validJWT, err := createTestJWT(rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 			"iss":   "https://auth.company.com",
 			"aud":   customAudience,
@@ -1464,12 +1352,10 @@ func TestAudienceEndToEndScenario(t *testing.T) {
 			t.Fatalf("Failed to create valid JWT: %v", err)
 		}
 
-		// Create a request with authenticated session
 		req := httptest.NewRequest("GET", "/protected", nil)
 		req.Header.Set("X-Forwarded-Proto", "https")
 		req.Header.Set("X-Forwarded-Host", "company.com")
 
-		// Create session with token
 		resp := httptest.NewRecorder()
 		session, err := sm.GetSession(req)
 		if err != nil {
@@ -1487,7 +1373,6 @@ func TestAudienceEndToEndScenario(t *testing.T) {
 			t.Fatalf("Failed to save session: %v", err)
 		}
 
-		// Get cookies and add them to a new request
 		cookies := resp.Result().Cookies()
 		req = httptest.NewRequest("GET", "/protected", nil)
 		req.Header.Set("X-Forwarded-Proto", "https")

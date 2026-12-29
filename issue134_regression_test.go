@@ -22,25 +22,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestIssue134_AzureRSAJWKSDistributedCacheNoFloatError reproduces and
-// verifies the fix for issue #134.
-//
-// Symptom (before fix): with a Redis backend wired into UniversalCache,
-// caching the parsed *parsedJWKS triggered:
-//
-//	json: cannot unmarshal number 2251513...
-//	  into Go value of type float64
-//
-// Root cause: under yaegi, json.Marshal of a struct exposes unexported
-// fields with an X-prefixed name. parsedJWKS{ keys map[string]crypto.PublicKey }
-// thus serialized the inner *rsa.PublicKey, whose modulus *big.Int marshals
-// as a JSON number hundreds of digits long. On read, json.Unmarshal into
-// interface{} parses numbers as float64, which cannot represent that range.
-// The user saw the error log on every request even though auth still worked
-// (fallback path rebuilt the keys in memory).
-//
-// Fix: route both *JWKSet and *parsedJWKS through SetLocal/GetLocal — the
-// distributed backend never sees them.
+// A parsed *parsedJWKS must never reach the distributed cache backend: under yaegi json.Marshal
+// exposes its unexported keys, so the RSA modulus becomes a huge JSON number that float64 cannot
+// hold. JWKS and parsed keys use SetLocal/GetLocal (issue #134).
 func TestIssue134_AzureRSAJWKSDistributedCacheNoFloatError(t *testing.T) {
 	mr, err := miniredis.Run()
 	require.NoError(t, err)
@@ -119,10 +103,8 @@ func TestIssue134_AzureRSAJWKSDistributedCacheNoFloatError(t *testing.T) {
 	}
 }
 
-// TestIssue134_StalePoisonedRedisDataIgnored verifies that pre-existing bad
-// data left in Redis under a JWK :parsed key from a prior buggy version is
-// ignored: the local-only fix never reads that key, so no log spam, and the
-// fallback path returns a real *rsa.PublicKey.
+// Poisoned data already in Redis under a :parsed key is never read; the fallback returns a real
+// *rsa.PublicKey.
 func TestIssue134_StalePoisonedRedisDataIgnored(t *testing.T) {
 	mr, err := miniredis.Run()
 	require.NoError(t, err)
@@ -147,9 +129,7 @@ func TestIssue134_StalePoisonedRedisDataIgnored(t *testing.T) {
 	}))
 	defer server.Close()
 
-	// Pre-poison Redis with the kind of payload the old buggy path would have
-	// produced (huge unquoted JSON number for the modulus). With the fix the
-	// JWKCache must not even read this key.
+	// The modulus is a huge unquoted JSON number.
 	poisoned := []byte("\x01" + strings.Replace(
 		`{"Xkeys":{"azure-test-kid":{"N":NUMBER,"E":65537}}}`,
 		"NUMBER", rsaKey.N.String(), 1,
@@ -183,8 +163,7 @@ func TestIssue134_StalePoisonedRedisDataIgnored(t *testing.T) {
 		"poisoned Redis entry must not be touched; got error log: %s", errBuf.String())
 }
 
-// TestIssue134_SetLocalGetLocalSkipBackend verifies the new SetLocal/GetLocal
-// pair never reads or writes the configured backend.
+// SetLocal/GetLocal never touch the backend.
 func TestIssue134_SetLocalGetLocalSkipBackend(t *testing.T) {
 	mr, err := miniredis.Run()
 	require.NoError(t, err)
@@ -230,7 +209,7 @@ func TestIssue134_SetLocalGetLocalSkipBackend(t *testing.T) {
 	assert.False(t, found, "GetLocal must not fall back to backend after local cache cleared")
 }
 
-// big2bytes returns the big-endian byte slice for a positive int.
+// big2bytes returns e as big-endian bytes.
 func big2bytes(e int) []byte {
 	if e <= 0 {
 		return []byte{}
@@ -243,9 +222,7 @@ func big2bytes(e int) []byte {
 	return buf
 }
 
-// samePublicKey reports whether two crypto.PublicKey instances represent the
-// same RSA key, used to confirm cache hits return identical reconstructed
-// keys.
+// samePublicKey reports whether a and b are the same RSA key.
 func samePublicKey(a, b interface{}) bool {
 	ar, ok1 := a.(*rsa.PublicKey)
 	br, ok2 := b.(*rsa.PublicKey)

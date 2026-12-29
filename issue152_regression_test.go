@@ -10,46 +10,12 @@ import (
 	"testing"
 )
 
-// issue152_regression_test.go — regression tests for issue #152.
-//
-// Three provider endpoints — token revocation, OIDC end-session (logout), and
-// RFC 7662 token introspection — were documented Config fields
-// (RevocationURL, OIDCEndSessionURL) or a brand-new one (IntrospectionURL)
-// that operators can set when their IdP omits an endpoint from discovery, or
-// to pin a non-standard one. RevocationURL and OIDCEndSessionURL were dead:
-// Config.Validate() checked them but nothing ever copied them onto the live
-// TraefikOidc fields consumers read, so setting them silently did nothing.
-// IntrospectionURL did not exist at all.
-//
-// The fix adds three unexported write-once fields on TraefikOidc
-// (configRevocationURL, configEndSessionURL, configIntrospectionURL),
-// populated from Config at construction (main.go NewWithContext). The same
-// three values also cold-start-seed the live fields (revocationURL,
-// endSessionURL, introspectionURL) so a discovery failure does not lose an
-// operator override. Inside updateMetadataEndpoints, after the SSRF sanitize
-// pass, the introspection same-host pin, and the issuer pin — but before the
-// metadataMu.Lock() that publishes the live fields — each non-empty config*
-// field overwrites the corresponding metadata.* value, so a manual override
-// wins over discovery on every refresh, not just at construction. An empty
-// override leaves the discovered value alone. Manual overrides deliberately
-// skip validateDiscoveredEndpoint and the introspection same-host pin: they
-// sit at the same trust tier as providerURL itself, already gated by
-// isValidSecureURL at config-validation time.
-//
-// These tests pin: default (no overrides) behavior is unchanged, overrides
-// win over both absent and present discovered values, a cross-host
-// introspection override survives the same-host pin that a discovered
-// cross-host endpoint does not, overrides survive repeated metadata
-// refreshes, NewWithContext wires the three config* fields and cold-start
-// seeds correctly (including when discovery fails outright), the override
-// is honored end-to-end by introspectToken and RevokeTokenWithProvider, the
-// logout URL builder emits the override, and Config.Validate / New enforce
-// the same "invalid configuration" + untyped-nil-handler contract (#151)
-// for a bad IntrospectionURL that the sibling fields already had.
+// RevocationURL, OIDCEndSessionURL and IntrospectionURL are operator overrides: non-empty values
+// win over discovery on every metadata refresh and seed the live fields if discovery fails. They
+// skip validateDiscoveredEndpoint and the introspection same-host pin, because they are trusted
+// like providerURL (issue #152).
 
-// issue152BaseConfig returns a complete, valid Config, following the
-// minimal-valid-config pattern used elsewhere in this package (e.g.
-// issue154BaseConfig in issue154_regression_test.go).
+// issue152BaseConfig returns a valid Config.
 func issue152BaseConfig() *Config {
 	return &Config{
 		ProviderURL:          "https://provider.example.com",
@@ -61,18 +27,14 @@ func issue152BaseConfig() *Config {
 	}
 }
 
-// issue152Endpoints reads the three metadataMu-guarded live endpoint fields
-// under lock, so callers stay race-clean regardless of whether a background
-// discovery goroutine may still touch them.
+// issue152Endpoints reads the three live endpoint fields under metadataMu.
 func issue152Endpoints(oidc *TraefikOidc) (revocation, endSession, introspection string) {
 	oidc.metadataMu.RLock()
 	defer oidc.metadataMu.RUnlock()
 	return oidc.revocationURL, oidc.endSessionURL, oidc.introspectionURL
 }
 
-// TestIssue152DefaultPreservation proves the fix is additive: with no
-// operator overrides, updateMetadataEndpoints behaves exactly as before —
-// discovered values become the live fields and the published snapshot.
+// Without overrides, discovered values are used.
 func TestIssue152DefaultPreservation(t *testing.T) {
 	t.Run("discovered values populate live fields and snapshot", func(t *testing.T) {
 		oidc := &TraefikOidc{
@@ -136,11 +98,8 @@ func TestIssue152DefaultPreservation(t *testing.T) {
 	})
 }
 
-// TestIssue152OverridesWin proves a non-empty config* override always wins
-// over discovery, whether discovery is silent on the endpoint (a) or
-// actively supplies a different value (b), and that a cross-host
-// introspection override survives the same-host pin that a discovered
-// cross-host introspection endpoint does not (c).
+// Overrides win whether discovery omits (a) or supplies (b) the endpoint, and a cross-host
+// introspection override survives the same-host pin (c).
 func TestIssue152OverridesWin(t *testing.T) {
 	overrideRevocation := "https://override.example.com/revoke"
 	overrideEndSession := "https://override.example.com/endsession"
@@ -201,8 +160,7 @@ func TestIssue152OverridesWin(t *testing.T) {
 	})
 
 	t.Run("cross-host introspection: discovered is zeroed, override survives", func(t *testing.T) {
-		// No override: a discovered introspection endpoint on a different host
-		// than providerURL must be zeroed by the same-host pin.
+		// Without an override a cross-host discovered introspection endpoint is dropped.
 		oidc := &TraefikOidc{
 			providerURL: "https://provider.example.com",
 			logger:      NewLogger("error"),
@@ -220,8 +178,7 @@ func TestIssue152OverridesWin(t *testing.T) {
 			t.Fatalf("introspectionURL = %q, want empty: discovered cross-host introspection must be zeroed by the same-host pin", introspection)
 		}
 
-		// Same cross-host discovered value, but now with a cross-host override:
-		// the override must survive because it skips the same-host pin.
+		// The same value as an override survives.
 		oidcWithOverride := &TraefikOidc{
 			providerURL:            "https://provider.example.com",
 			logger:                 NewLogger("error"),
@@ -235,9 +192,7 @@ func TestIssue152OverridesWin(t *testing.T) {
 	})
 }
 
-// TestIssue152RefreshSurvival proves overrides are re-applied inside
-// updateMetadataEndpoints itself, so they survive every metadata refresh —
-// not just the first call after construction.
+// Overrides are re-applied on every metadata refresh.
 func TestIssue152RefreshSurvival(t *testing.T) {
 	overrideRevocation := "https://override.example.com/revoke"
 	overrideEndSession := "https://override.example.com/endsession"
@@ -281,13 +236,8 @@ func TestIssue152RefreshSurvival(t *testing.T) {
 	}
 }
 
-// TestIssue152NewWithContextWiring proves NewWithContext wires
-// Config.RevocationURL / OIDCEndSessionURL / IntrospectionURL onto the three
-// unexported config* fields and cold-start-seeds the live fields from them
-// (main.go, the configRevocationURL/configEndSessionURL/configIntrospectionURL
-// and revocationURL/endSessionURL/introspectionURL initializers), both when
-// discovery succeeds with different values (override must still win) and
-// when discovery fails outright (the cold-start seed must not be lost).
+// NewWithContext populates the config* fields and seeds the live ones, both when discovery
+// succeeds and when it fails.
 func TestIssue152NewWithContextWiring(t *testing.T) {
 	overrideRevocation := "https://override.example.com/revoke"
 	overrideEndSession := "https://override.example.com/endsession"
@@ -336,8 +286,8 @@ func TestIssue152NewWithContextWiring(t *testing.T) {
 
 	t.Run("discovery fails outright, cold-start seed holds", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// A status startup discovery does not retry (#147 retries 404,
-			// 429 and 5xx), so discovery fails at once.
+			// A status startup discovery does not retry (404, 429 and 5xx are retried), so
+			// discovery fails at once.
 			w.WriteHeader(http.StatusBadRequest)
 		}))
 		defer srv.Close()
@@ -364,10 +314,7 @@ func TestIssue152NewWithContextWiring(t *testing.T) {
 	})
 }
 
-// TestIssue152EndToEndIntrospection proves the override is honored one layer
-// up from the field: with a discovery document that omits
-// introspection_endpoint entirely, introspectToken (token_introspection.go)
-// must still reach the manually-configured endpoint and return its result.
+// introspectToken reaches the override when discovery omits introspection_endpoint.
 func TestIssue152EndToEndIntrospection(t *testing.T) {
 	var hits int32
 	var gotToken string
@@ -418,15 +365,8 @@ func TestIssue152EndToEndIntrospection(t *testing.T) {
 	}
 }
 
-// TestIssue152SiblingRevocationAndLogout proves the two dead siblings this
-// issue repaired are wired end-to-end: RevokeTokenWithProvider
-// (token_manager.go) posts to a configRevocationURL override, and the
-// end-session URL BuildLogoutURL (helpers.go) builds from is the
-// configEndSessionURL override. The full handleLogout HTTP handler needs a
-// live SessionManager and an authenticated cookie to reach BuildLogoutURL,
-// which is disproportionate for this fix; instead this asserts the live
-// field wiring plus a direct BuildLogoutURL call with that wired value,
-// which is the same function handleLogout calls.
+// RevokeTokenWithProvider posts to the configRevocationURL override, and BuildLogoutURL builds
+// from the configEndSessionURL override.
 func TestIssue152SiblingRevocationAndLogout(t *testing.T) {
 	t.Run("RevokeTokenWithProvider posts to the override", func(t *testing.T) {
 		var hits int32
@@ -503,12 +443,7 @@ func TestIssue152SiblingRevocationAndLogout(t *testing.T) {
 	})
 }
 
-// TestIssue152ConfigValidation pins Config.Validate's IntrospectionURL check:
-// empty is fine (feature is opt-in), a valid HTTPS URL is fine, plaintext
-// HTTP is fine only for a loopback host (isValidSecureURL's RFC 8252-style
-// allowance, mirrored from the ProviderURL/RevocationURL/OIDCEndSessionURL
-// checks), and anything else — plaintext HTTP to a remote host, or a
-// malformed URL — is rejected with the introspectionURL-specific message.
+// IntrospectionURL: empty or https is valid, http only for loopback; anything else is rejected.
 func TestIssue152ConfigValidation(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -546,12 +481,8 @@ func TestIssue152ConfigValidation(t *testing.T) {
 	}
 }
 
-// TestIssue152InvalidIntrospectionURLNewContract proves an invalid
-// IntrospectionURL is rejected by New() through the same fail-closed,
-// untyped-nil-handler contract issue #151 established for every other
-// Config.Validate failure: a concrete "invalid configuration" error, and h
-// itself must be an untyped nil (not a typed-nil *TraefikOidc boxed into a
-// non-nil http.Handler interface value).
+// An invalid IntrospectionURL makes New() fail with "invalid configuration" and an untyped nil
+// handler.
 func TestIssue152InvalidIntrospectionURLNewContract(t *testing.T) {
 	cfg := issue152BaseConfig()
 	cfg.IntrospectionURL = "http://evil.example.com/x" // plaintext HTTP to a remote host: rejected.

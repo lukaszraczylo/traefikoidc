@@ -2,9 +2,7 @@ package traefikoidc
 
 import "testing"
 
-// FuzzParseBearerJOSEHeader verifies the attacker-controlled JWT header parser
-// never panics on arbitrary input (no slice OOB, no unbounded alloc, no
-// JSON-engine surprise) regardless of token contents.
+// The JOSE header parser must never panic on attacker-controlled input.
 func FuzzParseBearerJOSEHeader(f *testing.F) {
 	seeds := []string{
 		"",
@@ -19,12 +17,11 @@ func FuzzParseBearerJOSEHeader(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, token string) {
-		parseBearerJOSEHeader(token) // must not panic
+		parseBearerJOSEHeader(token)
 	})
 }
 
-// FuzzSanitizeBearerIdentifier verifies the identifier sanitizer never panics on
-// arbitrary strings and always returns either a clean value or a *bearerError.
+// The identifier sanitizer returns a clean value or a *bearerError, never panics.
 func FuzzSanitizeBearerIdentifier(f *testing.F) {
 	seeds := []string{
 		"",

@@ -89,14 +89,14 @@ func TestSessionAccessTokenExpiresAt(t *testing.T) {
 
 		sd.SetAccessToken(tokenA)
 		sd.SetAccessTokenExpiresAt(tokenA, exp)
-		sd.SetAccessToken(tokenA) // unchanged token keeps its expiry
+		sd.SetAccessToken(tokenA)
 		assert.Equal(t, exp, sd.GetAccessTokenExpiresAt())
 
-		sd.SetAccessToken(tokenB) // a different token drops it
+		sd.SetAccessToken(tokenB)
 		assert.Zero(t, sd.GetAccessTokenExpiresAt())
 
 		sd.SetAccessTokenExpiresAt(tokenB, exp)
-		sd.SetAccessToken("") // clearing the token drops it
+		sd.SetAccessToken("")
 		assert.Zero(t, sd.GetAccessTokenExpiresAt())
 	})
 
@@ -128,7 +128,7 @@ func TestSessionAccessTokenExpiresAt(t *testing.T) {
 		sd.SetAccessTokenExpiresAt(tokenA, exp)
 
 		oversized := incompressibleToken(200 * 1024)
-		sd.SetAccessToken(oversized) // too large even after compression: not stored
+		sd.SetAccessToken(oversized)
 		sd.SetAccessTokenExpiresAt(oversized, exp+3600)
 
 		assert.Equal(t, tokenA, sd.GetAccessToken())
@@ -147,7 +147,7 @@ func TestSessionAccessTokenExpiresAt(t *testing.T) {
 		assert.Zero(t, sd.GetAccessTokenExpiresAt())
 
 		sd.SetAccessTokenExpiresAt(tokenA, exp)
-		sd.SetAccessTokenExpiresAt(tokenB, 0) // cannot clear another token's expiry
+		sd.SetAccessTokenExpiresAt(tokenB, 0)
 		assert.Equal(t, exp, sd.GetAccessTokenExpiresAt())
 	})
 }

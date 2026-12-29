@@ -9,20 +9,11 @@ import (
 	"time"
 )
 
-// FIX-13 regression tests.
-//
-// R156 (8640451) treated ANY 400-499 status from the introspection endpoint
-// as a definite statement that the presented token is bad. RFC 7662 s2.2
-// says an inactive/unknown token gets a 200 response with active=false;
-// s2.3 says a 401 means the protected resource's OWN client credentials
-// were rejected. A 4xx from the endpoint therefore means plugin-side
-// misconfiguration (e.g. a rotated client_secret) or throttling (429), not
-// "this token is bad". Only a 200 response with active=false may reject
-// the token; 401/403 must map to "introspection unavailable" and 408/429
-// must be treated as transient, on both the bearer and session paths.
+// Only a 200 introspection response with active=false may reject a token (RFC 7662 2.2). 401/403
+// means the plugin's own credentials failed: introspection unavailable. 408 and 429 are transient.
+// This holds on bearer and session paths.
 
-// introspectionStatusServer returns an httptest.Server that always responds
-// with the given HTTP status and an empty body.
+// introspectionStatusServer answers every request with status and an empty body.
 func introspectionStatusServer(t *testing.T, status int) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -30,8 +21,7 @@ func introspectionStatusServer(t *testing.T, status int) *httptest.Server {
 	}))
 }
 
-// --- Bearer path (introspectOnBearerPath: used after full JWT verification
-// to re-check revocation) ---
+// Bearer path: revocation re-check after JWT verification (introspectOnBearerPath).
 
 func TestIntrospectionStatus_BearerPath_401MapsToUnavailable(t *testing.T) {
 	ts := introspectionStatusServer(t, http.StatusUnauthorized)
@@ -96,8 +86,7 @@ func TestIntrospectionStatus_BearerPath_ActiveFalseStillRejectsToken(t *testing.
 	}
 }
 
-// --- Bearer path opaque-token introspection (FIX-03's
-// buildPrincipalFromOpaqueIntrospection) ---
+// Bearer path: opaque tokens (buildPrincipalFromOpaqueIntrospection).
 
 func TestIntrospectionStatus_BearerOpaque_401MapsToUnavailable(t *testing.T) {
 	ts := introspectionStatusServer(t, http.StatusUnauthorized)
@@ -120,7 +109,7 @@ func TestIntrospectionStatus_BearerOpaque_401MapsToUnavailable(t *testing.T) {
 	}
 }
 
-// --- Session path (validateStandardTokensRS via validateOpaqueToken) ---
+// Session path (validateStandardTokensRS via validateOpaqueToken).
 
 func TestIntrospectionStatus_SessionPath_401FallsThroughNoForcedRefresh(t *testing.T) {
 	ts := introspectionStatusServer(t, http.StatusUnauthorized)
@@ -190,17 +179,8 @@ func TestIntrospectionStatus_SessionPath_429FallsThroughNoForcedRefresh(t *testi
 	}
 }
 
-// TestIntrospectionStatus_SessionPath_401BodyTextNoLongerForcesRefresh
-// guards the FIX-13 minor gap: validateOpaqueToken wraps introspectToken's
-// *HTTPError in a plain error whose message embeds up to 10 KiB of the IdP's
-// own response body (token_introspection.go). validateStandardTokensRS used
-// to classify that error by substring-matching "token is not active",
-// "revoked" or "token has expired" in the message BEFORE reaching the
-// transient/fail-closed branch — so a 401/403/429 whose body happened to
-// contain one of those words (e.g. a client_secret-revoked error from the
-// IdP's OWN client-credential check, RFC 7662 s2.3) still forced a refresh,
-// even though only a 200 response with active=false may reject the token.
-// Fail-on-old: a 401 with "revoked" in the body forces a refresh.
+// The session path must classify by HTTP status, not by error text: the *HTTPError message embeds
+// up to 10 KiB of the IdP body, so a 401 body containing "revoked" must not force a refresh.
 func TestIntrospectionStatus_SessionPath_401BodyTextNoLongerForcesRefresh(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -271,10 +251,7 @@ func TestIntrospectionStatus_SessionPath_ActiveFalseStillForcesRefresh(t *testin
 	}
 }
 
-// TestIntrospectionStatus_SessionPath_500FallsThroughNoForcedRefresh extends
-// the 401/429 coverage above to a 5xx: a transient introspection-endpoint
-// failure must not force a refresh either, only fall through to ID-token
-// validation (same FIX-13 contract, RFC 7662 s2.2).
+// A 5xx does not force a refresh either.
 func TestIntrospectionStatus_SessionPath_500FallsThroughNoForcedRefresh(t *testing.T) {
 	ts := introspectionStatusServer(t, http.StatusInternalServerError)
 	defer ts.Close()
@@ -309,16 +286,9 @@ func TestIntrospectionStatus_SessionPath_500FallsThroughNoForcedRefresh(t *testi
 	}
 }
 
-// TestValidateOpaqueToken_HTTPErrorReturnedUnwrapped guards NEW-01:
-// validateStandardTokensRS classifies validateOpaqueToken's error with a
-// plain type assertion (err.(*HTTPError)), not errors.As, because errors.As
-// panics under yaegi v0.16.1 whenever its target's pointed-to type is
-// interpreted -- and *HTTPError, declared in this plugin, always is. A
-// plain assertion only works if the producer hands back the *HTTPError
-// unwrapped: an interpreted *HTTPError wrapped with fmt.Errorf("...%w", e)
-// cannot be recovered by a manual errors.Unwrap walk under yaegi either
-// (verified this session), so wrapping it here would silently misclassify
-// every 4xx/5xx introspection response under yaegi even without a panic.
+// validateOpaqueToken must return the *HTTPError unwrapped: validateStandardTokensRS uses a plain
+// type assertion, because errors.As panics under yaegi for interpreted types and a wrapped one
+// cannot be recovered by errors.Unwrap there.
 func TestValidateOpaqueToken_HTTPErrorReturnedUnwrapped(t *testing.T) {
 	ts := introspectionStatusServer(t, http.StatusTooManyRequests)
 	defer ts.Close()

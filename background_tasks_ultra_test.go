@@ -9,13 +9,12 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// TestMemoryMonitorComprehensive tests memory monitor edge cases
+// Memory monitor edge cases.
 func TestMemoryMonitorComprehensive(t *testing.T) {
 	t.Run("TriggerGC calls runtime GC", func(t *testing.T) {
 		thresholds := DefaultMemoryAlertThresholds()
 		monitor := NewMemoryMonitor(newNoOpLogger(), thresholds)
 
-		// Should not panic
 		assert.NotPanics(t, func() {
 			monitor.TriggerGC()
 		})
@@ -25,15 +24,13 @@ func TestMemoryMonitorComprehensive(t *testing.T) {
 		thresholds := DefaultMemoryAlertThresholds()
 		monitor := NewMemoryMonitor(newNoOpLogger(), thresholds)
 
-		// Initially should return None (no stats yet)
+		// No sample yet means no pressure.
 		pressure := monitor.GetMemoryPressure()
 		assert.Equal(t, MemoryPressureNone, pressure)
 
-		// Explicitly sample to populate lastStats; GetCurrentStats is now a
-		// cached read and no longer forces a runtime.ReadMemStats.
+		// GetCurrentStats is a cached read, so Refresh samples first.
 		monitor.Refresh()
 
-		// Now should return a valid pressure level
 		pressure = monitor.GetMemoryPressure()
 		assert.NotNil(t, pressure)
 	})
@@ -47,16 +44,13 @@ func TestMemoryMonitorComprehensive(t *testing.T) {
 		thresholds := DefaultMemoryAlertThresholds()
 		monitor := NewMemoryMonitor(newNoOpLogger(), thresholds)
 
-		// Start monitoring should not panic. Interval is clamped to the
-		// minimum (30s); we rely on Refresh() when we need a synchronous
-		// sample instead of waiting for a tick.
+		// The interval is clamped to the 30s minimum; use Refresh for a synchronous sample.
 		assert.NotPanics(t, func() {
 			ctx := context.Background()
 			monitor.StartMonitoring(ctx, 0)
 			monitor.Refresh()
 		})
 
-		// Clean up
 		monitor.StopMonitoring()
 	})
 
@@ -83,17 +77,13 @@ func TestMemoryMonitorComprehensive(t *testing.T) {
 		ResetGlobalMemoryMonitor()
 		defer ResetGlobalMemoryMonitor()
 
-		// Get initial instance
 		GetGlobalMemoryMonitor()
 
-		// Reset
 		ResetGlobalMemoryMonitor()
 
-		// Should be able to get a new instance
 		monitor := GetGlobalMemoryMonitor()
 		assert.NotNil(t, monitor)
 
-		// Clean up
 		monitor.StopMonitoring()
 		ResetGlobalMemoryMonitor()
 	})
@@ -120,8 +110,7 @@ func TestMemoryMonitorComprehensive(t *testing.T) {
 		thresholds := DefaultMemoryAlertThresholds()
 		monitor := NewMemoryMonitor(newNoOpLogger(), thresholds)
 
-		// Refresh forces a synchronous sample; GetCurrentStats is a cached
-		// read, so we sample first to guarantee fresh data.
+		// Refresh first: GetCurrentStats is a cached read.
 		monitor.Refresh()
 		stats := monitor.GetCurrentStats()
 		assert.NotNil(t, stats)
@@ -156,11 +145,9 @@ func TestBackgroundTaskRegistry(t *testing.T) {
 		err := registry.RegisterTask(taskName, task)
 		assert.NoError(t, err)
 
-		// Verify task was registered
 		_, exists := registry.GetTask(taskName)
 		assert.True(t, exists, "task should be registered")
 
-		// Clean up
 		task.Stop()
 	})
 
@@ -179,7 +166,6 @@ func TestBackgroundTaskRegistry(t *testing.T) {
 			mu.Unlock()
 		}
 
-		// First creation should succeed
 		task1, err1 := registry.CreateSingletonTask(
 			taskName,
 			100*time.Millisecond,
@@ -191,8 +177,7 @@ func TestBackgroundTaskRegistry(t *testing.T) {
 		assert.NoError(t, err1)
 		assert.NotNil(t, task1)
 
-		// Second creation should also succeed (idempotent)
-		// Returns same task without error
+		// A second creation returns the existing task without error.
 		task2, err2 := registry.CreateSingletonTask(
 			taskName,
 			100*time.Millisecond,
@@ -204,7 +189,6 @@ func TestBackgroundTaskRegistry(t *testing.T) {
 		assert.NoError(t, err2, "CreateSingletonTask should be idempotent")
 		assert.NotNil(t, task2)
 
-		// Clean up
 		if task1 != nil {
 			task1.Stop()
 		}
@@ -215,10 +199,8 @@ func TestBackgroundTaskRegistry(t *testing.T) {
 		registry := GetGlobalTaskRegistry()
 		defer ResetGlobalTaskRegistry()
 
-		// Initially should be 0 or small number
 		initialCount := registry.GetTaskCount()
 
-		// Create a task
 		task := NewBackgroundTask(
 			"count-test-task",
 			100*time.Millisecond,
@@ -229,11 +211,9 @@ func TestBackgroundTaskRegistry(t *testing.T) {
 		err := registry.RegisterTask("count-test-task", task)
 		assert.NoError(t, err)
 
-		// Count should increase
 		newCount := registry.GetTaskCount()
 		assert.Equal(t, initialCount+1, newCount)
 
-		// Clean up
 		task.Stop()
 	})
 
@@ -242,7 +222,6 @@ func TestBackgroundTaskRegistry(t *testing.T) {
 		registry := GetGlobalTaskRegistry()
 		defer ResetGlobalTaskRegistry()
 
-		// Create multiple tasks
 		for i := 0; i < 3; i++ {
 			taskName := "multi-task-" + string(rune(i+'0'))
 			task := NewBackgroundTask(
@@ -254,13 +233,10 @@ func TestBackgroundTaskRegistry(t *testing.T) {
 			registry.RegisterTask(taskName, task)
 		}
 
-		// Verify tasks were created
 		assert.GreaterOrEqual(t, registry.GetTaskCount(), 3)
 
-		// Stop all tasks
 		registry.StopAllTasks()
 
-		// Verify all tasks are removed
 		taskCount := registry.GetTaskCount()
 		assert.Equal(t, 0, taskCount, "all tasks should be stopped")
 	})
@@ -269,7 +245,6 @@ func TestBackgroundTaskRegistry(t *testing.T) {
 		ResetGlobalTaskRegistry()
 		registry := GetGlobalTaskRegistry()
 
-		// Create a task
 		task := NewBackgroundTask(
 			"reset-test-task",
 			100*time.Millisecond,
@@ -278,10 +253,8 @@ func TestBackgroundTaskRegistry(t *testing.T) {
 		)
 		registry.RegisterTask("reset-test-task", task)
 
-		// Reset
 		ResetGlobalTaskRegistry()
 
-		// Get new registry
 		newRegistry := GetGlobalTaskRegistry()
 		assert.Equal(t, 0, newRegistry.GetTaskCount(), "new registry should be empty")
 	})
@@ -311,16 +284,12 @@ func TestBackgroundTaskLifecycle(t *testing.T) {
 			newNoOpLogger(),
 		)
 
-		// Start task
 		task.Start()
 
-		// Wait for execution
 		time.Sleep(GetTestDuration(100 * time.Millisecond))
 
-		// Stop task
 		task.Stop()
 
-		// Verify it executed
 		mu.Lock()
 		wasExecuted := executed
 		mu.Unlock()
@@ -350,24 +319,18 @@ func TestBackgroundTaskLifecycle(t *testing.T) {
 			newNoOpLogger(),
 		)
 
-		// Start task
 		task.Start()
 
-		// Let it run a few times
 		time.Sleep(GetTestDuration(100 * time.Millisecond))
 
-		// Stop task
 		task.Stop()
 
-		// Record count
 		mu.Lock()
 		countAfterStop := execCount
 		mu.Unlock()
 
-		// Wait more
 		time.Sleep(GetTestDuration(100 * time.Millisecond))
 
-		// Count should not increase
 		mu.Lock()
 		finalCount := execCount
 		mu.Unlock()
@@ -397,18 +360,15 @@ func TestBackgroundTaskLifecycle(t *testing.T) {
 			newNoOpLogger(),
 		)
 
-		// Multiple starts should be safe
 		task.Start()
 		task.Start()
 		task.Start()
 
-		// Wait a bit
 		time.Sleep(GetTestDuration(50 * time.Millisecond))
 
-		// Stop task
 		task.Stop()
 
-		// Should have executed, but only one goroutine
+		// Only one goroutine runs.
 		mu.Lock()
 		count := execCount
 		mu.Unlock()
@@ -427,11 +387,9 @@ func TestBackgroundTaskLifecycle(t *testing.T) {
 			newNoOpLogger(),
 		)
 
-		// Start and stop
 		task.Start()
 		time.Sleep(GetTestDuration(20 * time.Millisecond))
 
-		// Multiple stops should be safe
 		assert.NotPanics(t, func() {
 			task.Stop()
 			task.Stop()
@@ -440,7 +398,6 @@ func TestBackgroundTaskLifecycle(t *testing.T) {
 	})
 }
 
-// TestMemoryMonitorIntegration tests memory monitor integration
 func TestMemoryMonitorIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping memory monitor integration test in short mode")
@@ -456,14 +413,11 @@ func TestMemoryMonitorIntegration(t *testing.T) {
 		monitor := NewMemoryMonitor(newNoOpLogger(), thresholds)
 		defer monitor.StopMonitoring()
 
-		// Start monitoring. The interval is clamped to the minimum (30s) so
-		// the ticker won't fire during the test; drive the sample manually via
-		// Refresh() instead.
+		// The 30s minimum interval keeps the ticker quiet; sample with Refresh.
 		ctx := context.Background()
 		monitor.StartMonitoring(ctx, 0)
 		monitor.Refresh()
 
-		// Get pressure (should be a valid pressure level)
 		pressure := monitor.GetMemoryPressure()
 		assert.Contains(t, []MemoryPressureLevel{
 			MemoryPressureNone,
@@ -473,7 +427,6 @@ func TestMemoryMonitorIntegration(t *testing.T) {
 			MemoryPressureCritical,
 		}, pressure, "pressure should be a valid level")
 
-		// Stop monitoring
 		monitor.StopMonitoring()
 	})
 
@@ -488,7 +441,6 @@ func TestMemoryMonitorIntegration(t *testing.T) {
 	})
 }
 
-// TestMemoryStatsCollection tests memory statistics collection
 func TestMemoryStatsCollection(t *testing.T) {
 	t.Run("GetCurrentStats returns valid data", func(t *testing.T) {
 		thresholds := DefaultMemoryAlertThresholds()
@@ -511,7 +463,6 @@ func TestMemoryStatsCollection(t *testing.T) {
 		monitor.Refresh()
 		stats := monitor.GetCurrentStats()
 
-		// Should calculate and include pressure level
 		assert.NotNil(t, stats.MemoryPressure)
 		assert.Contains(t, []MemoryPressureLevel{
 			MemoryPressureNone,
@@ -526,20 +477,15 @@ func TestMemoryStatsCollection(t *testing.T) {
 		thresholds := DefaultMemoryAlertThresholds()
 		monitor := NewMemoryMonitor(newNoOpLogger(), thresholds)
 
-		// Allocate some memory
-		_ = make([]byte, 1024*1024) // 1MB
+		_ = make([]byte, 1024*1024)
 
-		// Get stats before GC (explicit Refresh so we have a fresh pre-GC
-		// snapshot to compare against, not the constructor baseline).
 		beforeStats := monitor.Refresh()
 
-		// Trigger GC (internally Refresh()es before and after)
+		// TriggerGC refreshes before and after.
 		monitor.TriggerGC()
 
-		// Get stats after GC from cache (TriggerGC already refreshed it)
 		afterStats := monitor.GetCurrentStats()
 
-		// After GC should have different stats
 		assert.NotEqual(t, beforeStats.LastGCTime, afterStats.LastGCTime)
 	})
 }

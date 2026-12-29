@@ -1,12 +1,6 @@
 package traefikoidc
 
-// Shared back-channel-logout test harness for round-regression tests.
-//
-// Moved here for FIX-41: r87LogoutHarness/newR87LogoutHarness/r87BaseClaims
-// were declared inside review_r87_test.go but consumed by
-// review_r172_regression_test.go, so deleting or renaming the declaring file
-// silently broke the consumer. Every review_rNN*_test.go file must depend
-// only on shared helpers like this one, never on another round file.
+// Shared back-channel logout harness.
 
 import (
 	"crypto/ecdsa"
@@ -24,9 +18,8 @@ import (
 	"time"
 )
 
-// r87LogoutHarness builds an ES256 logout token with the exact given claims
-// (so a test can omit or age the exp claim) and posts it to a *TraefikOidc's
-// back-channel-logout endpoint.
+// r87LogoutHarness posts an ES256 logout token with exactly the given claims, so tests can omit or
+// age exp.
 type r87LogoutHarness struct {
 	oidc *TraefikOidc
 	tok  func(map[string]interface{}) string
@@ -74,8 +67,7 @@ func (h *r87LogoutHarness) post(claims map[string]interface{}) int {
 	return rw.Code
 }
 
-// r87BaseClaims returns a valid, unique-per-call logout-token claim set;
-// callers add/delete/age individual claims to drive a specific test case.
+// r87BaseClaims returns a valid logout-token claim set with a unique jti.
 func r87BaseClaims() map[string]interface{} {
 	return map[string]interface{}{
 		"iss": "https://provider.example.com",

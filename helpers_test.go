@@ -5,9 +5,7 @@ import (
 	"testing"
 )
 
-// TestNewUUIDv4 verifies the in-house UUID v4 generator produces RFC 4122
-// compliant identifiers. Locks in the replacement for github.com/google/uuid
-// — a regression here would weaken the CSRF token used in the OIDC flow.
+// newUUIDv4 must produce RFC 4122 v4 identifiers: it backs the OIDC CSRF token.
 func TestNewUUIDv4(t *testing.T) {
 	rfc4122v4 := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 

@@ -1,4 +1,3 @@
-// Package traefikoidc provides OIDC authentication middleware for Traefik
 package traefikoidc
 
 import (
@@ -10,11 +9,9 @@ import (
 	"time"
 )
 
-// TestFileCredentialsStore_SaveLoad tests the file-based credentials store
 func TestFileCredentialsStore_SaveLoad(t *testing.T) {
 	t.Parallel()
 
-	// Create a temp directory for test files
 	tempDir := t.TempDir()
 	basePath := filepath.Join(tempDir, "credentials.json")
 
@@ -37,13 +34,11 @@ func TestFileCredentialsStore_SaveLoad(t *testing.T) {
 	providerURL := "https://auth.example.com"
 
 	t.Run("save and load credentials", func(t *testing.T) {
-		// Save credentials
 		err := store.Save(ctx, providerURL, testCreds)
 		if err != nil {
 			t.Fatalf("Failed to save credentials: %v", err)
 		}
 
-		// Load credentials
 		loaded, err := store.Load(ctx, providerURL)
 		if err != nil {
 			t.Fatalf("Failed to load credentials: %v", err)
@@ -53,7 +48,6 @@ func TestFileCredentialsStore_SaveLoad(t *testing.T) {
 			t.Fatal("Expected credentials but got nil")
 		}
 
-		// Verify fields
 		if loaded.ClientID != testCreds.ClientID {
 			t.Errorf("ClientID mismatch: got %s, want %s", loaded.ClientID, testCreds.ClientID)
 		}
@@ -109,7 +103,6 @@ func TestFileCredentialsStore_SaveLoad(t *testing.T) {
 	})
 
 	t.Run("delete non-existent credentials", func(t *testing.T) {
-		// Should not error
 		err := store.Delete(ctx, "https://nonexistent.example.com")
 		if err != nil {
 			t.Fatalf("Delete should not error for non-existent: %v", err)
@@ -117,7 +110,6 @@ func TestFileCredentialsStore_SaveLoad(t *testing.T) {
 	})
 }
 
-// TestFileCredentialsStore_MultiProvider tests multi-provider support
 func TestFileCredentialsStore_MultiProvider(t *testing.T) {
 	t.Parallel()
 
@@ -140,7 +132,6 @@ func TestFileCredentialsStore_MultiProvider(t *testing.T) {
 		ClientSecret: "secret-2",
 	}
 
-	// Save credentials for both providers
 	if err := store.Save(ctx, provider1, creds1); err != nil {
 		t.Fatalf("Failed to save creds1: %v", err)
 	}
@@ -148,7 +139,6 @@ func TestFileCredentialsStore_MultiProvider(t *testing.T) {
 		t.Fatalf("Failed to save creds2: %v", err)
 	}
 
-	// Load and verify each provider's credentials
 	loaded1, err := store.Load(ctx, provider1)
 	if err != nil {
 		t.Fatalf("Failed to load creds1: %v", err)
@@ -165,7 +155,6 @@ func TestFileCredentialsStore_MultiProvider(t *testing.T) {
 		t.Errorf("Provider 2 ClientID mismatch: got %s", loaded2.ClientID)
 	}
 
-	// Delete one shouldn't affect the other
 	if err := store.Delete(ctx, provider1); err != nil {
 		t.Fatalf("Failed to delete creds1: %v", err)
 	}
@@ -176,7 +165,6 @@ func TestFileCredentialsStore_MultiProvider(t *testing.T) {
 	}
 }
 
-// TestFileCredentialsStore_ConcurrentAccess tests thread safety
 func TestFileCredentialsStore_ConcurrentAccess(t *testing.T) {
 	t.Parallel()
 
@@ -196,7 +184,6 @@ func TestFileCredentialsStore_ConcurrentAccess(t *testing.T) {
 	var wg sync.WaitGroup
 	concurrency := 10
 
-	// Concurrent saves
 	for i := 0; i < concurrency; i++ {
 		wg.Add(1)
 		go func() {
@@ -206,7 +193,6 @@ func TestFileCredentialsStore_ConcurrentAccess(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Concurrent loads
 	for i := 0; i < concurrency; i++ {
 		wg.Add(1)
 		go func() {
@@ -216,7 +202,6 @@ func TestFileCredentialsStore_ConcurrentAccess(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Final verification
 	loaded, err := store.Load(ctx, providerURL)
 	if err != nil {
 		t.Fatalf("Failed to load after concurrent access: %v", err)
@@ -226,7 +211,6 @@ func TestFileCredentialsStore_ConcurrentAccess(t *testing.T) {
 	}
 }
 
-// TestFileCredentialsStore_InvalidInput tests error handling
 func TestFileCredentialsStore_InvalidInput(t *testing.T) {
 	t.Parallel()
 
@@ -261,24 +245,21 @@ func TestFileCredentialsStore_InvalidInput(t *testing.T) {
 	})
 }
 
-// TestFileCredentialsStore_DefaultPath tests default path behavior
+// An empty path gets a default.
 func TestFileCredentialsStore_DefaultPath(t *testing.T) {
 	t.Parallel()
 
 	logger := GetSingletonNoOpLogger()
 	store := NewFileCredentialsStore("", logger)
 
-	// Just verify we can create with empty path and it has a default
 	if store.basePath() == "" {
 		t.Error("Expected default base path")
 	}
 }
 
-// TestRedisCredentialsStore_WithMemoryCache tests Redis store with in-memory cache
 func TestRedisCredentialsStore_WithMemoryCache(t *testing.T) {
 	t.Parallel()
 
-	// Create an in-memory cache for testing
 	cache := NewUniversalCache(UniversalCacheConfig{
 		Type:       CacheTypeGeneral,
 		MaxSize:    100,
@@ -356,7 +337,6 @@ func TestRedisCredentialsStore_WithMemoryCache(t *testing.T) {
 	})
 }
 
-// TestRedisCredentialsStore_TTLFromExpiry tests TTL calculation
 func TestRedisCredentialsStore_TTLFromExpiry(t *testing.T) {
 	t.Parallel()
 
@@ -400,7 +380,6 @@ func TestRedisCredentialsStore_TTLFromExpiry(t *testing.T) {
 	})
 }
 
-// TestRedisCredentialsStore_InvalidInput tests error handling
 func TestRedisCredentialsStore_InvalidInput(t *testing.T) {
 	t.Parallel()
 
@@ -425,7 +404,7 @@ func TestRedisCredentialsStore_InvalidInput(t *testing.T) {
 	})
 }
 
-// TestDCRStorageFactory tests the factory function
+// NewDCRCredentialsStore picks the backend from config.
 func TestDCRStorageFactory(t *testing.T) {
 	t.Parallel()
 
@@ -516,7 +495,7 @@ func TestDCRStorageFactory(t *testing.T) {
 			t.Fatalf("Failed to create store with empty backend: %v", err)
 		}
 
-		// Should default to file (auto without redis)
+		// auto without Redis defaults to the file store.
 		_, ok := store.(*FileCredentialsStore)
 		if !ok {
 			t.Error("Expected FileCredentialsStore for empty backend")
@@ -524,7 +503,6 @@ func TestDCRStorageFactory(t *testing.T) {
 	})
 }
 
-// TestDynamicClientRegistrar_WithStore tests registrar with store
 func TestDynamicClientRegistrar_WithStore(t *testing.T) {
 	t.Parallel()
 
@@ -554,7 +532,6 @@ func TestDynamicClientRegistrar_WithStore(t *testing.T) {
 		t.Error("Expected store to be set")
 	}
 
-	// Test SetStore
 	newStore := NewFileCredentialsStore(filepath.Join(tempDir, "new.json"), logger)
 	registrar.SetStore(newStore)
 
@@ -563,7 +540,6 @@ func TestDynamicClientRegistrar_WithStore(t *testing.T) {
 	}
 }
 
-// TestDynamicClientRegistrar_CredentialsFromStore tests loading from store
 func TestDynamicClientRegistrar_CredentialsFromStore(t *testing.T) {
 	t.Parallel()
 
@@ -575,7 +551,6 @@ func TestDynamicClientRegistrar_CredentialsFromStore(t *testing.T) {
 	providerURL := "https://auth.example.com"
 	ctx := context.Background()
 
-	// Pre-save credentials
 	testCreds := &ClientRegistrationResponse{
 		ClientID:              "pre-saved-client",
 		ClientSecret:          "pre-saved-secret",
@@ -599,7 +574,6 @@ func TestDynamicClientRegistrar_CredentialsFromStore(t *testing.T) {
 		t.Fatalf("Failed to pre-save credentials: %v", err)
 	}
 
-	// Test loading via the internal method
 	loaded, err := registrar.loadCredentialsFromStore(ctx)
 	if err != nil {
 		t.Fatalf("Failed to load from store: %v", err)
@@ -612,7 +586,6 @@ func TestDynamicClientRegistrar_CredentialsFromStore(t *testing.T) {
 	}
 }
 
-// TestFileCredentialsStore_CorruptedFile tests handling of corrupted files
 func TestFileCredentialsStore_CorruptedFile(t *testing.T) {
 	t.Parallel()
 
@@ -624,20 +597,17 @@ func TestFileCredentialsStore_CorruptedFile(t *testing.T) {
 	ctx := context.Background()
 	providerURL := "https://auth.example.com"
 
-	// Write corrupted JSON
 	filePath := store.getFilePath(providerURL)
 	if err := os.WriteFile(filePath, []byte("{corrupted json"), 0600); err != nil {
 		t.Fatalf("Failed to write corrupted file: %v", err)
 	}
 
-	// Should return error for corrupted file
 	_, err := store.Load(ctx, providerURL)
 	if err == nil {
 		t.Error("Expected error for corrupted JSON")
 	}
 }
 
-// TestFileCredentialsStore_DirectoryCreation tests auto directory creation
 func TestFileCredentialsStore_DirectoryCreation(t *testing.T) {
 	t.Parallel()
 

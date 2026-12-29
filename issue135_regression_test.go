@@ -1,19 +1,8 @@
 package traefikoidc
 
-// issue135_regression_test.go — regression tests for RFC 7523 private_key_jwt
-// client authentication (issue #135).
-//
-// These tests guard:
-//   - Correct JWT construction and cryptographic signature for all supported
-//     algorithms (RS*/PS*/ES*).
-//   - Proper validation of alg/key type combinations and empty-kid rejection.
-//   - JTI uniqueness across concurrent calls.
-//   - PEM variant tolerance (PKCS#8, PKCS#1, SEC1).
-//   - Config.Validate() behavior for all private_key_jwt configuration paths.
-//   - buildClientAssertionSignerFromConfig: inline PEM, file-backed PEM, default alg.
-//   - Wire-up in exchangeTokens: assertion fields sent, client_secret absent.
-//   - Wire-up in RevokeTokenWithProvider: assertion fields sent, audience = tokenURL.
-//   - Back-compat: client_secret_post path unchanged when clientAssertion == nil.
+// Tests for RFC 7523 private_key_jwt client authentication (issue #135): assertion signing, config
+// validation, and use at the token and revocation endpoints. client_secret paths are unchanged
+// without an assertion signer.
 
 import (
 	"context"
@@ -41,11 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ── A. Signer unit tests ──────────────────────────────────────────────────────
-
-// TestIssue135_SignerRSAFamily verifies that NewClientAssertionSigner + Sign
-// produces a well-formed, cryptographically valid JWT for every RSA-family
-// algorithm (RS256/RS384/RS512/PS256/PS384/PS512).
+// Every RSA-family algorithm (RS*, PS*) yields a valid signed JWT.
 func TestIssue135_SignerRSAFamily(t *testing.T) {
 	rsaKey := genRSAKey(t, 2048)
 	pemBytes := encodeRSAPKCS8(t, rsaKey)
@@ -81,13 +66,11 @@ func TestIssue135_SignerRSAFamily(t *testing.T) {
 			parts := strings.Split(jwtStr, ".")
 			require.Len(t, parts, 3, "JWT must have three dot-separated parts")
 
-			// Decode and check header.
 			hdr := decodeJSONPart(t, parts[0])
 			assert.Equal(t, tc.alg, hdr["alg"])
 			assert.Equal(t, "JWT", hdr["typ"])
 			assert.Equal(t, kid, hdr["kid"])
 
-			// Decode and check claims.
 			clms := decodeJSONPart(t, parts[1])
 			assert.Equal(t, clientID, clms["iss"])
 			assert.Equal(t, clientID, clms["sub"])
@@ -106,7 +89,6 @@ func TestIssue135_SignerRSAFamily(t *testing.T) {
 			require.True(t, ok, "jti must be a string")
 			assert.Len(t, jti, 32, "jti must be 32-char hex (16 bytes → hex)")
 
-			// Verify cryptographic signature.
 			sigInput := parts[0] + "." + parts[1]
 			digest := tc.hashFn([]byte(sigInput))
 			sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
@@ -125,9 +107,9 @@ func TestIssue135_SignerRSAFamily(t *testing.T) {
 	}
 }
 
-// TestIssue135_SignerECDSAFamily verifies correct JWT production for all
-// ECDSA algorithms (ES256/ES384/ES512) including that the signature is the
-// raw r||s encoding (not ASN.1 DER) and is verifiable with the matching key.
+// ES* signatures are raw r
+//
+// s, not ASN.1 DER.
 func TestIssue135_SignerECDSAFamily(t *testing.T) {
 	cases := []struct {
 		alg    string
@@ -181,9 +163,7 @@ func TestIssue135_SignerECDSAFamily(t *testing.T) {
 	}
 }
 
-// TestIssue135_SignerRejectsAlgKeyMismatch verifies that the signer constructor
-// rejects type mismatches between key type and algorithm, unknown algorithms,
-// and an empty kid.
+// The signer rejects alg/key type mismatches, unknown algorithms and an empty kid.
 func TestIssue135_SignerRejectsAlgKeyMismatch(t *testing.T) {
 	rsaKey := genRSAKey(t, 2048)
 	rsaPEM := encodeRSAPKCS8(t, rsaKey)
@@ -239,8 +219,7 @@ func TestIssue135_SignerRejectsAlgKeyMismatch(t *testing.T) {
 	}
 }
 
-// TestIssue135_SignerJTIUniqueness signs 50 assertions with the same signer
-// and asserts all jti values are distinct. Guards against broken entropy reuse.
+// jti values are unique.
 func TestIssue135_SignerJTIUniqueness(t *testing.T) {
 	rsaKey := genRSAKey(t, 2048)
 	pemBytes := encodeRSAPKCS8(t, rsaKey)
@@ -263,9 +242,7 @@ func TestIssue135_SignerJTIUniqueness(t *testing.T) {
 	}
 }
 
-// TestIssue135_SignerPEMVariants confirms that all PEM block types understood
-// by NewClientAssertionSigner are parsed correctly: PKCS#8 ("PRIVATE KEY"),
-// PKCS#1 ("RSA PRIVATE KEY"), and SEC1 ("EC PRIVATE KEY").
+// PKCS#8, PKCS#1 and SEC1 PEM blocks all parse.
 func TestIssue135_SignerPEMVariants(t *testing.T) {
 	rsaKey := genRSAKey(t, 2048)
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -309,15 +286,11 @@ func TestIssue135_SignerPEMVariants(t *testing.T) {
 	})
 }
 
-// ── B. Config validation ──────────────────────────────────────────────────────
-
-// TestIssue135_ConfigValidation table-drives Config.Validate() for every
-// client-authentication-related validation branch.
+// Every client-authentication branch of Config.Validate().
 func TestIssue135_ConfigValidation(t *testing.T) {
 	rsaKey := genRSAKey(t, 2048)
 	validPEM := string(encodeRSAPKCS8(t, rsaKey))
 
-	// baseConfig returns the minimum valid config, modified per test case.
 	base := func() *Config {
 		return &Config{
 			ProviderURL:          "https://idp.example.com",
@@ -429,8 +402,7 @@ func TestIssue135_ConfigValidation(t *testing.T) {
 	}
 }
 
-// TestIssue135_ConfigKeyPathLoadsFile verifies that buildClientAssertionSignerFromConfig
-// reads the PEM key from disk when ClientAssertionKeyPath is set.
+// ClientAssertionKeyPath loads the key from disk.
 func TestIssue135_ConfigKeyPathLoadsFile(t *testing.T) {
 	rsaKey := genRSAKey(t, 2048)
 	pemBytes := encodeRSAPKCS8(t, rsaKey)
@@ -450,18 +422,13 @@ func TestIssue135_ConfigKeyPathLoadsFile(t *testing.T) {
 	require.NoError(t, err, "should load signer from key file")
 	require.NotNil(t, signer)
 
-	// Confirm signer produces a valid JWT.
 	jwtStr, err := signer.Sign("https://example.com/token", "client-from-file")
 	require.NoError(t, err)
 	parts := strings.Split(jwtStr, ".")
 	require.Len(t, parts, 3, "should produce a 3-part JWT")
 }
 
-// ── C. Wire-up — exchangeTokens ───────────────────────────────────────────────
-
-// TestIssue135_AuthCodeExchangeUsesAssertion confirms that exchangeTokens sends
-// client_assertion + client_assertion_type instead of client_secret when a
-// ClientAssertionSigner is configured, and that the assertion JWT is valid.
+// Code exchange sends client_assertion and client_assertion_type instead of client_secret.
 func TestIssue135_AuthCodeExchangeUsesAssertion(t *testing.T) {
 	rsaKey := genRSAKey(t, 2048)
 	pemBytes := encodeRSAPKCS8(t, rsaKey)
@@ -472,7 +439,6 @@ func TestIssue135_AuthCodeExchangeUsesAssertion(t *testing.T) {
 		_, _ = r.Body.Read(body)
 		capturedBody = body
 		w.Header().Set("Content-Type", "application/json")
-		// Return a minimal token response so exchangeTokens doesn't error.
 		_ = json.NewEncoder(w).Encode(TokenResponse{
 			AccessToken:  "at",
 			IDToken:      "it",
@@ -509,7 +475,6 @@ func TestIssue135_AuthCodeExchangeUsesAssertion(t *testing.T) {
 	assert.Equal(t, "code-x", form.Get("code"))
 	assert.Equal(t, "authorization_code", form.Get("grant_type"))
 
-	// Verify assertion JWT: header, claims, signature.
 	parts := strings.Split(assertionJWT, ".")
 	require.Len(t, parts, 3)
 
@@ -522,7 +487,6 @@ func TestIssue135_AuthCodeExchangeUsesAssertion(t *testing.T) {
 	assert.Equal(t, server.URL, clms["aud"],
 		"audience must be the tokenURL (RFC 7523 §3)")
 
-	// Verify signature with RSA public key.
 	sigInput := parts[0] + "." + parts[1]
 	digest := sha256SumBytes([]byte(sigInput))
 	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
@@ -530,8 +494,7 @@ func TestIssue135_AuthCodeExchangeUsesAssertion(t *testing.T) {
 	assert.NoError(t, rsa.VerifyPKCS1v15(&rsaKey.PublicKey, crypto.SHA256, digest, sigBytes))
 }
 
-// TestIssue135_RefreshTokenUsesAssertion verifies that the refresh_token grant
-// type also sends client_assertion and the correct form fields.
+// The refresh_token grant sends client_assertion too.
 func TestIssue135_RefreshTokenUsesAssertion(t *testing.T) {
 	rsaKey := genRSAKey(t, 2048)
 	pemBytes := encodeRSAPKCS8(t, rsaKey)
@@ -571,8 +534,7 @@ func TestIssue135_RefreshTokenUsesAssertion(t *testing.T) {
 	assert.Empty(t, capturedForm.Get("client_secret"))
 }
 
-// TestIssue135_BackcompatClientSecretPath confirms that exchangeTokens sends
-// client_secret and does NOT send client_assertion when clientAssertion is nil.
+// Without a signer, client_secret is sent and client_assertion is not.
 func TestIssue135_BackcompatClientSecretPath(t *testing.T) {
 	var capturedForm url.Values
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -607,10 +569,8 @@ func TestIssue135_BackcompatClientSecretPath(t *testing.T) {
 		"client_assertion_type must NOT be present on the classic path")
 }
 
-// TestIssue135_ClientSecretBasicAuth verifies that when clientAuthMethod is
-// "client_secret_basic", exchangeTokens sends an HTTP Basic Authorization
-// header carrying url-encoded client_id:client_secret per RFC 6749 §2.3.1,
-// and that neither client_id nor client_secret appears in the form body.
+// client_secret_basic sends url-encoded credentials in the Authorization header only (RFC 6749
+// 2.3.1).
 func TestIssue135_ClientSecretBasicAuth(t *testing.T) {
 	var capturedAuth string
 	var capturedForm url.Values
@@ -654,10 +614,7 @@ func TestIssue135_ClientSecretBasicAuth(t *testing.T) {
 		"client_assertion must NOT be present on the basic-auth path")
 }
 
-// TestIssue135_ClientSecretBasicURLEncodesReservedChars verifies that
-// credentials containing reserved characters (`:`, `+`, `/`, etc.) are
-// form-urlencoded before base64 per RFC 6749 §2.3.1, so the receiving
-// authorization server can decode them deterministically.
+// Reserved characters are form-urlencoded before base64 (RFC 6749 2.3.1).
 func TestIssue135_ClientSecretBasicURLEncodesReservedChars(t *testing.T) {
 	var capturedAuth string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -693,8 +650,7 @@ func TestIssue135_ClientSecretBasicURLEncodesReservedChars(t *testing.T) {
 		"both halves must be form-urlencoded before the base64 step")
 }
 
-// TestIssue135_ClientSecretBasicRevocation verifies that the revocation path
-// honors client_secret_basic identically to the token path.
+// Revocation honors client_secret_basic too.
 func TestIssue135_ClientSecretBasicRevocation(t *testing.T) {
 	var capturedAuth string
 	var capturedForm url.Values
@@ -731,11 +687,7 @@ func TestIssue135_ClientSecretBasicRevocation(t *testing.T) {
 		"client_secret must NOT be in body on Basic-auth revocation")
 }
 
-// ── D. Wire-up — RevokeTokenWithProvider ────────────────────────────────────
-
-// TestIssue135_RevocationUsesAssertion verifies that RevokeTokenWithProvider
-// sends client_assertion (not client_secret), and that the assertion's audience
-// is the tokenURL, not the revocationURL (per RFC 7523 §3).
+// Revocation sends client_assertion with audience tokenURL, not revocationURL (RFC 7523 3).
 func TestIssue135_RevocationUsesAssertion(t *testing.T) {
 	rsaKey := genRSAKey(t, 2048)
 	pemBytes := encodeRSAPKCS8(t, rsaKey)
@@ -746,7 +698,7 @@ func TestIssue135_RevocationUsesAssertion(t *testing.T) {
 	)
 
 	var capturedForm url.Values
-	// Revocation endpoint — deliberate separate URL to confirm audience != revocationURL.
+	// A separate URL shows the audience is not revocationURL.
 	revokeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.NoError(t, r.ParseForm())
 		capturedForm = r.Form
@@ -763,7 +715,7 @@ func TestIssue135_RevocationUsesAssertion(t *testing.T) {
 		httpClient:      revokeServer.Client(),
 		logger:          GetSingletonNoOpLogger(),
 	}
-	// tokenURL drives assertion audience; revocationURL is where the POST goes.
+	// tokenURL is the assertion audience, revocationURL the POST target.
 	oidc.tokenURL = tokenEndpoint
 	oidc.revocationURL = revokeServer.URL
 
@@ -777,14 +729,12 @@ func TestIssue135_RevocationUsesAssertion(t *testing.T) {
 	assert.Empty(t, capturedForm.Get("client_secret"),
 		"client_secret must not appear in revocation request with assertion")
 
-	// Verify the assertion audience is tokenURL (not revocationURL).
 	parts := strings.Split(assertionJWT, ".")
 	require.Len(t, parts, 3)
 	clms := decodeJSONPart(t, parts[1])
 	assert.Equal(t, tokenEndpoint, clms["aud"],
 		"assertion audience must be tokenURL, not revocationURL")
 
-	// Sanity-check cryptographic validity.
 	sigInput := parts[0] + "." + parts[1]
 	digest := sha256SumBytes([]byte(sigInput))
 	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
@@ -792,10 +742,7 @@ func TestIssue135_RevocationUsesAssertion(t *testing.T) {
 	assert.NoError(t, rsa.VerifyPKCS1v15(&rsaKey.PublicKey, crypto.SHA256, digest, sigBytes))
 }
 
-// ── E. End-to-end via buildClientAssertionSignerFromConfig ───────────────────
-
-// TestIssue135_BuildSignerFromInlineConfig confirms that the full config→signer
-// pipeline works for an ES256 key specified inline in the Config struct.
+// An inline ES256 key works end to end from Config.
 func TestIssue135_BuildSignerFromInlineConfig(t *testing.T) {
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -822,7 +769,6 @@ func TestIssue135_BuildSignerFromInlineConfig(t *testing.T) {
 	assert.Equal(t, "ES256", hdr["alg"])
 	assert.Equal(t, "inline-ec-kid", hdr["kid"])
 
-	// Verify the EC signature.
 	byteLen := (elliptic.P256().Params().BitSize + 7) / 8
 	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
 	require.NoError(t, err)
@@ -835,8 +781,7 @@ func TestIssue135_BuildSignerFromInlineConfig(t *testing.T) {
 	assert.True(t, ecdsa.Verify(&ecKey.PublicKey, digest, r, s))
 }
 
-// TestIssue135_BuildSignerDefaultsToRS256 verifies that an empty
-// ClientAssertionAlg defaults to RS256.
+// An empty ClientAssertionAlg defaults to RS256.
 func TestIssue135_BuildSignerDefaultsToRS256(t *testing.T) {
 	rsaKey := genRSAKey(t, 2048)
 	pemBytes := encodeRSAPKCS8(t, rsaKey)
@@ -860,9 +805,6 @@ func TestIssue135_BuildSignerDefaultsToRS256(t *testing.T) {
 	assert.Equal(t, "RS256", hdr["alg"], "empty alg must default to RS256")
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-// genRSAKey generates an RSA key of the given bit size, failing the test on error.
 func genRSAKey(t *testing.T, bits int) *rsa.PrivateKey {
 	t.Helper()
 	k, err := rsa.GenerateKey(rand.Reader, bits)
@@ -870,7 +812,6 @@ func genRSAKey(t *testing.T, bits int) *rsa.PrivateKey {
 	return k
 }
 
-// encodeRSAPKCS8 marshals an RSA key as PKCS#8 PEM ("PRIVATE KEY").
 func encodeRSAPKCS8(t *testing.T, key *rsa.PrivateKey) []byte {
 	t.Helper()
 	der, err := x509.MarshalPKCS8PrivateKey(key)
@@ -878,7 +819,6 @@ func encodeRSAPKCS8(t *testing.T, key *rsa.PrivateKey) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
 }
 
-// encodeECPKCS8 marshals an EC key as PKCS#8 PEM ("PRIVATE KEY").
 func encodeECPKCS8(t *testing.T, key *ecdsa.PrivateKey) []byte {
 	t.Helper()
 	der, err := x509.MarshalPKCS8PrivateKey(key)
@@ -886,7 +826,6 @@ func encodeECPKCS8(t *testing.T, key *ecdsa.PrivateKey) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
 }
 
-// decodeJSONPart base64url-decodes a JWT part and parses it as a JSON object.
 func decodeJSONPart(t *testing.T, b64url string) map[string]any {
 	t.Helper()
 	raw, err := base64.RawURLEncoding.DecodeString(b64url)
@@ -896,14 +835,12 @@ func decodeJSONPart(t *testing.T, b64url string) map[string]any {
 	return m
 }
 
-// sha256SumBytes returns the SHA-256 digest of b as a byte slice.
 func sha256SumBytes(b []byte) []byte {
 	h := sha256.Sum256(b)
 	return h[:]
 }
 
-// assertValidRSAJWT signs a JWT with signer and verifies the RS256 signature
-// against the given RSA public key. Used by PEM variant tests.
+// assertValidRSAJWT signs with signer and verifies the RS256 signature.
 func assertValidRSAJWT(t *testing.T, key *rsa.PrivateKey, signer *ClientAssertionSigner, alg string) {
 	t.Helper()
 	jwtStr, err := signer.Sign("https://example.com/token", "pem-client")

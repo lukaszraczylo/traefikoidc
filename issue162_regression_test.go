@@ -9,10 +9,8 @@ import (
 	"time"
 )
 
-// Issue #162: the SSE/WebSocket bypass forwarded only X-Forwarded-User, not
-// the operator-configured `headers`. Backends that authenticate the proxy
-// with a shared-secret header (Frigate proxy auth) answered 401 on /ws while
-// normal requests, which go through forwardAuthorized, kept working.
+// The SSE/WebSocket bypass must forward the configured headers, not only X-Forwarded-User:
+// backends that check a shared-secret header otherwise answer 401 on /ws (issue #162).
 
 func issue162Templates(t *testing.T, headers map[string]string) map[string]*template.Template {
 	t.Helper()
@@ -28,8 +26,8 @@ func issue162Templates(t *testing.T, headers map[string]string) map[string]*temp
 	return out
 }
 
-// issue162Request builds a request carrying a saved authenticated session.
-// idClaims and accessClaims are optional; nil leaves that token unset.
+// issue162Request returns a request with a saved authenticated session; nil claims leave that
+// token unset.
 func issue162Request(t *testing.T, sm *SessionManager, idClaims, accessClaims map[string]interface{}) *http.Request {
 	t.Helper()
 	setupReq := httptest.NewRequest(http.MethodGet, "https://app.example.com/ws", nil)
@@ -145,8 +143,8 @@ func TestIssue162_StreamingBypassForwardsHeaderTemplates(t *testing.T) {
 	}
 }
 
-// Opaque-ID-token providers: normal requests render templates from
-// access-token claims when the session has no ID token, so the bypass must too.
+// Without an ID token (opaque ID token providers), bypass templates fall back to access-token
+// claims like normal requests.
 func TestIssue162_StreamingBypassTemplatesFallBackToAccessTokenClaims(t *testing.T) {
 	sm := issue162SessionManager(t)
 	var seen http.Header
@@ -190,9 +188,8 @@ func TestIssue162_StreamingBypassRejectsUnauthenticatedWithoutTemplates(t *testi
 	}
 }
 
-// Now that the bypass forwards proxy credentials (#162), it must honor
-// IdP-initiated logout like the normal path does; otherwise a logged-out
-// cookie keeps opening WebSocket/SSE with the shared secret attached.
+// The bypass forwards proxy credentials, so it must honor IdP-initiated logout like the normal
+// path.
 func TestIssue162_StreamingBypassRejectsIdPLoggedOutSession(t *testing.T) {
 	idClaims := map[string]interface{}{
 		"sid": "sess-162",

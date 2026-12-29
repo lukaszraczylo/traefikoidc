@@ -8,23 +8,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestOIDCProviderHTTPClientConfigUnit tests OIDCProviderHTTPClientConfig function
 func TestOIDCProviderHTTPClientConfigUnit(t *testing.T) {
 	config := OIDCProviderHTTPClientConfig()
 
-	// Verify OIDC-specific settings
 	assert.Equal(t, 15*time.Second, config.Timeout, "OIDC provider should have 15s timeout")
 	assert.Equal(t, 100, config.MaxIdleConns, "OIDC provider should have 100 max idle conns")
 	assert.Equal(t, 25, config.MaxIdleConnsPerHost, "OIDC provider should have 25 max idle conns per host")
 	assert.Equal(t, 50, config.MaxConnsPerHost, "OIDC provider should have 50 max conns per host")
 	assert.Equal(t, 90*time.Second, config.IdleConnTimeout, "OIDC provider should have 90s idle conn timeout")
-	// UseCookieJar must stay false (FIX-12): this config feeds the shared
-	// pooled client, and a jar there would leak one user's IdP cookies to
-	// every other user of the same pooled instance.
+	// UseCookieJar must stay false: this config feeds the shared pooled client, and a jar there
+	// would leak one user's IdP cookies to others.
 	assert.False(t, config.UseCookieJar, "OIDC provider pooled client must not have a shared cookie jar")
 }
 
-// TestCreateDefaultClientUnit tests CreateDefaultClient function
 func TestCreateDefaultClientUnit(t *testing.T) {
 	factory := NewHTTPClientFactory()
 	client := factory.CreateDefaultClient()
@@ -34,20 +30,17 @@ func TestCreateDefaultClientUnit(t *testing.T) {
 	assert.Equal(t, 10*time.Second, client.Timeout, "default client should have 10s timeout")
 }
 
-// TestCreateTokenClientUnit tests CreateTokenClient function
 func TestCreateTokenClientUnit(t *testing.T) {
 	factory := NewHTTPClientFactory()
 	client := factory.CreateTokenClient()
 
 	require.NotNil(t, client)
 	assert.NotNil(t, client.Transport, "client should have transport")
-	// No jar (FIX-12): TokenHTTPClientConfig's UseCookieJar stays false so
-	// a client built from it never carries cross-request cookie state.
+	// No jar: a token client must not carry cookies across requests.
 	assert.Nil(t, client.Jar, "token client must not have a cookie jar")
 	assert.Equal(t, 10*time.Second, client.Timeout, "token client should have 10s timeout")
 }
 
-// TestCreateHTTPClientWithConfigUnit tests CreateHTTPClientWithConfig function
 func TestCreateHTTPClientWithConfigUnit(t *testing.T) {
 	config := HTTPClientConfig{
 		Timeout:             5 * time.Second,
@@ -63,7 +56,6 @@ func TestCreateHTTPClientWithConfigUnit(t *testing.T) {
 	assert.NotNil(t, client.Jar, "client should have cookie jar when configured")
 }
 
-// TestHTTPClientFactoryCreateHTTPClientValidation tests validation in CreateHTTPClient
 func TestHTTPClientFactoryCreateHTTPClientValidation(t *testing.T) {
 	factory := NewHTTPClientFactory()
 
@@ -75,7 +67,6 @@ func TestHTTPClientFactoryCreateHTTPClientValidation(t *testing.T) {
 		client := factory.CreateHTTPClient(config)
 
 		require.NotNil(t, client)
-		// Verify defaults were applied
 		assert.Equal(t, 30*time.Second, client.Timeout)
 	})
 
@@ -104,12 +95,10 @@ func TestHTTPClientFactoryCreateHTTPClientValidation(t *testing.T) {
 		client := factory.CreateHTTPClient(config)
 
 		require.NotNil(t, client)
-		// Should get default due to validation failure
 		assert.Equal(t, 30*time.Second, client.Timeout)
 	})
 }
 
-// TestHTTPClientFactoryValidateHTTPClientConfig tests ValidateHTTPClientConfig
 func TestHTTPClientFactoryValidateHTTPClientConfig(t *testing.T) {
 	factory := NewHTTPClientFactory()
 

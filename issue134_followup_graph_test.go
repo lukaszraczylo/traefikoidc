@@ -22,15 +22,10 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// signGraphStyleAccessToken builds a JWT in Microsoft's Graph proprietary
-// nonce-header form: bytes that get signed contain the SHA256 hash of the
-// nonce, while the wire token ships the original nonce. A standard JWS
-// verifier always rejects these with `crypto/rsa: verification error`, which
-// is why Microsoft documents Graph access tokens as opaque to client apps:
-//
-//	https://learn.microsoft.com/en-us/entra/identity-platform/access-tokens
-//	"you can't validate tokens for Microsoft Graph according to these rules
-//	 due to their proprietary format"
+// signGraphStyleAccessToken builds a JWT in Microsoft Graph's proprietary form: the signature
+// covers the SHA256 of the nonce header while the wire token carries the original nonce, so a
+// standard verifier rejects it. See
+// https://learn.microsoft.com/en-us/entra/identity-platform/access-tokens
 func signGraphStyleAccessToken(t *testing.T, key *rsa.PrivateKey, kid, originalNonce string, claims map[string]any) string {
 	t.Helper()
 
@@ -68,9 +63,7 @@ func signGraphStyleAccessToken(t *testing.T, key *rsa.PrivateKey, kid, originalN
 	return wireHeaderB64 + "." + claimsB64 + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
-// newAzureFollowupOIDC produces a TraefikOidc instance wired for an Azure
-// AD tenant with a captured error log buffer. Used by the issue #134 followup
-// tests to assert log behavior during validateAzureTokens flows.
+// newAzureFollowupOIDC wires an Azure AD TraefikOidc with a captured error log.
 func newAzureFollowupOIDC(t *testing.T, jwks *JWKSet) (*TraefikOidc, *bytes.Buffer) {
 	t.Helper()
 	tc := newTestCleanup(t)
@@ -104,10 +97,8 @@ func newAzureFollowupOIDC(t *testing.T, jwks *JWKSet) (*TraefikOidc, *bytes.Buff
 	return oidc, errBuf
 }
 
-// authedSessionWithTokens returns a SessionData populated with the supplied
-// access and ID tokens, marked authenticated and recently created. The
-// SessionManager carries a real ChunkManager so that GetAccessToken /
-// GetIDToken / GetRefreshToken behave like the production code path.
+// authedSessionWithTokens returns an authenticated session with the given tokens. It carries a
+// real ChunkManager, so token getters behave as in production.
 func authedSessionWithTokens(t *testing.T, accessToken, idToken string) *SessionData {
 	t.Helper()
 
@@ -141,13 +132,8 @@ func authedSessionWithTokens(t *testing.T, accessToken, idToken string) *Session
 	return sd
 }
 
-// TestIssue134_Followup_GraphAccessTokenReproducesUsersError sanity-checks
-// that our crafted Graph-style token reproduces the exact rsa error string
-// quoted on the issue thread (dada-engineer 2026-05-08, friek 2026-05-11).
-//
-// Sanity test: must always pass, regardless of the issue #134 followup fix.
-// It exists so a future contributor does not accidentally weaken the
-// reproducer and assume the followup fix is no longer needed.
+// Sanity check: the crafted token reproduces the rsa verification error from issue #134. It must
+// always pass, so the reproducer is not weakened.
 func TestIssue134_Followup_GraphAccessTokenReproducesUsersError(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -172,24 +158,8 @@ func TestIssue134_Followup_GraphAccessTokenReproducesUsersError(t *testing.T) {
 		"reproducer must emit the exact error string reported on issue #134")
 }
 
-// TestIssue134_Followup_ValidateAzureTokensSkipsGraphAccessToken is the
-// failing-then-passing test for the followup fix.
-//
-// Symptom (before fix): validateAzureTokens calls verifyToken on every
-// JWT-shaped access token. For Microsoft Graph access tokens (the default
-// when no custom resource is registered), verification always fails with
-// `crypto/rsa: verification error`, generating two error log lines per
-// request:
-//
-//	UNKNOWN token verification failed: signature verification failed:
-//	  crypto/rsa: verification error
-//	DIAGNOSTIC: Signature verification failed for kid=<kid>, alg=RS256:
-//	  crypto/rsa: verification error
-//
-// Microsoft's own documentation tells client apps not to validate Graph
-// access tokens. The fix matches that guidance: when an Azure access token
-// carries Microsoft's proprietary `nonce` JWT header, treat it as opaque
-// (skip JWT verification, fall through to ID token validation).
+// An Azure access token with the proprietary nonce header (Graph) must be treated as opaque: skip
+// JWT verification, fall back to the ID token, log no errors.
 func TestIssue134_Followup_ValidateAzureTokensSkipsGraphAccessToken(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -250,9 +220,7 @@ func TestIssue134_Followup_ValidateAzureTokensSkipsGraphAccessToken(t *testing.T
 	assert.False(t, expired, "valid ID token must not be reported as expired")
 }
 
-// TestIssue134_Followup_IsUnverifiableAzureAccessToken_Detection covers the
-// classifier added by the followup fix. Pure-function unit test for the
-// Microsoft proprietary marker we rely on (nonce in JWT header).
+// Classifier for the nonce JWT header.
 func TestIssue134_Followup_IsUnverifiableAzureAccessToken_Detection(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -297,10 +265,7 @@ func TestIssue134_Followup_IsUnverifiableAzureAccessToken_Detection(t *testing.T
 	}
 }
 
-// TestIssue134_Followup_StandardAzureAccessTokenStillVerifies guards against
-// regression in the happy path: an access token issued for our own clientID
-// (custom Azure-registered API) — no proprietary nonce header, signed normally
-// — must still flow through the standard verification path and authenticate.
+// A normally signed access token for our own API (no nonce header) is still verified.
 func TestIssue134_Followup_StandardAzureAccessTokenStillVerifies(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -316,7 +281,7 @@ func TestIssue134_Followup_StandardAzureAccessTokenStillVerifies(t *testing.T) {
 	now := time.Now()
 	exp := now.Add(time.Hour).Unix()
 
-	// Custom-resource access token: aud points to the app, no nonce header.
+	// aud is the app, no nonce header.
 	accessToken, err := createTestJWT(rsaKey, "RS256", kid, map[string]any{
 		"iss": "https://login.microsoftonline.com/tenant-id/v2.0",
 		"aud": "test-client-id",
@@ -355,10 +320,7 @@ func TestIssue134_Followup_StandardAzureAccessTokenStillVerifies(t *testing.T) {
 		"standard Azure token must not produce signature errors")
 }
 
-// TestIssue134_Followup_GraphAccessTokenWithoutIDToken covers the edge where
-// the session has only a Graph access token (no ID token). The classifier must
-// preserve the existing "treat as opaque" semantics for backward compatibility:
-// authenticated=true even when there is no ID token to verify.
+// A Graph access token with no ID token stays authenticated (opaque).
 func TestIssue134_Followup_GraphAccessTokenWithoutIDToken(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -392,17 +354,8 @@ func TestIssue134_Followup_GraphAccessTokenWithoutIDToken(t *testing.T) {
 	assert.NotContains(t, errBuf.String(), "crypto/rsa: verification error")
 }
 
-// TestIssue134_Followup_ConfusedDeputyAttackDoesNotBypassVerification proves
-// the classifier is not a security regression. An attacker who forges a JWT
-// with a `nonce` JWT header (Microsoft's proprietary marker) but a payload
-// claiming `aud=our-clientID` should NOT gain authenticated status simply by
-// triggering the "treat as opaque" branch.
-//
-// This is the confused-deputy guardrail Microsoft warns about
-// (https://cwe.mitre.org/data/definitions/441.html): we treat the access token
-// as opaque, which means we DO NOT authorize from it — authorization comes
-// only from a separately verifiable ID token.  An attacker without a valid ID
-// token must not be authenticated.
+// A forged JWT with a nonce header and aud = our clientID must not authenticate: an opaque access
+// token authorizes nothing without a verifiable ID token.
 func TestIssue134_Followup_ConfusedDeputyAttackDoesNotBypassVerification(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -417,8 +370,7 @@ func TestIssue134_Followup_ConfusedDeputyAttackDoesNotBypassVerification(t *test
 	}
 	jwks := &JWKSet{Keys: []JWK{jwk}}
 
-	// Forged: attacker uses their OWN key, sets aud = our clientID, plants a
-	// `nonce` header to trip the opaque-detection path.
+	// Forged with the attacker's key, with a nonce header.
 	forgedAccessToken := signGraphStyleAccessToken(t, attackerKey, kid, "attacker-nonce", map[string]any{
 		"iss": "https://login.microsoftonline.com/tenant-id/v2.0",
 		"aud": "test-client-id",
@@ -428,8 +380,7 @@ func TestIssue134_Followup_ConfusedDeputyAttackDoesNotBypassVerification(t *test
 		"scp": "admin",
 	})
 
-	// Forged ID token signed with the attacker's key — must fail verification
-	// against the tenant JWKS.
+	// Forged ID token must fail against the tenant JWKS.
 	forgedIDToken, err := createTestJWT(attackerKey, "RS256", kid, map[string]any{
 		"iss":   "https://login.microsoftonline.com/tenant-id/v2.0",
 		"aud":   "test-client-id",

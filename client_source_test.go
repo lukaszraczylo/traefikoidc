@@ -105,9 +105,8 @@ func TestResolveClientSourceBoundsHops(t *testing.T) {
 	}
 }
 
-// Finding 8: behind a trusted proxy, every client used to share the proxy's
-// never-throttled internal source. With trustedProxies each client is keyed
-// and throttled on its own address.
+// Behind a trusted proxy, clients must be keyed and throttled on their own address, not the
+// proxy's never-throttled internal source.
 func TestPerSourceLimiterTrustedProxiesThrottlesRealClient(t *testing.T) {
 	l := newPerSourceAuthLimiter(2).withTrustedProxies(mustTrustedProxies(t, "10.0.0.0/8"))
 	attacker := newSourceReq("10.1.1.1:443", "203.0.113.9")
@@ -209,8 +208,8 @@ func TestWithTrustedProxiesNilLimiter(t *testing.T) {
 	}
 }
 
-// Finding 10: with trustedProxies the bearer penalty-box key is the forwarded
-// client, so one client behind a shared proxy no longer locks out the rest.
+// With trustedProxies the bearer penalty-box key is the forwarded client, so one client cannot
+// lock out others behind the proxy.
 func TestBearerSourceKey(t *testing.T) {
 	legacy := &TraefikOidc{}
 	req := newSourceReq("10.1.1.1:443", "203.0.113.9")

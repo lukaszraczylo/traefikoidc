@@ -7,21 +7,11 @@ import (
 	"text/template"
 )
 
-// Issue #149: after NewWithContext started calling config.Validate() (commit
-// 546ceb9), `headers` configs that had worked in 0.8.25 began failing, so New()
-// returned a nil handler and Traefik logged the opaque router error
-// "invalid handler type: <nil>". Two independent header-validation checks were
-// too strict:
-//
-//  1. validateTemplateSecure rejected the documented multi-valued-claim join
-//     pattern "{{range .. := .Claims.groups}}..." as a dangerous {{range}}.
-//  2. Config.Validate required every header value to contain {{ }}, rejecting
-//     static/literal values (e.g. a shared proxy secret).
-//
-// These tests pin the fix while proving the security boundary still holds.
+// Header validation must accept the documented claim-join pattern ({{range}}/{{if}} over claims)
+// and literal values without {{ }}, while still blocking dangerous templates (issue #149). A
+// rejected header config surfaces in Traefik only as "invalid handler type: <nil>".
 
-// issue149BaseConfig returns a complete, valid config with no headers. Header
-// cases are layered on per-test. No network is performed by Config.Validate.
+// issue149BaseConfig is a valid config without headers. Validate does no network I/O.
 func issue149BaseConfig() *Config {
 	return &Config{
 		ProviderURL:          "https://provider.example.com",
@@ -34,8 +24,7 @@ func issue149BaseConfig() *Config {
 	}
 }
 
-// TestIssue149_HeadersConfigValidates is the exact reproduction: the issue's
-// three headers (after Traefik file-provider un-escaping) must now validate.
+// The issue's three headers, after file-provider un-escaping, validate.
 func TestIssue149_HeadersConfigValidates(t *testing.T) {
 	cfg := issue149BaseConfig()
 	cfg.Headers = []TemplatedHeader{
@@ -48,9 +37,8 @@ func TestIssue149_HeadersConfigValidates(t *testing.T) {
 	}
 }
 
-// TestIssue149_TemplateSecurityBoundary asserts the relaxed validator accepts
-// the documented range/if join over claims while still blocking genuinely
-// dangerous templates and access to non-whitelisted claims.
+// The relaxed validator accepts range/if joins over claims and still blocks dangerous templates
+// and non-whitelisted claims.
 func TestIssue149_TemplateSecurityBoundary(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -68,35 +56,33 @@ func TestIssue149_TemplateSecurityBoundary(t *testing.T) {
 		{"get over claim", `{{get .Claims "email"}}`, false},
 		{"get with leading space (issue #148)", `{{ get .Claims "email" }}`, false},
 		{"with over claim field", `{{with .Claims.email}}{{.}}{{end}}`, false},
-		{"id token IdToken spelling", `{{.IdToken}}`, false}, // documented spelling (C6)
-		{"id token IDToken spelling", `{{.IDToken}}`, false}, // actual data key (C6)
+		{"id token IdToken spelling", `{{.IdToken}}`, false}, // documented spelling
+		{"id token IDToken spelling", `{{.IDToken}}`, false}, // actual data key
 
-		// --- still blocked: with over the bare Claims map leaks arbitrary fields ---
+		// --- blocked: with over the bare Claims map leaks arbitrary fields ---
 		{"with over bare claims map", `{{with .Claims}}{{.password}}{{end}}`, true},
 
-		// --- still blocked: dangerous control/functions ---
+		// --- blocked: dangerous control and functions ---
 		{"range over non-claims data", `{{range .Items}}{{.}}{{end}}`, true},
 		{"call function", `{{call .Func}}`, true},
 		{"define template", `{{define "x"}}{{.}}{{end}}`, true},
 		{"template inclusion", `{{template "other"}}`, true},
 		{"printf", `{{printf "%s" .}}`, true},
 
-		// --- still blocked: non-whitelisted claim access, incl. via range ---
+		// --- blocked: non-whitelisted claims, also via range ---
 		{"non-whitelisted claim direct", `{{.Claims.password}}`, true},
 		{"non-whitelisted claim via range", `{{range $i, $e := .Claims.ssn}}{{$e}}{{end}}`, true},
 		{"no recognized variable", `{{.Unknown}}`, true},
 
-		// --- still blocked: whole-Claims-map dump via range (issue #149 review, C1).
-		// A decoy {{.Claims.sub}} must NOT launder a bare-map range past the gate.
+		// --- blocked: range over the whole Claims map; a decoy {{.Claims.sub}} must not launder
+		// it ---
 		{"whole claims map dump via range", `{{range .Claims}}{{.}} {{end}}{{.Claims.sub}}`, true},
 		{"claims keys dump via range assign", `{{range $k, $v := .Claims}}{{$k}} {{end}}{{.Claims.sub}}`, true},
-		// --- still blocked: newline-obfuscated actions — the AST parser resolves
-		// whitespace, so these are just {{range}}/{{index}} and are rejected.
+		// --- blocked: newline-obfuscated actions ---
 		{"newline-obfuscated range over map", "{{\nrange .Claims}}{{.}}{{end}}{{.Claims.sub}}", true},
 		{"newline-obfuscated index exfil", "{{\nindex .Claims \"password\"}}{{.Claims.sub}}", true},
 
-		// --- still blocked: whole-root / whole-Claims-map render (AST review). A
-		// whitelisted decoy {{.Claims.email}} must NOT launder a bare-map/root dump.
+		// --- blocked: rendering the whole root or Claims map, even with a decoy claim ---
 		{"whole claims map render", `{{.Claims}}`, true},
 		{"whole root render dot", `{{.}}`, true},
 		{"whole root render dollar", `{{$}}`, true},
@@ -120,10 +106,8 @@ func TestIssue149_TemplateSecurityBoundary(t *testing.T) {
 	}
 }
 
-// TestIssue149_GroupsTemplateRendersForwardableValue proves the end goal: the
-// documented groups join template parses, executes to a comma-separated string,
-// and passes the runtime header sanitizer — so the header is actually emitted,
-// not merely accepted by validation. Parse options mirror main.go:414.
+// The documented groups join renders a comma-separated string that passes the header sanitizer.
+// Parse options mirror those in NewWithContext.
 func TestIssue149_GroupsTemplateRendersForwardableValue(t *testing.T) {
 	const tmplStr = `{{range $i, $e := .Claims.groups}}{{if $i}},{{end}}{{$e}}{{end}}`
 
@@ -145,17 +129,14 @@ func TestIssue149_GroupsTemplateRendersForwardableValue(t *testing.T) {
 		t.Fatalf("groups render mismatch: got %q want %q", got, "admin,users,viewers")
 	}
 
-	// The comma-joined value must survive the runtime injection guard; commas
-	// are not control/bidi runes, so it forwards intact.
+	// Commas are not control or bidi runes, so the value survives the injection guard.
 	if reason := headerValueReason(buf.String(), headerTemplateMaxLen); reason != "" {
 		t.Fatalf("rendered groups header was dropped by sanitizer: %s", reason)
 	}
 }
 
-// TestIssue149_GetEnforcesClaimsWhitelist proves the runtime `get` helper cannot
-// exfiltrate a non-whitelisted claim, a raw token, or the whole data map — even
-// though validateTemplateSecure accepts {{get ...}} syntactically. This is the
-// defense-in-depth layer for C2/C3/C4 from the issue #149 security review.
+// The runtime get helper must not return a non-whitelisted claim, a raw token or the whole data
+// map, since validateTemplateSecure accepts get syntactically.
 func TestIssue149_GetEnforcesClaimsWhitelist(t *testing.T) {
 	data := map[string]any{
 		"AccessToken":  "AT-SECRET",
@@ -178,7 +159,7 @@ func TestIssue149_GetEnforcesClaimsWhitelist(t *testing.T) {
 		return b.String()
 	}
 
-	// Every exfil attempt must render empty (or the default fallback), never a secret.
+	// Every attempt renders empty or the default.
 	leaky := map[string]string{
 		"get non-whitelisted claim": `{{get .Claims "password"}}`,
 		"get ssn":                   `{{get .Claims "ssn"}}`,
@@ -197,14 +178,13 @@ func TestIssue149_GetEnforcesClaimsWhitelist(t *testing.T) {
 		})
 	}
 
-	// A whitelisted claim via get must still resolve.
+	// A whitelisted claim resolves via get.
 	if got := render(`{{get .Claims "email"}}`); got != "e@x.com" {
 		t.Fatalf(`get of whitelisted "email" must work, got %q`, got)
 	}
 }
 
-// TestIssue149_IdTokenBothSpellingsRender pins C6: both {{.IdToken}} (documented)
-// and {{.IDToken}} (runtime data key) resolve to the ID token, and both validate.
+// {{.IdToken}} and {{.IDToken}} both resolve to the ID token.
 func TestIssue149_IdTokenBothSpellingsRender(t *testing.T) {
 	data := map[string]any{"IDToken": "IDT-REAL", "IdToken": "IDT-REAL"}
 	for _, tmplStr := range []string{`{{.IdToken}}`, `{{.IDToken}}`} {
@@ -222,20 +202,17 @@ func TestIssue149_IdTokenBothSpellingsRender(t *testing.T) {
 	}
 }
 
-// TestIssue149_AllowedClaimsExtendsWhitelist pins the allowedClaims config
-// option: a custom claim is rejected by default but validates and renders once
-// listed, via both direct access and get.
+// allowedClaims makes a custom claim valid and renderable, by direct access and get.
 func TestIssue149_AllowedClaimsExtendsWhitelist(t *testing.T) {
 	const custom = "employee_id"
 
-	// Default (no allowedClaims): the custom claim is not forwardable.
 	base := issue149BaseConfig()
 	base.Headers = []TemplatedHeader{{Name: "X-Emp", Value: `{{.Claims.employee_id}}`}}
 	if err := base.Validate(); err == nil {
 		t.Fatalf("custom claim %q must be rejected without allowedClaims", custom)
 	}
 
-	// With allowedClaims: direct access and get both validate.
+	// With allowedClaims both forms validate.
 	cfg := issue149BaseConfig()
 	cfg.AllowedClaims = []string{custom}
 	cfg.Headers = []TemplatedHeader{
@@ -246,7 +223,7 @@ func TestIssue149_AllowedClaimsExtendsWhitelist(t *testing.T) {
 		t.Fatalf("allowedClaims must permit %q, got: %v", custom, err)
 	}
 
-	// The whitelist (validation) and the runtime get share the same effective set.
+	// Validation and the runtime get share one whitelist.
 	whitelist := claimsWhitelist(cfg.AllowedClaims)
 	if err := validateTemplateSecure(`{{get .Claims "employee_id"}}`, whitelist); err != nil {
 		t.Fatalf("get on allowed custom claim must validate: %v", err)
@@ -261,15 +238,13 @@ func TestIssue149_AllowedClaimsExtendsWhitelist(t *testing.T) {
 		t.Fatalf("runtime get of allowed claim rendered %q, want E-42", b.String())
 	}
 
-	// A still-unlisted claim stays rejected even when another is allowed.
+	// An unlisted claim stays rejected.
 	if err := validateTemplateSecure(`{{.Claims.ssn}}`, whitelist); err == nil {
 		t.Fatal("non-allowed claim ssn must still be rejected")
 	}
 }
 
-// TestIssue149_StaticAndDelimiterHandling covers the Config.Validate header loop
-// for literal values and malformed delimiters (validateTemplateSecure is not
-// invoked for pure literals).
+// Literal header values and malformed delimiters in Config.Validate.
 func TestIssue149_StaticAndDelimiterHandling(t *testing.T) {
 	cases := []struct {
 		name        string

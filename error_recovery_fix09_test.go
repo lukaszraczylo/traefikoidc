@@ -8,9 +8,8 @@ import (
 	"time"
 )
 
-// newFix09HalfOpenBreaker builds a breaker, trips it with one real (non
-// client) failure, and waits past Timeout so the next ExecuteWithContext
-// call performs the Open -> HalfOpen probe transition itself.
+// newFix09HalfOpenBreaker returns a breaker tripped by one server failure and past Timeout, so the
+// next call probes half-open.
 func newFix09HalfOpenBreaker(t *testing.T) *CircuitBreaker {
 	t.Helper()
 	cb := NewCircuitBreaker(CircuitBreakerConfig{
@@ -32,14 +31,8 @@ func newFix09HalfOpenBreaker(t *testing.T) *CircuitBreaker {
 	return cb
 }
 
-// TestCircuitBreakerHalfOpenTerminalClientErrorStaysHalfOpen is a regression
-// test for FIX-09. A terminal client error (HTTPError 4xx other than 429,
-// e.g. invalid_grant from a replayed code) reflects a per-user problem, not
-// a downstream-service failure, so it must not reopen a half-open breaker.
-//
-// Fail-on-old: recordFailure's HalfOpen case reopened unconditionally on
-// any fn() error, so the circuit is Open (not HalfOpen) right after this
-// probe.
+// A terminal client error (4xx other than 429, such as invalid_grant) is a per-user problem and
+// must not reopen a half-open breaker.
 func TestCircuitBreakerHalfOpenTerminalClientErrorStaysHalfOpen(t *testing.T) {
 	cb := newFix09HalfOpenBreaker(t)
 
@@ -53,8 +46,7 @@ func TestCircuitBreakerHalfOpenTerminalClientErrorStaysHalfOpen(t *testing.T) {
 		t.Fatalf("a terminal client 4xx must not reopen a half-open circuit, got %v", circuitBreakerStateToString(cb.GetState()))
 	}
 
-	// Past resetTimeout relative to the half-open entry: a subsequent
-	// success must still be able to fully close the circuit.
+	// Past resetTimeout since half-open entry, so a success can close the circuit.
 	time.Sleep(60 * time.Millisecond)
 
 	if err := cb.ExecuteWithContext(context.Background(), func() error { return nil }); err != nil {
@@ -65,9 +57,7 @@ func TestCircuitBreakerHalfOpenTerminalClientErrorStaysHalfOpen(t *testing.T) {
 	}
 }
 
-// TestCircuitBreakerHalfOpenRateLimitReopens pins that HTTP 429 (the
-// service itself signaling it is overloaded) still reopens a half-open
-// circuit, unlike an ordinary terminal client 4xx.
+// 429 means the service is overloaded and reopens a half-open circuit.
 func TestCircuitBreakerHalfOpenRateLimitReopens(t *testing.T) {
 	cb := newFix09HalfOpenBreaker(t)
 
@@ -82,8 +72,7 @@ func TestCircuitBreakerHalfOpenRateLimitReopens(t *testing.T) {
 	}
 }
 
-// TestCircuitBreakerHalfOpenNetworkErrorReopens pins that a genuine network
-// error still reopens a half-open circuit.
+// A network error reopens a half-open circuit.
 func TestCircuitBreakerHalfOpenNetworkErrorReopens(t *testing.T) {
 	cb := newFix09HalfOpenBreaker(t)
 
@@ -98,10 +87,7 @@ func TestCircuitBreakerHalfOpenNetworkErrorReopens(t *testing.T) {
 	}
 }
 
-// TestCircuitBreakerClosedTerminalClientErrorStaysClosed pins FIX-09's
-// scope choice: the terminal-client-error exemption applies to the Closed
-// state too, not only half-open, so a per-user invalid_grant never trips
-// the breaker at all. A following genuine 5xx still opens it normally.
+// Terminal client errors never trip a Closed breaker either; a later 5xx still opens it.
 func TestCircuitBreakerClosedTerminalClientErrorStaysClosed(t *testing.T) {
 	cb := NewCircuitBreaker(CircuitBreakerConfig{
 		MaxFailures:  1,

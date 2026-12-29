@@ -5,52 +5,27 @@ import (
 	"time"
 )
 
-// FIX-24 regression test.
-//
-// buildPrincipalFromBearerToken derived the IdP-logout-invalidation
-// "createdAt" from the token's iat claim, falling back to time.Now() when
-// iat was absent. Since 8640451 made iat OPTIONAL in jwt.Verify (R126), an
-// access token without iat now reaches this check. time.Now() makes such a
-// token always look newer than any logout event (isSessionInvalidated only
-// matches when invalidationTime >= createdAt), so IdP-initiated
-// (backchannel) logout never revokes it — reintroducing the R98 defect the
-// cookie path already fixed by falling back to zero time instead.
-//
-// Fail-on-old: a bearer token without iat, for a sid invalidated by
-// backchannel logout, still authenticates (200) after the logout.
+// A bearer token without iat must not escape backchannel logout: the createdAt fallback is zero
+// time, never time.Now(), which would look newer than any logout.
 func TestBearerLogoutInvalidation_NoIatFallsClosedNotOpen(t *testing.T) {
 	cache := NewCache()
 	defer cache.Close()
 
 	oidc := makeBearerOIDC(t, nil)
 	oidc.sessionInvalidationCache = cache
-	// Disable the unrelated maxTokenAge/enforceIatAge bound (a DIFFERENT
-	// check that also rejects a missing iat, and that New() always turns on
-	// in production — 0/unset becomes 24h, main.go:357-362 — this override
-	// only exists because this test constructs *TraefikOidc directly,
-	// bypassing New()) so this test isolates the isSessionInvalidated
-	// createdAt fallback under test. That fallback is what actually matters
-	// once maxTokenAge is 0: with maxTokenAge > 0 (the production default),
-	// enforceIatAge rejects an iat-less token before this logout check is
-	// even reached.
+	// maxTokenAge = 0 isolates the logout check: with it set (New() defaults it to 24h),
+	// enforceIatAge rejects an iat-less token first.
 	oidc.maxTokenAge = 0
 
 	claims := defaultBearerClaims()
-	delete(claims, "iat") // provider omits iat (now legal per R126)
+	delete(claims, "iat") // iat is optional
 	claims["sub"] = "user-1"
 	claims["sid"] = "session-1"
 
 	token := makeBearerJWT(t, defaultBearerHeader(), claims)
 	seedVerified(t, oidc, token, claims)
 
-	// Backchannel logout invalidates the session a full hour before this
-	// request (set directly rather than via invalidateSession's real-clock
-	// Unix() call, so the comparison is deterministic regardless of
-	// test-execution timing rather than depending on two time.Now() calls
-	// landing in the same second). The buggy time.Now() fallback for
-	// createdAt makes the token look newer than this invalidation
-	// (invalidationTime.Before(createdAt) == true -> NOT invalidated); the
-	// fix's zero-time fallback is never after any invalidation timestamp.
+	// Written directly, an hour back, so the comparison does not depend on two clock reads.
 	invalidatedAt := time.Now().Add(-time.Hour).Unix()
 	cache.Set(oidc.buildSessionInvalidationKey("sid", "session-1"), invalidatedAt, time.Hour)
 
@@ -60,9 +35,7 @@ func TestBearerLogoutInvalidation_NoIatFallsClosedNotOpen(t *testing.T) {
 	}
 }
 
-// TestBearerLogoutInvalidation_WithIatStillHonored is the positive control:
-// a token WITH iat issued before the logout must still be invalidated (the
-// existing R146 behavior), and one issued after must still pass.
+// A token issued before the logout is rejected, one issued after passes.
 func TestBearerLogoutInvalidation_WithIatStillHonored(t *testing.T) {
 	cache := NewCache()
 	defer cache.Close()
@@ -74,7 +47,6 @@ func TestBearerLogoutInvalidation_WithIatStillHonored(t *testing.T) {
 		t.Fatalf("invalidateSession: %v", err)
 	}
 
-	// Issued well before the logout above.
 	staleClaims := defaultBearerClaims()
 	staleClaims["sub"] = "user-2"
 	staleClaims["sid"] = "session-2"
@@ -86,7 +58,6 @@ func TestBearerLogoutInvalidation_WithIatStillHonored(t *testing.T) {
 		t.Fatal("a token issued before the logout must still be invalidated")
 	}
 
-	// Freshly issued after the logout, for an unrelated sid.
 	freshClaims := defaultBearerClaims()
 	freshClaims["sub"] = "user-3"
 	freshClaims["sid"] = "session-3"

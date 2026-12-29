@@ -6,16 +6,14 @@ import (
 	"testing"
 )
 
-// TestCustomClaimNames_DefaultBehavior tests backward compatibility with default claim names
+// With no custom claim names configured, "roles" and "groups" are used.
 func TestCustomClaimNames_DefaultBehavior(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Explicitly set defaults to test backward compatibility
 	ts.tOidc.roleClaimName = "roles"
 	ts.tOidc.groupClaimName = "groups"
 
-	// Test that when no custom claim names are configured, it uses defaults "roles" and "groups"
 	claims := map[string]interface{}{
 		"groups": []interface{}{"admin", "users"},
 		"roles":  []interface{}{"editor", "viewer"},
@@ -40,16 +38,13 @@ func TestCustomClaimNames_DefaultBehavior(t *testing.T) {
 	}
 }
 
-// TestCustomClaimNames_Auth0Namespaced tests Auth0-style namespaced claims
 func TestCustomClaimNames_Auth0Namespaced(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Configure custom claim names for Auth0
 	ts.tOidc.roleClaimName = "https://myapp.com/roles"
 	ts.tOidc.groupClaimName = "https://myapp.com/groups"
 
-	// Create token with Auth0-style namespaced claims
 	claims := map[string]interface{}{
 		"https://myapp.com/groups": []interface{}{"admin", "users"},
 		"https://myapp.com/roles":  []interface{}{"editor", "viewer"},
@@ -74,16 +69,14 @@ func TestCustomClaimNames_Auth0Namespaced(t *testing.T) {
 	}
 }
 
-// TestCustomClaimNames_CustomSimpleNames tests custom simple claim names
+// Custom simple claim names.
 func TestCustomClaimNames_CustomSimpleNames(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Configure custom simple claim names
 	ts.tOidc.roleClaimName = "user_roles"
 	ts.tOidc.groupClaimName = "user_groups"
 
-	// Create token with custom claim names
 	claims := map[string]interface{}{
 		"user_groups": []interface{}{"engineering", "product"},
 		"user_roles":  []interface{}{"developer", "manager"},
@@ -108,16 +101,13 @@ func TestCustomClaimNames_CustomSimpleNames(t *testing.T) {
 	}
 }
 
-// TestCustomClaimNames_MissingClaims tests behavior when custom claims are missing
 func TestCustomClaimNames_MissingClaims(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Configure custom claim names
 	ts.tOidc.roleClaimName = "custom_roles"
 	ts.tOidc.groupClaimName = "custom_groups"
 
-	// Create token WITHOUT the custom claims
 	claims := map[string]interface{}{
 		"sub":   "user123",
 		"email": "user@example.com",
@@ -133,7 +123,7 @@ func TestCustomClaimNames_MissingClaims(t *testing.T) {
 		t.Errorf("Unexpected error: %v", err)
 	}
 
-	// Should return empty slices, not error
+	// Missing claims give empty slices, not an error.
 	if len(groups) != 0 {
 		t.Errorf("Expected empty groups, got %v", groups)
 	}
@@ -143,17 +133,13 @@ func TestCustomClaimNames_MissingClaims(t *testing.T) {
 	}
 }
 
-// TestCustomClaimNames_MalformedClaims tests error handling for malformed claims
 func TestCustomClaimNames_MalformedRoleClaim(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Configure custom claim names
 	ts.tOidc.roleClaimName = "custom_roles"
 
-	// Create token with malformed role claim (non-string, non-array scalar).
-	// A single-string role claim is now accepted as a 1-element list, so
-	// "malformed" here means a scalar that is neither.
+	// A single string counts as a one-element list, so "malformed" means a non-string scalar.
 	claims := map[string]interface{}{
 		"custom_roles": 12345,
 	}
@@ -172,15 +158,12 @@ func TestCustomClaimNames_MalformedRoleClaim(t *testing.T) {
 	}
 }
 
-// TestCustomClaimNames_MalformedGroupClaim tests error handling for malformed group claims
 func TestCustomClaimNames_MalformedGroupClaim(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Configure custom claim names
 	ts.tOidc.groupClaimName = "custom_groups"
 
-	// Create token with malformed group claim (not an array)
 	claims := map[string]interface{}{
 		"custom_groups": 12345, // Not an array
 	}
@@ -199,16 +182,14 @@ func TestCustomClaimNames_MalformedGroupClaim(t *testing.T) {
 	}
 }
 
-// TestCustomClaimNames_PartialConfiguration tests when only one claim name is customized
+// Only the role claim name is customized.
 func TestCustomClaimNames_OnlyRoleCustomized(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Configure only role claim name (group uses default)
 	ts.tOidc.roleClaimName = "https://myapp.com/roles"
 	ts.tOidc.groupClaimName = "groups" // default
 
-	// Create token with mixed claim names
 	claims := map[string]interface{}{
 		"groups":                  []interface{}{"admin"},
 		"https://myapp.com/roles": []interface{}{"editor"},
@@ -233,16 +214,14 @@ func TestCustomClaimNames_OnlyRoleCustomized(t *testing.T) {
 	}
 }
 
-// TestCustomClaimNames_OnlyGroupCustomized tests when only group claim name is customized
+// Only the group claim name is customized.
 func TestCustomClaimNames_OnlyGroupCustomized(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Configure only group claim name (role uses default)
 	ts.tOidc.roleClaimName = "roles" // default
 	ts.tOidc.groupClaimName = "https://myapp.com/groups"
 
-	// Create token with mixed claim names
 	claims := map[string]interface{}{
 		"roles":                    []interface{}{"viewer"},
 		"https://myapp.com/groups": []interface{}{"users"},
@@ -267,16 +246,13 @@ func TestCustomClaimNames_OnlyGroupCustomized(t *testing.T) {
 	}
 }
 
-// TestCustomClaimNames_EmptyArrays tests extraction with empty claim arrays
 func TestCustomClaimNames_EmptyArrays(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Configure custom claim names
 	ts.tOidc.roleClaimName = "https://myapp.com/roles"
 	ts.tOidc.groupClaimName = "https://myapp.com/groups"
 
-	// Create token with empty arrays
 	claims := map[string]interface{}{
 		"https://myapp.com/groups": []interface{}{},
 		"https://myapp.com/roles":  []interface{}{},
@@ -301,15 +277,12 @@ func TestCustomClaimNames_EmptyArrays(t *testing.T) {
 	}
 }
 
-// TestCustomClaimNames_NonStringElements tests handling of non-string elements in claim arrays
 func TestCustomClaimNames_NonStringInRoleArray(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Configure custom claim names
 	ts.tOidc.roleClaimName = "custom_roles"
 
-	// Create token with mixed-type array (should skip non-string elements)
 	claims := map[string]interface{}{
 		"custom_roles": []interface{}{"role1", 12345, "role2", true},
 	}
@@ -324,22 +297,18 @@ func TestCustomClaimNames_NonStringInRoleArray(t *testing.T) {
 		t.Errorf("Unexpected error: %v", err)
 	}
 
-	// String elements kept, numeric scalars stringified (R105, matching R102
-	// numeric-tolerance), only non-scalars (here: bool) dropped.
+	// Strings are kept and numbers stringified; only non-scalars are dropped.
 	if !stringSliceEqual(roles, []string{"role1", "12345", "role2"}) {
 		t.Errorf("Expected roles [role1 12345 role2], got %v", roles)
 	}
 }
 
-// TestCustomClaimNames_NonStringInGroupArray tests handling of non-string elements in group arrays
 func TestCustomClaimNames_NonStringInGroupArray(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Configure custom claim names
 	ts.tOidc.groupClaimName = "custom_groups"
 
-	// Create token with mixed-type array (should skip non-string elements)
 	claims := map[string]interface{}{
 		"custom_groups": []interface{}{"group1", nil, "group2", 3.14},
 	}
@@ -354,8 +323,7 @@ func TestCustomClaimNames_NonStringInGroupArray(t *testing.T) {
 		t.Errorf("Unexpected error: %v", err)
 	}
 
-	// String elements kept, numeric scalars stringified (R105); only
-	// non-scalars (here: nil) dropped.
+	// Strings are kept and numbers stringified; only non-scalars are dropped.
 	if !stringSliceEqual(groups, []string{"group1", "group2", "3.14"}) {
 		t.Errorf("Expected groups [group1 group2 3.14], got %v", groups)
 	}

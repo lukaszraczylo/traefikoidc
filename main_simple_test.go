@@ -5,9 +5,7 @@ import (
 	"testing"
 )
 
-// TestIsTestMode tests the isTestMode function
 func TestIsTestMode(t *testing.T) {
-	// Save original environment
 	originalSuppressLogs := os.Getenv("SUPPRESS_DIAGNOSTIC_LOGS")
 	originalGoTest := os.Getenv("GO_TEST")
 	defer func() {
@@ -49,15 +47,12 @@ func TestIsTestMode(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Set environment variables
 			os.Setenv("SUPPRESS_DIAGNOSTIC_LOGS", tt.suppressDiagnostics)
 			os.Setenv("GO_TEST", tt.goTestEnv)
 
-			// Call function
 			result := isTestMode()
 
-			// The result should always be true during testing because
-			// os.Args[0] contains ".test" when running via go test
+			// Always true under go test: os.Args[0] contains ".test".
 			if !result {
 				t.Error("Expected isTestMode to return true during testing")
 			}
@@ -65,20 +60,17 @@ func TestIsTestMode(t *testing.T) {
 	}
 }
 
-// TestIsTestMode_DefaultBehavior tests default detection
 func TestIsTestMode_DefaultBehavior(t *testing.T) {
-	// Clear test-related environment variables
 	os.Unsetenv("SUPPRESS_DIAGNOSTIC_LOGS")
 	os.Unsetenv("GO_TEST")
 
-	// Function should still detect test mode from os.Args[0] or runtime
+	// Still detected from os.Args[0] or runtime.
 	result := isTestMode()
 	if !result {
 		t.Error("Expected isTestMode to return true when running tests")
 	}
 }
 
-// TestVerifyAudience tests the verifyAudience function
 func TestVerifyAudience(t *testing.T) {
 	tests := []struct {
 		tokenAudience    interface{}
@@ -147,7 +139,6 @@ func TestVerifyAudience(t *testing.T) {
 	}
 }
 
-// Benchmark tests
 func BenchmarkIsTestMode(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		isTestMode()

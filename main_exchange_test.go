@@ -15,7 +15,6 @@ import (
 	"time"
 )
 
-// TestExchangeCodeForToken_Comprehensive tests the ExchangeCodeForToken function comprehensively
 func TestExchangeCodeForToken_Comprehensive(t *testing.T) {
 	tests := []struct {
 		setupMock     func(*httptest.Server) *TraefikOidc
@@ -291,7 +290,7 @@ func TestExchangeCodeForToken_Comprehensive(t *testing.T) {
 					t.Error("expected partial token response, got nil")
 					return
 				}
-				// Check that we at least got some response even if incomplete
+				// An incomplete response is accepted.
 				if resp.AccessToken == "" && resp.IDToken == "" {
 					t.Error("expected at least one token in response")
 				}
@@ -364,19 +363,15 @@ func TestExchangeCodeForToken_Comprehensive(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Create test server with various endpoints
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// Verify request method
 				if r.Method != http.MethodPost {
 					w.WriteHeader(http.StatusMethodNotAllowed)
 					return
 				}
 
-				// Parse request body
 				body, _ := io.ReadAll(r.Body)
 				values, _ := url.ParseQuery(string(body))
 
-				// Verify required parameters
 				if values.Get("grant_type") == "" || values.Get("client_id") == "" {
 					w.WriteHeader(http.StatusBadRequest)
 					json.NewEncoder(w).Encode(map[string]string{
@@ -385,10 +380,8 @@ func TestExchangeCodeForToken_Comprehensive(t *testing.T) {
 					return
 				}
 
-				// Handle different test scenarios based on path
 				switch r.URL.Path {
 				case "/token":
-					// Successful response
 					w.Header().Set("Content-Type", "application/json")
 					json.NewEncoder(w).Encode(TokenResponse{
 						AccessToken:  "test_access_token",
@@ -399,7 +392,6 @@ func TestExchangeCodeForToken_Comprehensive(t *testing.T) {
 					})
 
 				case "/token/invalid":
-					// Invalid grant
 					w.WriteHeader(http.StatusBadRequest)
 					json.NewEncoder(w).Encode(map[string]string{
 						"error":             "invalid_grant",
@@ -407,7 +399,6 @@ func TestExchangeCodeForToken_Comprehensive(t *testing.T) {
 					})
 
 				case "/token/expired":
-					// Expired code
 					w.WriteHeader(http.StatusBadRequest)
 					json.NewEncoder(w).Encode(map[string]string{
 						"error":             "invalid_grant",
@@ -415,24 +406,20 @@ func TestExchangeCodeForToken_Comprehensive(t *testing.T) {
 					})
 
 				case "/token/timeout":
-					// Simulate timeout
 					time.Sleep(200 * time.Millisecond)
 					w.WriteHeader(http.StatusOK)
 
 				case "/token/error":
-					// Server error
 					w.WriteHeader(http.StatusInternalServerError)
 					json.NewEncoder(w).Encode(map[string]string{
 						"error": "server_error",
 					})
 
 				case "/token/malformed":
-					// Malformed JSON
 					w.Header().Set("Content-Type", "application/json")
 					w.Write([]byte(`{"access_token": "test", invalid json`))
 
 				case "/token/incomplete":
-					// Incomplete response (missing some tokens)
 					w.Header().Set("Content-Type", "application/json")
 					json.NewEncoder(w).Encode(map[string]interface{}{
 						"access_token": "partial_token",
@@ -441,12 +428,10 @@ func TestExchangeCodeForToken_Comprehensive(t *testing.T) {
 					})
 
 				case "/token/slow":
-					// Slow response for context cancellation test
 					time.Sleep(5 * time.Second)
 					w.WriteHeader(http.StatusOK)
 
 				case "/token/ratelimit":
-					// Rate limiting
 					w.WriteHeader(http.StatusTooManyRequests)
 					json.NewEncoder(w).Encode(map[string]string{
 						"error": "rate_limit_exceeded",
@@ -458,13 +443,10 @@ func TestExchangeCodeForToken_Comprehensive(t *testing.T) {
 			}))
 			defer server.Close()
 
-			// Setup TraefikOidc instance
 			oidc := tt.setupMock(server)
 
-			// Create context for the test
 			ctx := context.Background()
 			if tt.name == "context cancellation during exchange" {
-				// Create a context that will be canceled quickly
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 				defer cancel()
 				resp, err := oidc.ExchangeCodeForToken(ctx, tt.grantType, tt.code, tt.redirectURL, tt.codeVerifier)
@@ -472,17 +454,14 @@ func TestExchangeCodeForToken_Comprehensive(t *testing.T) {
 				return
 			}
 
-			// Execute the function
 			resp, err := oidc.ExchangeCodeForToken(ctx, tt.grantType, tt.code, tt.redirectURL, tt.codeVerifier)
 
-			// Validate results
 			if tt.wantErr && err == nil {
 				t.Errorf("expected error containing %q, got nil", tt.expectedError)
 			} else if !tt.wantErr && err != nil {
 				t.Errorf("unexpected error: %v", err)
 			}
 
-			// Run custom validation
 			if tt.validateFunc != nil {
 				tt.validateFunc(t, resp, err)
 			}
@@ -490,16 +469,13 @@ func TestExchangeCodeForToken_Comprehensive(t *testing.T) {
 	}
 }
 
-// TestExchangeCodeForToken_Integration tests integration scenarios
 func TestExchangeCodeForToken_Integration(t *testing.T) {
 	t.Run("multiple concurrent exchanges", func(t *testing.T) {
-		// Use atomic counter for unique token generation to handle race detector slowdown
+		// Atomic counter gives unique tokens under -race.
 		var tokenCounter int64
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Add small delay to test concurrency
 			time.Sleep(10 * time.Millisecond)
 
-			// Generate unique token using atomic counter
 			tokenID := atomic.AddInt64(&tokenCounter, 1)
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(TokenResponse{
@@ -524,7 +500,6 @@ func TestExchangeCodeForToken_Integration(t *testing.T) {
 			initComplete: make(chan struct{}),
 		}
 
-		// Run multiple concurrent exchanges
 		const numRequests = 10
 		results := make(chan *TokenResponse, numRequests)
 		errors := make(chan error, numRequests)
@@ -547,7 +522,6 @@ func TestExchangeCodeForToken_Integration(t *testing.T) {
 			}(i)
 		}
 
-		// Collect results
 		successCount := 0
 		errorCount := 0
 		tokens := make(map[string]bool)
@@ -556,7 +530,6 @@ func TestExchangeCodeForToken_Integration(t *testing.T) {
 			select {
 			case resp := <-results:
 				successCount++
-				// Verify each response has unique token
 				if _, exists := tokens[resp.AccessToken]; exists {
 					t.Error("duplicate access token received")
 				}
@@ -582,7 +555,7 @@ func TestExchangeCodeForToken_Integration(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			attemptCount++
 
-			// Fail first attempt, succeed on second
+			// First attempt fails, second succeeds.
 			if attemptCount == 1 {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
@@ -611,7 +584,6 @@ func TestExchangeCodeForToken_Integration(t *testing.T) {
 			initComplete: make(chan struct{}),
 		}
 
-		// First attempt should fail
 		ctx := context.Background()
 		_, err := oidc.ExchangeCodeForToken(ctx, "authorization_code", "test_code", "https://example.com/callback", "")
 
@@ -619,7 +591,6 @@ func TestExchangeCodeForToken_Integration(t *testing.T) {
 			t.Error("expected error on first attempt")
 		}
 
-		// Second attempt should succeed
 		resp, err := oidc.ExchangeCodeForToken(ctx, "authorization_code", "test_code", "https://example.com/callback", "")
 
 		if err != nil {

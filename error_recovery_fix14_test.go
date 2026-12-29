@@ -8,20 +8,9 @@ import (
 	"testing"
 )
 
-// TestExecuteSingleUseWithContextNeverRetriesAfterHTTPResponse is a
-// regression test for FIX-14.
-//
-// helpers.go's token-endpoint exchange returns a *HTTPError whose Message
-// carries up to 10 KiB of the raw response body once a non-200 status is
-// received (helpers.go:192-195). Before the fix, ExecuteSingleUseWithContext
-// matched singleUseRetryableErrors as a plain substring of err.Error(), so
-// an IdP 500 whose body happens to mention "connection refused" (e.g. the
-// IdP's own downstream error) was retried up to MaxAttempts times even
-// though the request had definitely already reached the server. For a
-// single-use operation (authorization-code exchange, refresh) re-sending
+// A single-use operation (code exchange, refresh) must not be retried after any HTTP response,
+// even if the response body contains a retryable substring such as "connection refused". Resending
 // consumed input causes invalid_grant or refresh-token-family revocation.
-//
-// Fail-on-old: fn is called 3 times (MaxAttempts) instead of once.
 func TestExecuteSingleUseWithContextNeverRetriesAfterHTTPResponse(t *testing.T) {
 	re := NewRetryExecutor(RetryConfig{
 		MaxAttempts:   3,
@@ -47,9 +36,7 @@ func TestExecuteSingleUseWithContextNeverRetriesAfterHTTPResponse(t *testing.T) 
 	}
 }
 
-// TestExecuteSingleUseWithContextStillRetriesRealDialError guards against
-// over-broadening the FIX-14 fix: a genuine dial/connect failure -- proof
-// the request never reached the server -- must still be retried.
+// A dial failure proves the request never reached the server, so it is still retried.
 func TestExecuteSingleUseWithContextStillRetriesRealDialError(t *testing.T) {
 	re := NewRetryExecutor(RetryConfig{
 		MaxAttempts:   3,
@@ -75,12 +62,8 @@ func TestExecuteSingleUseWithContextStillRetriesRealDialError(t *testing.T) {
 	}
 }
 
-// TestExecuteSingleUseWithContextNeverRetriesPostSendOpError pins FIX-14's
-// minor finding: isNeverSentError must match a *net.OpError only for Op
-// "dial" or "proxyconnect" (proof the request never reached the far end).
-// A "read"/"write" OpError happens after the connection is already
-// established, when the single-use request may already have reached the
-// IdP, and must not be retried.
+// isNeverSentError matches a *net.OpError only for Op "dial" or "proxyconnect". A read or write
+// error can happen after the IdP got the request.
 func TestExecuteSingleUseWithContextNeverRetriesPostSendOpError(t *testing.T) {
 	re := NewRetryExecutor(RetryConfig{
 		MaxAttempts:   3,

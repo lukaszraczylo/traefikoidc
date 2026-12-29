@@ -7,10 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGeneratePKCEParameters tests the generatePKCEParameters method
 func TestGeneratePKCEParameters(t *testing.T) {
 	t.Run("PKCE enabled - successful generation", func(t *testing.T) {
-		// Create a TraefikOidc instance with PKCE enabled
 		plugin := &TraefikOidc{
 			enablePKCE: true,
 			logger:     NewLogger("debug"),
@@ -22,13 +20,11 @@ func TestGeneratePKCEParameters(t *testing.T) {
 		assert.NotEmpty(t, verifier, "code verifier should not be empty when PKCE is enabled")
 		assert.NotEmpty(t, challenge, "code challenge should not be empty when PKCE is enabled")
 
-		// Verify the challenge is derived from the verifier
 		expectedChallenge := deriveCodeChallenge(verifier)
 		assert.Equal(t, expectedChallenge, challenge, "challenge should match derived challenge from verifier")
 	})
 
 	t.Run("PKCE disabled - returns empty strings", func(t *testing.T) {
-		// Create a TraefikOidc instance with PKCE disabled
 		plugin := &TraefikOidc{
 			enablePKCE: false,
 			logger:     NewLogger("debug"),
@@ -66,7 +62,6 @@ func TestGeneratePKCEParameters(t *testing.T) {
 		verifier, challenge, err := plugin.generatePKCEParameters()
 		require.NoError(t, err)
 
-		// The challenge should always be derivable from the verifier
 		recalculatedChallenge := deriveCodeChallenge(verifier)
 		assert.Equal(t, challenge, recalculatedChallenge,
 			"challenge should always match the SHA256 hash of verifier")
@@ -81,7 +76,7 @@ func TestGeneratePKCEParameters(t *testing.T) {
 		verifier, _, err := plugin.generatePKCEParameters()
 		require.NoError(t, err)
 
-		// RFC 7636 requires verifier to be 43-128 characters
+		// RFC 7636 requires a verifier of 43 to 128 characters.
 		assert.GreaterOrEqual(t, len(verifier), 43, "verifier should be at least 43 characters")
 		assert.LessOrEqual(t, len(verifier), 128, "verifier should be at most 128 characters")
 	})
@@ -95,7 +90,6 @@ func TestGeneratePKCEParameters(t *testing.T) {
 		_, challenge, err := plugin.generatePKCEParameters()
 		require.NoError(t, err)
 
-		// SHA256 hash base64 encoded should be 43 characters
 		assert.Equal(t, 43, len(challenge), "S256 challenge should be exactly 43 characters")
 	})
 }

@@ -17,7 +17,6 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// ClockSkewEdgeCasesSuite tests clock skew tolerance scenarios
 type ClockSkewEdgeCasesSuite struct {
 	suite.Suite
 
@@ -32,7 +31,6 @@ func (s *ClockSkewEdgeCasesSuite) SetupSuite() {
 }
 
 func (s *ClockSkewEdgeCasesSuite) SetupTest() {
-	// Create JWK for the test key
 	jwk := JWK{
 		Kty: "RSA",
 		Kid: s.fixture.KeyID,
@@ -55,7 +53,7 @@ func (s *ClockSkewEdgeCasesSuite) SetupTest() {
 		}
 	}
 
-	logger := NewLogger("error") // Reduce noise
+	logger := NewLogger("error")
 
 	s.tOidc = &TraefikOidc{
 		issuerURL:           s.fixture.Issuer,
@@ -95,7 +93,7 @@ func (s *ClockSkewEdgeCasesSuite) TestExactlyAtExpiry() {
 	token, err := s.fixture.TokenWithSkew(0)
 	s.Require().NoError(err)
 
-	// Token at exact expiry - behavior is implementation-defined
+	// Behavior exactly at expiry is implementation-defined.
 	err = s.tOidc.VerifyToken(token)
 	s.T().Logf("Exact expiry result: %v", err)
 }
@@ -113,17 +111,17 @@ func (s *ClockSkewEdgeCasesSuite) TestOneSecondAfterExpiry() {
 	s.Require().NoError(err)
 
 	err = s.tOidc.VerifyToken(token)
-	// With default 2-minute clock skew tolerance, 1 second past expiry should still be valid
+	// Within the default 2-minute clock skew tolerance.
 	s.NoError(err, "Token 1 second past expiry should be valid within clock skew tolerance")
 }
 
 func (s *ClockSkewEdgeCasesSuite) TestWithinSkewTolerance() {
-	// Most implementations allow 5-minute clock skew
+	// 4 minutes past expiry: many implementations allow 5 minutes of skew.
 	token, err := s.fixture.TokenWithSkew(-4 * time.Minute)
 	s.Require().NoError(err)
 
 	err = s.tOidc.VerifyToken(token)
-	// May pass or fail depending on implementation
+	// Either result is accepted.
 	s.T().Logf("4-minute expired token result: %v", err)
 }
 
@@ -139,7 +137,6 @@ func TestClockSkewEdgeCasesSuite(t *testing.T) {
 	suite.Run(t, new(ClockSkewEdgeCasesSuite))
 }
 
-// UnicodeClaimsSuite tests Unicode handling in JWT claims
 type UnicodeClaimsSuite struct {
 	suite.Suite
 
@@ -265,7 +262,6 @@ func TestUnicodeClaimsSuite(t *testing.T) {
 	suite.Run(t, new(UnicodeClaimsSuite))
 }
 
-// LargeClaimsSuite tests large claim values
 type LargeClaimsSuite struct {
 	suite.Suite
 
@@ -365,7 +361,7 @@ func (s *LargeClaimsSuite) TestManyGroups() {
 }
 
 func (s *LargeClaimsSuite) TestLongEmail() {
-	// RFC 5321 allows up to 254 characters
+	// RFC 5321 allows up to 254 characters.
 	localPart := strings.Repeat("a", 64)
 	domain := strings.Repeat("b", 63) + ".com"
 	email := localPart + "@" + domain
@@ -393,7 +389,6 @@ func TestLargeClaimsSuite(t *testing.T) {
 	suite.Run(t, new(LargeClaimsSuite))
 }
 
-// URLPathEdgeCasesSuite tests URL handling edge cases
 type URLPathEdgeCasesSuite struct {
 	suite.Suite
 }
@@ -438,7 +433,6 @@ func TestURLPathEdgeCasesSuite(t *testing.T) {
 	suite.Run(t, new(URLPathEdgeCasesSuite))
 }
 
-// ConcurrencyEdgeCasesSuite tests concurrency scenarios
 type ConcurrencyEdgeCasesSuite struct {
 	suite.Suite
 

@@ -15,14 +15,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// =============================================================================
-// Helper builders
-// =============================================================================
-
-// makeBearerJWT constructs a JWT with explicit header + claims for tests.
-// Signature is opaque (b64("signature")) — bearer tests don't exercise the
-// real cryptographic verifier; verification is bypassed via tokenCache pre-
-// seed so the bearer pipeline under test sees a "verified" token.
+// makeBearerJWT builds a JWT with an unverifiable signature; bearer tests bypass verification by
+// seeding tokenCache.
 func makeBearerJWT(t *testing.T, header, claims map[string]interface{}) string {
 	t.Helper()
 	hb, err := json.Marshal(header)
@@ -58,11 +52,8 @@ func defaultBearerClaims() map[string]interface{} {
 	}
 }
 
-// makeBearerOIDC constructs a TraefikOidc wired for bearer auth tests. The
-// real verifyTokenWithOpts pipeline is short-circuited via tokenCache pre-
-// seed: any token Set into t.tokenCache returns nil from VerifyToken,
-// letting tests exercise the post-verify bearer logic (classifier, identifier,
-// throttle, header forwarding) without standing up JWKs.
+// makeBearerOIDC wires a TraefikOidc for bearer tests. A token seeded into tokenCache passes
+// VerifyToken, so the post-verify bearer logic runs without JWKs.
 func makeBearerOIDC(t *testing.T, next http.Handler) *TraefikOidc {
 	t.Helper()
 	sm := createTestSessionManager(t)
@@ -98,9 +89,8 @@ func makeBearerOIDC(t *testing.T, next http.Handler) *TraefikOidc {
 	return oidc
 }
 
-// seedVerified pre-populates the tokenCache so verifyTokenWithOpts short-
-// circuits to nil for the given token. Mirrors the production fast-return
-// path at token_manager.go for previously-verified tokens.
+// seedVerified puts the token in tokenCache, so verifyTokenWithOpts returns nil as for a
+// previously verified token.
 func seedVerified(t *testing.T, oidc *TraefikOidc, token string, claims map[string]interface{}) {
 	t.Helper()
 	if oidc.tokenCache == nil {
@@ -108,10 +98,6 @@ func seedVerified(t *testing.T, oidc *TraefikOidc, token string, claims map[stri
 	}
 	oidc.tokenCache.Set(token, claims, time.Hour)
 }
-
-// =============================================================================
-// Unit tests — small helpers
-// =============================================================================
 
 func TestDetectBearerToken(t *testing.T) {
 	t.Parallel()
@@ -222,7 +208,7 @@ func TestResolveBearerIdentifier(t *testing.T) {
 		{name: "explicit sub", claims: map[string]interface{}{"sub": "abc"}, claim: "sub", want: "abc"},
 		{name: "custom client_id claim", claims: map[string]interface{}{"client_id": "svc"}, claim: "client_id", want: "svc"},
 		{name: "missing claim", claims: map[string]interface{}{"other": "x"}, claim: "sub", wantErr: true},
-		{name: "numeric claim", claims: map[string]interface{}{"sub": 123}, claim: "sub", want: "123"}, // R102: scalar numbers stringified, not rejected
+		{name: "numeric claim", claims: map[string]interface{}{"sub": 123}, claim: "sub", want: "123"}, // scalars are stringified, not rejected
 		{name: "object claim", claims: map[string]interface{}{"sub": map[string]interface{}{"a": 1}}, claim: "sub", wantErr: true},
 	}
 	for _, tc := range cases {
@@ -304,19 +290,17 @@ func TestBearerFailureTracker(t *testing.T) {
 	if b, retry := tr.blocked(ip); !b || retry <= 0 {
 		t.Fatalf("expected blocked with positive retry, got=%v retry=%v", b, retry)
 	}
-	// A success while a penalty is active must NOT wipe the in-effect lockout
-	// (otherwise a single success could clear an attacker's penalty).
+	// A success during an active penalty must not lift it.
 	tr.recordSuccess(ip)
 	if b, _ := tr.blocked(ip); !b {
 		t.Fatalf("expected still blocked after success while penalty active")
 	}
-	// Other IPs are unaffected.
 	if b, _ := tr.blocked("10.0.0.2"); b {
 		t.Fatalf("unrelated IP should not be blocked")
 	}
 
-	// With an expired penalty, a success resets the counter so a subsequent
-	// sub-threshold failure does not immediately re-block.
+	// After the penalty expires, success resets the counter, so one later failure does not
+	// re-block.
 	tr2 := newBearerFailureTracker(3, 60*time.Second, 1*time.Millisecond)
 	const ip2 = "10.0.0.3"
 	for i := 0; i < 3; i++ {
@@ -399,8 +383,7 @@ func TestServeHTTP_Bearer_RejectIDToken(t *testing.T) {
 		t.Fatalf("next must not run for ID token rejection")
 	})
 	oidc := makeBearerOIDC(t, next)
-	// ID-token shape: nonce claim present and no scope. detectTokenType
-	// returns true.
+	// A nonce with no scope makes detectTokenType report an ID token.
 	claims := map[string]interface{}{
 		"iss":   "https://issuer.example.com",
 		"aud":   "https://api.example.com",
@@ -434,7 +417,7 @@ func TestServeHTTP_Bearer_AlgNoneRejected(t *testing.T) {
 	header := map[string]interface{}{"alg": "none", "kid": "k1"}
 	claims := defaultBearerClaims()
 	token := makeBearerJWT(t, header, claims)
-	// Even if we pre-seeded the cache, the early alg pin runs FIRST.
+	// The alg pin runs before the cache lookup.
 	seedVerified(t, oidc, token, claims)
 
 	req := httptest.NewRequest("GET", "/api/work", nil)
@@ -591,7 +574,6 @@ func TestServeHTTP_Bearer_ThrottleTrips429(t *testing.T) {
 	oidc := makeBearerOIDC(t, next)
 	oidc.bearerFailureTracker = newBearerFailureTracker(3, 60*time.Second, 60*time.Second)
 
-	// Send malformed bearers from the same RemoteAddr until threshold trips.
 	send := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "/api/work", nil)
 		req.RemoteAddr = "10.0.0.5:1234"
@@ -641,10 +623,8 @@ func TestServeHTTP_Bearer_Introspection503_NotThrottleFailure(t *testing.T) {
 		return rw
 	}
 
-	// Four requests during an introspection outage. Each is a 503 and the
-	// per-IP failure count must stay at 0 so the threshold (3) never trips.
-	// On OLD code each 503 was counted as a throttle failure, so the 4th
-	// request would come back 429 (penalty box) instead of 503.
+	// A 503 during an introspection outage must not count as a throttle failure, or the 4th
+	// request gets 429.
 	for i := 0; i < 4; i++ {
 		rw := send()
 		if rw.Code != http.StatusServiceUnavailable {
@@ -712,8 +692,7 @@ func TestServeHTTP_Bearer_RolesGate(t *testing.T) {
 
 func TestServeHTTP_Bearer_CookieWinsByDefault(t *testing.T) {
 	t.Parallel()
-	// Both cookie and bearer present: cookie path runs (which will redirect
-	// to /authorize since the cookie is empty/unauthenticated).
+	// With cookie and bearer both present, the cookie path runs.
 	var nextCalled atomic.Bool
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		nextCalled.Store(true)
@@ -731,9 +710,7 @@ func TestServeHTTP_Bearer_CookieWinsByDefault(t *testing.T) {
 	rw := httptest.NewRecorder()
 	oidc.ServeHTTP(rw, req)
 
-	// Cookie path consumed the request; bearer was ignored. Since the
-	// cookie is empty, the cookie path will either 302 to /authorize or
-	// return 401 — in either case, next must NOT be called.
+	// The empty cookie yields a 302 or 401; next must not run.
 	if nextCalled.Load() {
 		t.Fatalf("next must not be called when bearer is ignored due to cookie precedence")
 	}
@@ -798,8 +775,6 @@ func TestServeHTTP_Bearer_MalformedJWT(t *testing.T) {
 func TestServeHTTP_Bearer_FeatureOffPassesThrough(t *testing.T) {
 	t.Parallel()
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Should not be reached: cookie path runs and (with no session)
-		// will redirect or 401. We assert no panic / next not called.
 		t.Fatalf("next must not run when bearer is off and no valid session exists")
 	})
 	oidc := makeBearerOIDC(t, next)
@@ -811,16 +786,10 @@ func TestServeHTTP_Bearer_FeatureOffPassesThrough(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	rw := httptest.NewRecorder()
 	oidc.ServeHTTP(rw, req)
-	// Expect non-200: either 302 to /authorize or 401. The point is the
-	// bearer pipeline didn't run.
 	if rw.Code == http.StatusOK {
 		t.Fatalf("expected non-200 when bearer is off; got %d", rw.Code)
 	}
 }
-
-// =============================================================================
-// Startup validation tests
-// =============================================================================
 
 func TestStartupValidation_BearerRequiresAudience(t *testing.T) {
 	t.Parallel()
@@ -872,10 +841,6 @@ func TestStartupValidation_BearerRejectsEmailIdentifier(t *testing.T) {
 		t.Fatalf("expected email-identifier rejection, got %v", err)
 	}
 }
-
-// =============================================================================
-// Principal invariants
-// =============================================================================
 
 func TestBuildPrincipalFromSession_NoIdentifier(t *testing.T) {
 	t.Parallel()

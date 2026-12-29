@@ -1,18 +1,6 @@
 package traefikoidc
 
-// Shared JWT/JWKS construction helpers for round-regression tests.
-//
-// Moved here for FIX-41: writeJWKS, signRSAJWTForTest and makeJWTForTest
-// were each declared inside a single round file (review_r54, review_r109,
-// review_r102) but consumed by other round files, so deleting or renaming
-// the declaring file silently broke the consumer. Every review_rNN*_test.go
-// file must depend only on shared helpers like this one, never on another
-// round file.
-//
-// makeTestJWT joined this file for the same reason (R4 re-review): it was
-// declared inside review_r92_test.go but consumed by
-// access_token_unexpired_iat_optional_test.go, a FIX-round test file — the
-// dependency was not even confined to other round files.
+// Shared JWT and JWKS test helpers.
 
 import (
 	"crypto"
@@ -25,8 +13,7 @@ import (
 	"testing"
 )
 
-// writeJWKS encodes a single-key RSA JWKS response for kid/pub to w. Used by
-// JWKS-rotation and live-refresh tests that stand up an httptest.Server.
+// writeJWKS writes a single-key RSA JWKS response.
 func writeJWKS(t *testing.T, w http.ResponseWriter, kid string, pub *rsa.PublicKey) {
 	t.Helper()
 	jwk := JWK{
@@ -39,9 +26,7 @@ func writeJWKS(t *testing.T, w http.ResponseWriter, kid string, pub *rsa.PublicK
 	_ = json.NewEncoder(w).Encode(JWKSet{Keys: []JWK{jwk}})
 }
 
-// signRSAJWTForTest builds an RS256-signed JWT with the given kid and claims,
-// suitable for exercising real signature verification (unlike makeJWTForTest
-// which uses alg=none).
+// signRSAJWTForTest builds an RS256 JWT with a real signature.
 func signRSAJWTForTest(t *testing.T, key *rsa.PrivateKey, kid string, claims map[string]any) string {
 	t.Helper()
 	header, _ := json.Marshal(map[string]any{"alg": "RS256", "typ": "JWT", "kid": kid})
@@ -56,17 +41,15 @@ func signRSAJWTForTest(t *testing.T, key *rsa.PrivateKey, kid string, claims map
 	return signing + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
-// makeJWTForTest builds an unsigned (alg=none) JWT carrying claims. Used by
-// tests that only need claims to parse, not a verifiable signature.
+// makeJWTForTest builds an unsigned (alg=none) JWT for claim parsing only.
 func makeJWTForTest(claims map[string]any) string {
 	h, _ := json.Marshal(map[string]any{"alg": "none", "typ": "JWT"})
 	p, _ := json.Marshal(claims)
 	return base64.RawURLEncoding.EncodeToString(h) + "." + base64.RawURLEncoding.EncodeToString(p) + ".c2ln"
 }
 
-// makeTestJWT builds a syntactically valid 3-part JWT with the given claims.
-// The signature segment is not cryptographically validated by callers that
-// only parse claims (e.g. accessTokenUnexpired), so a static value is fine.
+// makeTestJWT builds a 3-part JWT whose signature is not validated by claim-only callers such as
+// accessTokenUnexpired.
 func makeTestJWT(t *testing.T, claims map[string]interface{}) string {
 	t.Helper()
 	hdr, err := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT"})
@@ -81,15 +64,13 @@ func makeTestJWT(t *testing.T, claims map[string]interface{}) string {
 		base64.RawURLEncoding.EncodeToString(pl) + ".c2ln"
 }
 
-// tokenWithGroups builds a JWT whose signature segment is long enough to pass
-// the session chunk manager's format validation (>=10 chars) so the access
-// token round-trips through Set/GetAccessToken.
+// tokenWithGroups uses a signature of at least 10 characters, which the session chunk manager
+// requires to round-trip the token.
 func tokenWithGroups(t *testing.T, claims map[string]interface{}) string {
 	t.Helper()
 	hdr, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT"})
 	pl, _ := json.Marshal(claims)
-	// Varied (non-repeating) signature bytes so the session chunk manager's
-	// repeated-character heuristic does not reject it.
+	// Varied bytes avoid the chunk manager's repeated-character rejection.
 	sigBytes := make([]byte, 32)
 	for i := range sigBytes {
 		sigBytes[i] = byte(i + 1)

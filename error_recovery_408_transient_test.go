@@ -5,18 +5,9 @@ import (
 	"testing"
 )
 
-// TestIsTerminalClientError408IsTransient pins that HTTP 408 Request Timeout
-// is treated as a transient, service-health signal by isTerminalClientError,
-// not as a terminal per-request client error. A token endpoint (or a proxy
-// in front of it) returns 408 when the upstream is slow, which is the same
-// reasoning FIX-13 already applies in token_validation_rs.go's classifier
-// and bearer_auth.go, and that internal/recovery/base.go and metrics.go
-// apply via their RetryableStatusCodes/isRetryable checks. isTerminalClientError
-// must classify 408 the same way, or a burst of token-endpoint 408s never
-// opens the refresh circuit breaker.
-//
-// Fail-on-old: isTerminalClientError excluded only 429, so it reported 408
-// as terminal.
+// isTerminalClientError must treat HTTP 408 as transient, as token_validation_rs.go,
+// bearer_auth.go and internal/recovery do. Otherwise a burst of token-endpoint 408s never opens
+// the refresh circuit breaker.
 func TestIsTerminalClientError408IsTransient(t *testing.T) {
 	err := &HTTPError{StatusCode: 408, Message: "request timeout"}
 	if isTerminalClientError(err) {
@@ -24,14 +15,7 @@ func TestIsTerminalClientError408IsTransient(t *testing.T) {
 	}
 }
 
-// TestCircuitBreakerHalfOpenRequestTimeoutReopens pins the same contract at
-// the circuit-breaker level: a 408 probe result must still reopen a
-// half-open breaker, exactly like the existing 429 case
-// (TestCircuitBreakerHalfOpenRateLimitReopens in error_recovery_fix09_test.go).
-//
-// Fail-on-old: with 408 misclassified as terminal, recordFailure's HalfOpen
-// exemption for terminal client errors (FIX-09) swallowed it and the breaker
-// stayed HalfOpen instead of reopening.
+// A 408 probe result reopens a half-open breaker, like 429.
 func TestCircuitBreakerHalfOpenRequestTimeoutReopens(t *testing.T) {
 	cb := newFix09HalfOpenBreaker(t)
 

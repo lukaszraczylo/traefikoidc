@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// TestDynamicClientRegistrarCreation tests creating a new DCR registrar
 func TestDynamicClientRegistrarCreation(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -71,7 +70,7 @@ func TestDynamicClientRegistrarCreation(t *testing.T) {
 				t.Error("Config not set correctly")
 			}
 
-			// Logger should never be nil (fallback to no-op logger)
+			// A nil logger falls back to a no-op logger.
 			if registrar.logger == nil {
 				t.Error("Logger should not be nil")
 			}
@@ -79,14 +78,11 @@ func TestDynamicClientRegistrarCreation(t *testing.T) {
 	}
 }
 
-// TestRegisterClientSuccess tests successful client registration
 func TestRegisterClientSuccess(t *testing.T) {
-	// Create mock server that returns successful registration response
 	expectedClientID := "test-client-id-12345"
 	expectedClientSecret := "test-client-secret-67890"
 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Verify request
 		if r.Method != http.MethodPost {
 			t.Errorf("Expected POST request, got %s", r.Method)
 		}
@@ -95,7 +91,6 @@ func TestRegisterClientSuccess(t *testing.T) {
 			t.Errorf("Expected Content-Type: application/json, got %s", r.Header.Get("Content-Type"))
 		}
 
-		// Parse request body
 		var reqBody map[string]interface{}
 		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
 			t.Errorf("Failed to decode request body: %v", err)
@@ -103,17 +98,15 @@ func TestRegisterClientSuccess(t *testing.T) {
 			return
 		}
 
-		// Verify redirect_uris is present
 		if _, ok := reqBody["redirect_uris"]; !ok {
 			t.Error("redirect_uris missing from request")
 		}
 
-		// Return successful response
 		resp := ClientRegistrationResponse{
 			ClientID:              expectedClientID,
 			ClientSecret:          expectedClientSecret,
 			ClientIDIssuedAt:      time.Now().Unix(),
-			ClientSecretExpiresAt: 0, // Never expires
+			ClientSecretExpiresAt: 0,
 			RedirectURIs:          []string{"https://example.com/callback"},
 			ResponseTypes:         []string{"code"},
 			GrantTypes:            []string{"authorization_code", "refresh_token"},
@@ -127,7 +120,6 @@ func TestRegisterClientSuccess(t *testing.T) {
 	}))
 	defer server.Close()
 
-	// Create registrar
 	dcrConfig := &DynamicClientRegistrationConfig{
 		Enabled: true,
 		ClientMetadata: &ClientRegistrationMetadata{
@@ -143,7 +135,6 @@ func TestRegisterClientSuccess(t *testing.T) {
 		server.URL,
 	)
 
-	// Perform registration
 	ctx := context.Background()
 	resp, err := registrar.RegisterClient(ctx, server.URL+"/register")
 
@@ -159,7 +150,6 @@ func TestRegisterClientSuccess(t *testing.T) {
 		t.Errorf("ClientSecret mismatch: got %s, want %s", resp.ClientSecret, expectedClientSecret)
 	}
 
-	// Verify response is cached
 	cached := registrar.GetCachedResponse()
 	if cached == nil {
 		t.Fatal("Response should be cached")
@@ -169,13 +159,11 @@ func TestRegisterClientSuccess(t *testing.T) {
 	}
 }
 
-// TestRegisterClientWithInitialAccessToken tests registration with an initial access token
 func TestRegisterClientWithInitialAccessToken(t *testing.T) {
 	expectedToken := "initial-access-token-12345"
 	receivedToken := ""
 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Capture the authorization header
 		authHeader := r.Header.Get("Authorization")
 		if authHeader != "" {
 			receivedToken = authHeader
@@ -220,7 +208,6 @@ func TestRegisterClientWithInitialAccessToken(t *testing.T) {
 	}
 }
 
-// TestRegisterClientError tests error handling during registration
 func TestRegisterClientError(t *testing.T) {
 	tests := []struct {
 		serverResponse func(w http.ResponseWriter, r *http.Request)
@@ -318,7 +305,6 @@ func TestRegisterClientError(t *testing.T) {
 	}
 }
 
-// TestRegisterClientDisabled tests that registration fails when not enabled
 func TestRegisterClientDisabled(t *testing.T) {
 	tests := []struct {
 		dcrConfig *DynamicClientRegistrationConfig
@@ -359,7 +345,6 @@ func TestRegisterClientDisabled(t *testing.T) {
 	}
 }
 
-// TestRegisterClientMissingRedirectURIs tests that registration fails without redirect_uris
 func TestRegisterClientMissingRedirectURIs(t *testing.T) {
 	dcrConfig := &DynamicClientRegistrationConfig{
 		Enabled: true,
@@ -388,7 +373,6 @@ func TestRegisterClientMissingRedirectURIs(t *testing.T) {
 	}
 }
 
-// TestRegisterClientNoEndpoint tests that registration fails without an endpoint
 func TestRegisterClientNoEndpoint(t *testing.T) {
 	dcrConfig := &DynamicClientRegistrationConfig{
 		Enabled: true,
@@ -416,7 +400,6 @@ func TestRegisterClientNoEndpoint(t *testing.T) {
 	}
 }
 
-// TestRegisterClientHTTPSRequired tests that HTTPS is required for non-localhost endpoints
 func TestRegisterClientHTTPSRequired(t *testing.T) {
 	dcrConfig := &DynamicClientRegistrationConfig{
 		Enabled: true,
@@ -444,9 +427,7 @@ func TestRegisterClientHTTPSRequired(t *testing.T) {
 	}
 }
 
-// TestRegisterClientCredentialsPersistence tests saving and loading credentials
 func TestRegisterClientCredentialsPersistence(t *testing.T) {
-	// Create a temp file for credentials
 	tempDir := t.TempDir()
 	credentialsFile := filepath.Join(tempDir, "test-credentials.json")
 
@@ -481,7 +462,6 @@ func TestRegisterClientCredentialsPersistence(t *testing.T) {
 	)
 	registrar.SetIntegrityKey(dcrTestKeyA)
 
-	// First registration - should hit the server
 	ctx := context.Background()
 	resp, err := registrar.RegisterClient(ctx, server.URL+"/register")
 	if err != nil {
@@ -492,12 +472,10 @@ func TestRegisterClientCredentialsPersistence(t *testing.T) {
 		t.Errorf("ClientID mismatch: got %s, want %s", resp.ClientID, expectedClientID)
 	}
 
-	// Verify credentials file was created
 	if _, err := os.Stat(credentialsFile); os.IsNotExist(err) {
 		t.Fatal("Credentials file was not created")
 	}
 
-	// Create a new registrar to test loading
 	registrar2 := NewDynamicClientRegistrar(
 		server.Client(),
 		NewLogger("DEBUG"),
@@ -506,7 +484,6 @@ func TestRegisterClientCredentialsPersistence(t *testing.T) {
 	)
 	registrar2.SetIntegrityKey(dcrTestKeyA)
 
-	// Second registration - should load from file
 	resp2, err := registrar2.RegisterClient(ctx, server.URL+"/register")
 	if err != nil {
 		t.Fatalf("Second registration failed: %v", err)
@@ -517,7 +494,6 @@ func TestRegisterClientCredentialsPersistence(t *testing.T) {
 	}
 }
 
-// TestCredentialsValidation tests the areCredentialsValid function
 func TestCredentialsValidation(t *testing.T) {
 	dcrConfig := &DynamicClientRegistrationConfig{Enabled: true}
 	registrar := NewDynamicClientRegistrar(&http.Client{}, NewLogger("DEBUG"), dcrConfig, "https://example.com")
@@ -585,7 +561,6 @@ func TestCredentialsValidation(t *testing.T) {
 	}
 }
 
-// TestBuildRegistrationRequest tests the request body construction
 func TestBuildRegistrationRequest(t *testing.T) {
 	tests := []struct {
 		metadata       *ClientRegistrationMetadata
@@ -686,7 +661,6 @@ func TestBuildRegistrationRequest(t *testing.T) {
 					continue
 				}
 
-				// Compare JSON representations for slices
 				expectedJSON, _ := json.Marshal(expectedValue)
 				actualJSON, _ := json.Marshal(actualValue)
 				if string(expectedJSON) != string(actualJSON) {
@@ -697,7 +671,6 @@ func TestBuildRegistrationRequest(t *testing.T) {
 	}
 }
 
-// TestProviderMetadataRegistrationEndpoint tests that registration_endpoint is parsed from metadata
 func TestProviderMetadataRegistrationEndpoint(t *testing.T) {
 	metadata := &ProviderMetadata{
 		Issuer:          "https://example.com",
@@ -712,7 +685,6 @@ func TestProviderMetadataRegistrationEndpoint(t *testing.T) {
 	}
 }
 
-// TestDCRConfigDefaults tests default configuration values
 func TestDCRConfigDefaults(t *testing.T) {
 	dcrConfig := &DynamicClientRegistrationConfig{
 		Enabled: true,
@@ -725,13 +697,11 @@ func TestDCRConfigDefaults(t *testing.T) {
 		"https://example.com",
 	)
 
-	// Test default credentials file path
 	path := registrar.credentialsFilePath()
 	if path != "/tmp/oidc-client-credentials.json" {
 		t.Errorf("Default credentials file path mismatch: got %s", path)
 	}
 
-	// Test custom credentials file path
 	dcrConfig.CredentialsFile = "/custom/path/credentials.json"
 	path = registrar.credentialsFilePath()
 	if path != "/custom/path/credentials.json" {
@@ -739,7 +709,6 @@ func TestDCRConfigDefaults(t *testing.T) {
 	}
 }
 
-// stringContains is a helper function to check if a string contains a substring
 func stringContains(s, substr string) bool {
 	return len(s) >= len(substr) && (s == substr || len(s) > 0 && stringContainsHelper(s, substr))
 }

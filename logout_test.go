@@ -21,7 +21,6 @@ import (
 
 // TestBackchannelLogoutBasic tests the basic backchannel logout flow
 func TestBackchannelLogoutBasic(t *testing.T) {
-	// Create a mock cache for session invalidation
 	mockCache := &mockCacheInterface{}
 
 	oidc := &TraefikOidc{
@@ -82,7 +81,6 @@ func TestBackchannelLogoutBasic(t *testing.T) {
 
 // TestFrontchannelLogoutBasic tests the basic front-channel logout flow
 func TestFrontchannelLogoutBasic(t *testing.T) {
-	// Create a mock cache for session invalidation
 	mockCache := &mockCacheInterface{}
 
 	oidc := &TraefikOidc{
@@ -125,10 +123,7 @@ func TestFrontchannelLogoutBasic(t *testing.T) {
 			expectedStatus: http.StatusOK,
 		},
 		{
-			// Front-channel logout MUST carry a matching issuer. A request
-			// omitting iss is rejected so an unauthenticated attacker cannot
-			// force-logout a session whose sid is known by simply leaving iss
-			// out (audit rank 30).
+			// Without a matching iss, anyone who knows a sid could force a logout.
 			name:           "Missing issuer is rejected",
 			method:         http.MethodGet,
 			queryParams:    map[string]string{"sid": "session456"},
@@ -156,13 +151,10 @@ func TestFrontchannelLogoutBasic(t *testing.T) {
 				t.Errorf("Expected status %d, got %d", tc.expectedStatus, rw.Code)
 			}
 
-			// For successful logout, verify response headers
 			if tc.expectedStatus == http.StatusOK {
-				// Should not have X-Frame-Options (to allow iframe embedding)
 				if rw.Header().Get("X-Frame-Options") != "" {
 					t.Error("Expected X-Frame-Options to be removed for front-channel logout")
 				}
-				// Should have HTML content type
 				contentType := rw.Header().Get("Content-Type")
 				if !strings.Contains(contentType, "text/html") {
 					t.Errorf("Expected HTML content type, got %s", contentType)
@@ -172,7 +164,6 @@ func TestFrontchannelLogoutBasic(t *testing.T) {
 	}
 }
 
-// TestSessionInvalidation tests session invalidation storage and retrieval
 func TestSessionInvalidation(t *testing.T) {
 	mockCache := &mockCacheInterface{
 		data: make(map[string]interface{}),
@@ -183,32 +174,27 @@ func TestSessionInvalidation(t *testing.T) {
 		sessionInvalidationCache: mockCache,
 	}
 
-	// Test invalidating by session ID
 	err := oidc.invalidateSession("session123", "")
 	if err != nil {
 		t.Fatalf("Failed to invalidate session by sid: %v", err)
 	}
 
-	// Verify the session was invalidated
 	key := oidc.buildSessionInvalidationKey("sid", "session123")
 	if _, found := mockCache.data[key]; !found {
 		t.Error("Session invalidation by sid was not stored")
 	}
 
-	// Test invalidating by subject
 	err = oidc.invalidateSession("", "user@example.com")
 	if err != nil {
 		t.Fatalf("Failed to invalidate session by sub: %v", err)
 	}
 
-	// Verify the subject was invalidated
 	key = oidc.buildSessionInvalidationKey("sub", "user@example.com")
 	if _, found := mockCache.data[key]; !found {
 		t.Error("Session invalidation by sub was not stored")
 	}
 }
 
-// TestIsSessionInvalidated tests checking if a session is invalidated
 func TestIsSessionInvalidated(t *testing.T) {
 	mockCache := &mockCacheInterface{
 		data: make(map[string]interface{}),
@@ -219,30 +205,24 @@ func TestIsSessionInvalidated(t *testing.T) {
 		sessionInvalidationCache: mockCache,
 	}
 
-	// Session created now
 	sessionCreatedAt := time.Now()
 
-	// Initially, session should not be invalidated
 	if oidc.isSessionInvalidated("session123", "user@example.com", sessionCreatedAt) {
 		t.Error("Session should not be invalidated initially")
 	}
 
-	// Invalidate the session
 	_ = oidc.invalidateSession("session123", "")
 
-	// Now session should be invalidated
 	if !oidc.isSessionInvalidated("session123", "", sessionCreatedAt) {
 		t.Error("Session should be invalidated after invalidateSession call")
 	}
 
-	// Session created after invalidation should not be affected
 	futureSession := time.Now().Add(1 * time.Hour)
 	if oidc.isSessionInvalidated("session123", "", futureSession) {
 		t.Error("Session created after invalidation should not be affected")
 	}
 }
 
-// TestLogoutTokenValidation tests logout token claim validation
 func TestLogoutTokenValidation(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -293,16 +273,12 @@ func TestLogoutTokenValidation(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// We can't directly test validateLogoutToken without a properly signed JWT,
-			// but we can verify the validation logic through the claims struct
+			// validateLogoutToken needs a signed JWT, so this checks the claims struct only.
 			if tc.claims.Events == nil && tc.expectError && strings.Contains(tc.errorMsg, "events") {
-				// Events validation would fail
 			}
 			if tc.claims.SessionID == "" && tc.claims.Subject == "" && tc.expectError && strings.Contains(tc.errorMsg, "sid or sub") {
-				// sid/sub validation would fail
 			}
 			if tc.claims.Nonce != "" && tc.expectError && strings.Contains(tc.errorMsg, "nonce") {
-				// nonce validation would fail
 			}
 		})
 	}
@@ -362,25 +338,21 @@ func TestLogoutTokenAudienceValidation(t *testing.T) {
 	}
 }
 
-// TestExtractSessionInfo tests extraction of session info from ID tokens
 func TestExtractSessionInfo(t *testing.T) {
 	oidc := &TraefikOidc{
 		logger: NewLogger("debug"),
 	}
 
-	// Test with empty token
 	sid, sub, createdAt := oidc.extractSessionInfo("")
 	if sid != "" || sub != "" || !createdAt.IsZero() {
 		t.Error("Empty token should return empty values")
 	}
 
-	// Test with invalid token
 	sid, sub, createdAt = oidc.extractSessionInfo("not-a-valid-jwt")
 	if sid != "" || sub != "" || !createdAt.IsZero() {
 		t.Error("Invalid token should return empty values")
 	}
 
-	// Create a simple unsigned JWT for testing (header.claims.signature)
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
 	now := time.Now().Unix()
 	claimsJSON := fmt.Sprintf(`{"sid":"test-session-id","sub":"test-subject","iat":%d}`, now)
@@ -399,7 +371,6 @@ func TestExtractSessionInfo(t *testing.T) {
 	}
 }
 
-// TestMiddlewareBackchannelLogoutRouting tests that backchannel logout requests are routed correctly
 func TestMiddlewareBackchannelLogoutRouting(t *testing.T) {
 	mockCache := &mockCacheInterface{
 		data: make(map[string]interface{}),
@@ -425,14 +396,12 @@ func TestMiddlewareBackchannelLogoutRouting(t *testing.T) {
 	}
 	close(oidc.initComplete)
 
-	// Request to backchannel logout path should be handled
 	req := httptest.NewRequest(http.MethodPost, "/backchannel-logout", nil)
 	rw := httptest.NewRecorder()
 
 	oidc.ServeHTTP(rw, req)
 
-	// Should return 400 (bad request) because no logout_token provided
-	// but importantly should NOT call next handler
+	// 400 without logout_token, and next is not called.
 	if rw.Code != http.StatusBadRequest {
 		t.Errorf("Expected status 400 for missing logout_token, got %d", rw.Code)
 	}
@@ -441,7 +410,6 @@ func TestMiddlewareBackchannelLogoutRouting(t *testing.T) {
 	}
 }
 
-// TestMiddlewareFrontchannelLogoutRouting tests that front-channel logout requests are routed correctly
 func TestMiddlewareFrontchannelLogoutRouting(t *testing.T) {
 	mockCache := &mockCacheInterface{
 		data: make(map[string]interface{}),
@@ -467,14 +435,12 @@ func TestMiddlewareFrontchannelLogoutRouting(t *testing.T) {
 	}
 	close(oidc.initComplete)
 
-	// Request to front-channel logout path with valid sid + matching issuer
-	// should succeed. The issuer is now required (audit rank 30), so supply it.
+	// A valid sid and matching issuer succeed.
 	req := httptest.NewRequest(http.MethodGet, "/frontchannel-logout?sid=test-session&iss=https://provider.example.com", nil)
 	rw := httptest.NewRecorder()
 
 	oidc.ServeHTTP(rw, req)
 
-	// Should return 200 OK
 	if rw.Code != http.StatusOK {
 		t.Errorf("Expected status 200, got %d", rw.Code)
 	}
@@ -494,15 +460,15 @@ func TestNormalizeLogoutPath(t *testing.T) {
 		{"logout", "/logout"},
 		{"/backchannel-logout", "/backchannel-logout"},
 		{"backchannel-logout", "/backchannel-logout"},
-		// Security: prevent open redirect via //
+		// open redirect via //
 		{"//evil.com", "/evil.com"},
 		{"//evil.com/path", "/evil.com/path"},
-		// Security: prevent open redirect via /\
+		// open redirect via /\
 		{"/\\evil.com", "/evil.com"},
 		{"/\\evil.com/path", "/evil.com/path"},
-		// Security: multiple leading slashes
+		// multiple leading slashes
 		{"///example.com", "/example.com"},
-		// Security: mixed slashes
+		// mixed slashes
 		{"//\\example.com", "/example.com"},
 	}
 
@@ -516,7 +482,6 @@ func TestNormalizeLogoutPath(t *testing.T) {
 	}
 }
 
-// mockCacheInterface implements CacheInterface for testing
 type mockCacheInterface struct {
 	mu   sync.Mutex
 	data map[string]interface{}
@@ -570,13 +535,11 @@ func (m *mockCacheInterface) GetStats() map[string]interface{} {
 
 // TestBackchannelLogoutWithValidToken tests backchannel logout with a properly formatted (but unsigned) token
 func TestBackchannelLogoutWithValidToken(t *testing.T) {
-	// This test verifies the token parsing and validation logic
-	// Note: In production, the token would need to be properly signed by the IdP
+	// Parsing only: the token is unsigned, so signature verification fails.
 	mockCache := &mockCacheInterface{
 		data: make(map[string]interface{}),
 	}
 
-	// Create mock JWK cache that returns keys
 	mockJWKCache := &mockJWKCacheForLogout{}
 
 	oidc := &TraefikOidc{
@@ -604,8 +567,7 @@ func TestBackchannelLogoutWithValidToken(t *testing.T) {
 	claims := base64.RawURLEncoding.EncodeToString([]byte(claimsJSON))
 	logoutToken := header + "." + claims + ".fake-signature"
 
-	// This should fail because of invalid signature, but we can verify
-	// the token parsing works up to signature verification
+	// Fails at signature verification.
 	req := httptest.NewRequest(http.MethodPost, "/backchannel-logout",
 		strings.NewReader("logout_token="+url.QueryEscape(logoutToken)))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -613,20 +575,16 @@ func TestBackchannelLogoutWithValidToken(t *testing.T) {
 
 	oidc.handleBackchannelLogout(rw, req)
 
-	// Should fail with 400 due to signature verification failure
 	if rw.Code != http.StatusBadRequest {
 		t.Errorf("Expected status 400, got %d", rw.Code)
 	}
 }
 
-// mockJWKCacheForLogout implements JWKCacheInterface for testing
 type mockJWKCacheForLogout struct{}
 
 func (m *mockJWKCacheForLogout) GetJWKS(ctx context.Context, jwksURL string, httpClient *http.Client) (*JWKSet, error) {
-	// Generate a test ECDSA key pair
 	privateKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 
-	// Convert public key to JWK format
 	x := base64.RawURLEncoding.EncodeToString(privateKey.PublicKey.X.Bytes())
 	y := base64.RawURLEncoding.EncodeToString(privateKey.PublicKey.Y.Bytes())
 
@@ -673,9 +631,8 @@ func (m *mockJWKCacheForLogout) Clear()   {}
 func (m *mockJWKCacheForLogout) Cleanup() {}
 func (m *mockJWKCacheForLogout) Close()   {}
 
-// TestBackchannelLogoutIntegration tests the full backchannel logout flow with a properly signed token
+// Full back-channel logout with a signed token.
 func TestBackchannelLogoutIntegration(t *testing.T) {
-	// Generate ECDSA key pair for signing
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("Failed to generate key: %v", err)
@@ -685,7 +642,6 @@ func TestBackchannelLogoutIntegration(t *testing.T) {
 		data: make(map[string]interface{}),
 	}
 
-	// Create JWK cache that returns our test key
 	x := base64.RawURLEncoding.EncodeToString(privateKey.PublicKey.X.Bytes())
 	y := base64.RawURLEncoding.EncodeToString(privateKey.PublicKey.Y.Bytes())
 
@@ -716,7 +672,6 @@ func TestBackchannelLogoutIntegration(t *testing.T) {
 		jwksURL:                  "https://provider.example.com/.well-known/jwks.json",
 	}
 
-	// Create and sign a valid logout token
 	header := map[string]interface{}{
 		"alg": "ES256",
 		"typ": "logout+jwt",
@@ -740,7 +695,6 @@ func TestBackchannelLogoutIntegration(t *testing.T) {
 	claimsJSON, _ := json.Marshal(claims)
 	claimsB64 := base64.RawURLEncoding.EncodeToString(claimsJSON)
 
-	// Sign the token
 	signingInput := headerB64 + "." + claimsB64
 	hash := sha256.Sum256([]byte(signingInput))
 	r, s, err := ecdsa.Sign(rand.Reader, privateKey, hash[:])
@@ -748,7 +702,6 @@ func TestBackchannelLogoutIntegration(t *testing.T) {
 		t.Fatalf("Failed to sign token: %v", err)
 	}
 
-	// Convert signature to fixed-size format (32 bytes each for P-256)
 	rBytes := r.Bytes()
 	sBytes := s.Bytes()
 	sigBytes := make([]byte, 64)
@@ -765,19 +718,17 @@ func TestBackchannelLogoutIntegration(t *testing.T) {
 
 	oidc.handleBackchannelLogout(rw, req)
 
-	// Should succeed with 200 OK
 	if rw.Code != http.StatusOK {
 		t.Errorf("Expected status 200, got %d: %s", rw.Code, rw.Body.String())
 	}
 
-	// Verify session was invalidated
 	key := oidc.buildSessionInvalidationKey("sid", "session-to-logout")
 	if _, found := mockCache.data[key]; !found {
 		t.Error("Session should have been invalidated")
 	}
 }
 
-// staticJWKCache returns a static JWKS for testing
+// staticJWKCache returns a fixed JWKS.
 type staticJWKCache struct {
 	jwks *JWKSet
 }
@@ -840,20 +791,17 @@ func TestDetermineLogoutPath(t *testing.T) {
 	}
 }
 
-// TestSessionInvalidationWithNilCache tests that session invalidation handles nil cache gracefully
 func TestSessionInvalidationWithNilCache(t *testing.T) {
 	oidc := &TraefikOidc{
 		logger:                   NewLogger("debug"),
 		sessionInvalidationCache: nil,
 	}
 
-	// Should return error for nil cache
 	err := oidc.invalidateSession("session123", "")
 	if err == nil {
 		t.Error("Expected error for nil cache")
 	}
 
-	// isSessionInvalidated should return false for nil cache
 	if oidc.isSessionInvalidated("session123", "", time.Now()) {
 		t.Error("Expected false for nil cache")
 	}
@@ -909,7 +857,6 @@ func TestBackchannelLogoutWithSubOnly(t *testing.T) {
 		t.Errorf("Expected status 200, got %d: %s", rw.Code, rw.Body.String())
 	}
 
-	// Verify subject was invalidated
 	key := oidc.buildSessionInvalidationKey("sub", "user@example.com")
 	if _, found := mockCache.data[key]; !found {
 		t.Error("Subject should have been invalidated")
@@ -963,7 +910,6 @@ func TestBackchannelLogoutWithBothSidAndSub(t *testing.T) {
 		t.Errorf("Expected status 200, got %d", rw.Code)
 	}
 
-	// Both sid and sub should be invalidated
 	sidKey := oidc.buildSessionInvalidationKey("sid", "session-123")
 	subKey := oidc.buildSessionInvalidationKey("sub", "user@example.com")
 	if _, found := mockCache.data[sidKey]; !found {
@@ -999,7 +945,7 @@ func TestBackchannelLogoutWrongIssuer(t *testing.T) {
 	}
 
 	logoutToken := createSignedLogoutToken(t, privateKey, map[string]interface{}{
-		"iss": "https://wrong-issuer.com", // Wrong issuer
+		"iss": "https://wrong-issuer.com",
 		"aud": "test-client",
 		"iat": time.Now().Unix(),
 		"jti": "unique-id-wrong-iss",
@@ -1047,7 +993,7 @@ func TestBackchannelLogoutWrongAudience(t *testing.T) {
 
 	logoutToken := createSignedLogoutToken(t, privateKey, map[string]interface{}{
 		"iss": "https://provider.example.com",
-		"aud": "wrong-client-id", // Wrong audience
+		"aud": "wrong-client-id",
 		"iat": time.Now().Unix(),
 		"jti": "unique-id-wrong-aud",
 		"events": map[string]interface{}{
@@ -1092,11 +1038,11 @@ func TestBackchannelLogoutExpiredToken(t *testing.T) {
 		jwksURL:                  "https://provider.example.com/.well-known/jwks.json",
 	}
 
-	// Token issued 20 minutes ago (> 15 min allowed)
+	// older than the 15 minute limit
 	logoutToken := createSignedLogoutToken(t, privateKey, map[string]interface{}{
 		"iss": "https://provider.example.com",
 		"aud": "test-client",
-		"iat": time.Now().Add(-20 * time.Minute).Unix(), // Too old
+		"iat": time.Now().Add(-20 * time.Minute).Unix(),
 		"jti": "unique-id-expired",
 		"events": map[string]interface{}{
 			"http://schemas.openid.net/event/backchannel-logout": map[string]interface{}{},
@@ -1140,11 +1086,11 @@ func TestBackchannelLogoutFutureToken(t *testing.T) {
 		jwksURL:                  "https://provider.example.com/.well-known/jwks.json",
 	}
 
-	// Token issued 10 minutes in the future (> 5 min clock skew allowed)
+	// beyond the 5 minute clock skew
 	logoutToken := createSignedLogoutToken(t, privateKey, map[string]interface{}{
 		"iss": "https://provider.example.com",
 		"aud": "test-client",
-		"iat": time.Now().Add(10 * time.Minute).Unix(), // Future
+		"iat": time.Now().Add(10 * time.Minute).Unix(),
 		"jti": "unique-id-future",
 		"events": map[string]interface{}{
 			"http://schemas.openid.net/event/backchannel-logout": map[string]interface{}{},
@@ -1195,7 +1141,6 @@ func TestBackchannelLogoutMissingEvents(t *testing.T) {
 		"iat": time.Now().Unix(),
 		"jti": "unique-id-no-events",
 		"sid": "session-123",
-		// No events claim
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/backchannel-logout",
@@ -1241,7 +1186,7 @@ func TestBackchannelLogoutWrongEventType(t *testing.T) {
 		"iat": time.Now().Unix(),
 		"jti": "unique-id-wrong-event",
 		"events": map[string]interface{}{
-			"http://schemas.openid.net/event/wrong-event": map[string]interface{}{}, // Wrong event
+			"http://schemas.openid.net/event/wrong-event": map[string]interface{}{},
 		},
 		"sid": "session-123",
 	})
@@ -1282,7 +1227,7 @@ func TestBackchannelLogoutWithNonce(t *testing.T) {
 		jwksURL:                  "https://provider.example.com/.well-known/jwks.json",
 	}
 
-	// Token with nonce (not allowed per spec)
+	// Back-channel logout tokens must not carry a nonce.
 	logoutToken := createSignedLogoutToken(t, privateKey, map[string]interface{}{
 		"iss": "https://provider.example.com",
 		"aud": "test-client",
@@ -1342,7 +1287,6 @@ func TestBackchannelLogoutRawJWTBody(t *testing.T) {
 		"sid": "session-raw-body",
 	})
 
-	// Send raw JWT in body (no form encoding)
 	req := httptest.NewRequest(http.MethodPost, "/backchannel-logout", strings.NewReader(logoutToken))
 	req.Header.Set("Content-Type", "application/jwt")
 	rw := httptest.NewRecorder()
@@ -1353,7 +1297,6 @@ func TestBackchannelLogoutRawJWTBody(t *testing.T) {
 		t.Errorf("Expected status 200, got %d: %s", rw.Code, rw.Body.String())
 	}
 
-	// Verify session was invalidated
 	key := oidc.buildSessionInvalidationKey("sid", "session-raw-body")
 	if _, found := mockCache.data[key]; !found {
 		t.Error("Session should have been invalidated")
@@ -1384,7 +1327,6 @@ func TestBackchannelLogoutArrayAudience(t *testing.T) {
 		jwksURL:                  "https://provider.example.com/.well-known/jwks.json",
 	}
 
-	// Array audience containing our client ID
 	logoutToken := createSignedLogoutToken(t, privateKey, map[string]interface{}{
 		"iss": "https://provider.example.com",
 		"aud": []string{"other-client", "test-client", "another-client"},
@@ -1421,13 +1363,12 @@ func TestFrontchannelLogoutWithSubOnly(t *testing.T) {
 		issuerURL:                "https://provider.example.com",
 	}
 
-	// Front-channel with sub parameter (some IdPs use this)
 	req := httptest.NewRequest(http.MethodGet, "/frontchannel-logout?sub=user@example.com&iss=https://provider.example.com", nil)
 	rw := httptest.NewRecorder()
 
 	oidc.handleFrontchannelLogout(rw, req)
 
-	// Should fail because sid is required
+	// sid is required.
 	if rw.Code != http.StatusBadRequest {
 		t.Errorf("Expected status 400 (sid required), got %d", rw.Code)
 	}
@@ -1446,8 +1387,7 @@ func TestFrontchannelLogoutCacheControl(t *testing.T) {
 		issuerURL:                "https://provider.example.com",
 	}
 
-	// Issuer is now required (audit rank 30); supply a matching one so the
-	// successful-logout cache headers can be asserted.
+	// A matching iss is required for the success headers.
 	req := httptest.NewRequest(http.MethodGet, "/frontchannel-logout?sid=session123&iss=https://provider.example.com", nil)
 	rw := httptest.NewRecorder()
 
@@ -1457,7 +1397,6 @@ func TestFrontchannelLogoutCacheControl(t *testing.T) {
 		t.Errorf("Expected status 200, got %d", rw.Code)
 	}
 
-	// Check cache headers
 	cacheControl := rw.Header().Get("Cache-Control")
 	if !strings.Contains(cacheControl, "no-cache") || !strings.Contains(cacheControl, "no-store") {
 		t.Errorf("Expected Cache-Control to contain no-cache and no-store, got %s", cacheControl)
@@ -1468,7 +1407,7 @@ func TestFrontchannelLogoutCacheControl(t *testing.T) {
 		t.Errorf("Expected Pragma: no-cache, got %s", pragma)
 	}
 
-	// X-Frame-Options should be removed (to allow iframe embedding)
+	// X-Frame-Options is removed to allow iframe embedding.
 	if rw.Header().Get("X-Frame-Options") != "" {
 		t.Error("X-Frame-Options should be removed for front-channel logout")
 	}
@@ -1483,7 +1422,6 @@ func TestConcurrentSessionInvalidation(t *testing.T) {
 		sessionInvalidationCache: mockCache,
 	}
 
-	// Invalidate multiple sessions concurrently
 	done := make(chan bool, 10)
 	for i := 0; i < 10; i++ {
 		go func(idx int) {
@@ -1497,12 +1435,10 @@ func TestConcurrentSessionInvalidation(t *testing.T) {
 		}(i)
 	}
 
-	// Wait for all goroutines
 	for i := 0; i < 10; i++ {
 		<-done
 	}
 
-	// Verify all sessions were invalidated
 	for i := 0; i < 10; i++ {
 		sid := fmt.Sprintf("session-%d", i)
 		sub := fmt.Sprintf("user%d@example.com", i)
@@ -1526,19 +1462,17 @@ func TestSessionInvalidationTimeComparison(t *testing.T) {
 		sessionInvalidationCache: mockCache,
 	}
 
-	// Create session at specific time
 	sessionCreatedAt := time.Now()
 
-	// Wait a tiny bit and invalidate
 	time.Sleep(10 * time.Millisecond)
 	_ = oidc.invalidateSession("session-time-test", "")
 
-	// Session created before invalidation should be invalidated
+	// Sessions created before the invalidation are invalidated.
 	if !oidc.isSessionInvalidated("session-time-test", "", sessionCreatedAt) {
 		t.Error("Session created before invalidation should be marked as invalidated")
 	}
 
-	// Session created after invalidation (simulated) should NOT be invalidated
+	// Sessions created after it are not.
 	futureSession := time.Now().Add(1 * time.Second)
 	if oidc.isSessionInvalidated("session-time-test", "", futureSession) {
 		t.Error("Session created after invalidation should NOT be marked as invalidated")
@@ -1569,11 +1503,9 @@ func TestBackchannelLogoutMissingIat(t *testing.T) {
 		jwksURL:                  "https://provider.example.com/.well-known/jwks.json",
 	}
 
-	// Token without iat claim
 	logoutToken := createSignedLogoutToken(t, privateKey, map[string]interface{}{
 		"iss": "https://provider.example.com",
 		"aud": "test-client",
-		// No iat
 		"jti": "unique-id-no-iat",
 		"events": map[string]interface{}{
 			"http://schemas.openid.net/event/backchannel-logout": map[string]interface{}{},
@@ -1593,7 +1525,6 @@ func TestBackchannelLogoutMissingIat(t *testing.T) {
 	}
 }
 
-// TestBackchannelLogoutMissingSidAndSub tests that missing both sid and sub is rejected
 func TestBackchannelLogoutMissingSidAndSub(t *testing.T) {
 	privateKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	mockCache := &mockCacheInterface{data: make(map[string]interface{})}
@@ -1626,7 +1557,6 @@ func TestBackchannelLogoutMissingSidAndSub(t *testing.T) {
 		"events": map[string]interface{}{
 			"http://schemas.openid.net/event/backchannel-logout": map[string]interface{}{},
 		},
-		// No sid or sub
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/backchannel-logout",
@@ -1641,7 +1571,6 @@ func TestBackchannelLogoutMissingSidAndSub(t *testing.T) {
 	}
 }
 
-// createSignedLogoutToken is a helper to create properly signed logout tokens for testing
 func createSignedLogoutToken(t *testing.T, privateKey *ecdsa.PrivateKey, claims map[string]interface{}) string {
 	t.Helper()
 
@@ -1653,8 +1582,7 @@ func createSignedLogoutToken(t *testing.T, privateKey *ecdsa.PrivateKey, claims 
 	headerJSON, _ := json.Marshal(header)
 	headerB64 := base64.RawURLEncoding.EncodeToString(headerJSON)
 
-	// OIDC Back-Channel Logout requires exp; default-inject a valid future
-	// one unless the caller supplies its own (e.g. an expired-exp test).
+	// Back-Channel Logout requires exp; a valid one is added unless the caller sets its own.
 	if _, ok := claims["exp"]; !ok {
 		claims["exp"] = time.Now().Add(time.Hour).Unix()
 	}
@@ -1662,7 +1590,6 @@ func createSignedLogoutToken(t *testing.T, privateKey *ecdsa.PrivateKey, claims 
 	claimsJSON, _ := json.Marshal(claims)
 	claimsB64 := base64.RawURLEncoding.EncodeToString(claimsJSON)
 
-	// Sign the token
 	signingInput := headerB64 + "." + claimsB64
 	hash := sha256.Sum256([]byte(signingInput))
 	r, s, err := ecdsa.Sign(rand.Reader, privateKey, hash[:])
@@ -1670,7 +1597,6 @@ func createSignedLogoutToken(t *testing.T, privateKey *ecdsa.PrivateKey, claims 
 		t.Fatalf("Failed to sign token: %v", err)
 	}
 
-	// Convert signature to fixed-size format (32 bytes each for P-256)
 	sigBytes := make([]byte, 64)
 	rBytes := r.Bytes()
 	sBytes := s.Bytes()

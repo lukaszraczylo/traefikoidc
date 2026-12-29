@@ -5,18 +5,9 @@ import (
 	"time"
 )
 
-// TestSharedHealthTaskSurvivesCreateDuringLastClose pins the create-versus-
-// last-close race on the shared graceful-degradation health-check task.
-//
-// Close() decides it is the last live instance and then stops the shared task.
-// A GracefulDegradation created between that decision and the stop used to
-// register at once, and its health routine adopted the still-running task.
-// The stop then killed the task that the new, live instance relies on, and
-// nothing restarted it.
-//
-// The test pauses the last instance's Close() between the decision and the
-// stop (beforeSharedTaskStop), creates a new instance, and then lets the stop
-// run. The new instance is live, so the shared task must be running at the end.
+// Close() must not stop the shared health-check task out from under a GracefulDegradation created
+// between its last-instance decision and the stop: that instance would adopt the task and lose it.
+// The test pauses Close() at beforeSharedTaskStop, creates an instance, then lets the stop run.
 func TestSharedHealthTaskSurvivesCreateDuringLastClose(t *testing.T) {
 	t.Cleanup(snapshotAndClearGdInstancesForTest())
 
@@ -51,9 +42,7 @@ func TestSharedHealthTaskSurvivesCreateDuringLastClose(t *testing.T) {
 	created := make(chan *GracefulDegradation, 1)
 	go func() { created <- NewGracefulDegradation(cfg, logger) }()
 
-	// Without serialization, gdB registers at once and its routine adopts the
-	// still-running task before gdA stops it. With serialization, gdB waits
-	// behind gdA's stop; the bound only limits how long the test waits then.
+	// A serialized gdB waits behind gdA's stop; the timeout only bounds the wait.
 	var gdB *GracefulDegradation
 	select {
 	case gdB = <-created:

@@ -8,14 +8,8 @@ import (
 	"testing"
 )
 
-// TestValidateAlgKeyMatch_RejectsRSAKeyUnder2048Bits pins FIX-42: the
-// RFC 7518 §3.3 minimum key-size rejection that 8640451 added to
-// validateAlgKeyMatch (client_assertion.go:107) for private_key_jwt RS*/PS*
-// signing keys, undocumented in that commit. FIX-25's sibling decision keeps
-// the rejection as-is and records it in CHANGELOG.md; this test pins the
-// contract with a named, matchable sentinel error so the rejection survives
-// refactors and callers can detect it with errors.Is instead of matching a
-// log string.
+// validateAlgKeyMatch rejects RSA keys under 2048 bits (RFC 7518 3.3) with a sentinel error
+// matchable by errors.Is.
 func TestValidateAlgKeyMatch_RejectsRSAKeyUnder2048Bits(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
@@ -35,8 +29,7 @@ func TestValidateAlgKeyMatch_RejectsRSAKeyUnder2048Bits(t *testing.T) {
 	}
 }
 
-// TestValidateAlgKeyMatch_Accepts2048BitRSAKey is the boundary/positive
-// case: a key at exactly the 2048-bit floor must be accepted.
+// A 2048-bit key is accepted.
 func TestValidateAlgKeyMatch_Accepts2048BitRSAKey(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

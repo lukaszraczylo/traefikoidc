@@ -1,31 +1,9 @@
 package traefikoidc
 
-// Regression tests for FIX-02 (review-2026-09-10 finding at
-// middleware.go:105): shouldBypassAuth bypassed OIDC auth for ANY request
-// whose method is OPTIONS, not only genuine CORS preflights. A real
-// preflight always carries both an Origin header and an
-// Access-Control-Request-Method header; the R124 fix checked only the
-// method, so an unauthenticated `OPTIONS <protected-path>` with neither
-// header reached the backend unauthenticated (reproduced against
-// http.FileServer: 200 with the protected file's body).
-//
-// TestServeHTTP_ForgedPreflightDoesNotLeakBody hardens the residual gap a
-// follow-up review found in that fix: the Origin +
-// Access-Control-Request-Method check only rules out an accidental bare
-// OPTIONS request, not a deliberate attacker, since any non-browser client
-// can set both headers itself. bypassReasonOptions still forwarded to next
-// with no session check, so a forged preflight against http.FileServer
-// still returned the protected file's body.
-//
-// A later maintainer decision (the AllowUnauthenticatedPreflight config
-// option, settings.go) restored the released default: every OPTIONS request
-// -- genuine preflight or not -- needs auth unless the operator opts in.
-// Every test below that exercises the bypass path (positive or negative)
-// sets allowUnauthenticatedPreflight: true so it keeps testing the
-// Origin+Access-Control-Request-Method gate itself rather than the flag
-// gate placed in front of it. The default-off case is pinned separately by
-// TestServeHTTP_DefaultConfigGenuinePreflightRequiresAuth in
-// fix02b_allow_unauthenticated_preflight_test.go.
+// shouldBypassAuth must not bypass every OPTIONS request: only a CORS preflight (Origin and
+// Access-Control-Request-Method), and only with AllowUnauthenticatedPreflight (default off; see
+// fix02b). A non-browser client can forge both headers, so the response body is discarded. Tests
+// here set allowUnauthenticatedPreflight: true to exercise the header gate itself.
 
 import (
 	"net/http"
@@ -37,10 +15,7 @@ import (
 	"time"
 )
 
-// TestShouldBypassAuth_BareOptionsDoesNotBypass pins the negative case: a
-// bare OPTIONS request carrying neither Origin nor
-// Access-Control-Request-Method is not a CORS preflight and must go
-// through the normal auth pipeline like any other method.
+// A bare OPTIONS request is not a preflight and needs auth.
 func TestShouldBypassAuth_BareOptionsDoesNotBypass(t *testing.T) {
 	tObj := &TraefikOidc{logger: GetSingletonNoOpLogger(), allowUnauthenticatedPreflight: true}
 	req := httptest.NewRequest(http.MethodOptions, "/api/resource", nil)
@@ -50,9 +25,7 @@ func TestShouldBypassAuth_BareOptionsDoesNotBypass(t *testing.T) {
 	}
 }
 
-// TestShouldBypassAuth_OptionsWithOnlyOriginDoesNotBypass pins a partial
-// case: Origin alone (e.g. a plain cross-origin GET, not a preflight) must
-// not bypass either -- both headers are required.
+// Origin alone does not bypass.
 func TestShouldBypassAuth_OptionsWithOnlyOriginDoesNotBypass(t *testing.T) {
 	tObj := &TraefikOidc{logger: GetSingletonNoOpLogger(), allowUnauthenticatedPreflight: true}
 	req := httptest.NewRequest(http.MethodOptions, "/api/resource", nil)
@@ -63,9 +36,7 @@ func TestShouldBypassAuth_OptionsWithOnlyOriginDoesNotBypass(t *testing.T) {
 	}
 }
 
-// TestShouldBypassAuth_GenuinePreflightBypasses pins the positive case: a
-// real CORS preflight (Origin + Access-Control-Request-Method) must still
-// bypass auth, so a browser's actual preflight keeps working.
+// A preflight with both headers bypasses.
 func TestShouldBypassAuth_GenuinePreflightBypasses(t *testing.T) {
 	tObj := &TraefikOidc{logger: GetSingletonNoOpLogger(), allowUnauthenticatedPreflight: true}
 	req := httptest.NewRequest(http.MethodOptions, "/api/resource", nil)
@@ -81,11 +52,7 @@ func TestShouldBypassAuth_GenuinePreflightBypasses(t *testing.T) {
 	}
 }
 
-// TestServeHTTP_UnauthenticatedBareOptionsDoesNotReachBackend is the
-// end-to-end reproduction from the finding: an unauthenticated OPTIONS
-// request against a protected path, with no session cookie and no CORS
-// headers, must not reach the next handler. Mirrors the reviewer's
-// http.FileServer repro that returned the protected file's body.
+// An unauthenticated bare OPTIONS request must not reach the next handler.
 func TestServeHTTP_UnauthenticatedBareOptionsDoesNotReachBackend(t *testing.T) {
 	sm, err := NewSessionManager(strings.Repeat("k", 32), false, "", "", time.Hour, NewLogger("error"))
 	if err != nil {
@@ -130,9 +97,7 @@ func TestServeHTTP_UnauthenticatedBareOptionsDoesNotReachBackend(t *testing.T) {
 	}
 }
 
-// TestServeHTTP_GenuinePreflightReachesBackend confirms the fix does not
-// regress the R124 behavior it builds on: a real CORS preflight for the
-// same protected path must still reach the backend unconditionally.
+// A real preflight reaches the backend.
 func TestServeHTTP_GenuinePreflightReachesBackend(t *testing.T) {
 	sm, err := NewSessionManager(strings.Repeat("k", 32), false, "", "", time.Hour, NewLogger("error"))
 	if err != nil {
@@ -176,13 +141,8 @@ func TestServeHTTP_GenuinePreflightReachesBackend(t *testing.T) {
 	}
 }
 
-// TestServeHTTP_ForgedPreflightDoesNotLeakBody reproduces the finding's own
-// exploit: a non-browser client sends an OPTIONS request carrying BOTH
-// Origin and Access-Control-Request-Method (indistinguishable from a real
-// preflight to shouldBypassAuth) against a protected path, with no session
-// cookie. It must not receive the backend's response body, even though the
-// request still forwards unauthenticated so a real browser preflight keeps
-// getting its CORS headers answered.
+// A forged preflight (both headers, no session) is still forwarded, so CORS headers are answered,
+// but must not receive the backend's body.
 func TestServeHTTP_ForgedPreflightDoesNotLeakBody(t *testing.T) {
 	sm, err := NewSessionManager(strings.Repeat("k", 32), false, "", "", time.Hour, NewLogger("error"))
 	if err != nil {

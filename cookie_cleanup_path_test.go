@@ -6,12 +6,8 @@ import (
 	"testing"
 )
 
-// TestCleanupOldCookies_UsesConfiguredCookiePath pins the fix for cookie
-// cleanup under cookiePath. Session cookies are written at the configured
-// cookiePath (EnhanceSessionSecurity), but CleanupOldCookies wrote its
-// deletion cookies at a hardcoded "/". A browser deletes a cookie only when
-// name, domain and path all match, so the cleanup removed nothing when
-// cookiePath was set.
+// Deletion cookies must use the configured cookiePath: a browser deletes a cookie only when name,
+// domain and path all match.
 func TestCleanupOldCookies_UsesConfiguredCookiePath(t *testing.T) {
 	cases := []struct {
 		name       string

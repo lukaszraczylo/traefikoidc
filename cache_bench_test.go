@@ -6,10 +6,6 @@ import (
 	"time"
 )
 
-// =============================================================================
-// UNIVERSAL CACHE BENCHMARKS
-// =============================================================================
-
 func BenchmarkCacheSet(b *testing.B) {
 	cache := NewUniversalCache(createTestCacheConfig())
 	defer cache.Close()
@@ -91,10 +87,6 @@ func BenchmarkCacheConcurrent(b *testing.B) {
 	})
 }
 
-// =============================================================================
-// CACHE MANAGER BENCHMARKS
-// =============================================================================
-
 func BenchmarkCacheInterfaceWrapper_Set(b *testing.B) {
 	t := &testing.T{}
 	cm := getTestCacheManager(t)
@@ -134,10 +126,6 @@ func BenchmarkCacheInterfaceWrapper_Delete(b *testing.B) {
 		cache.Delete(key)
 	}
 }
-
-// =============================================================================
-// CACHE COMPATIBILITY BENCHMARKS
-// =============================================================================
 
 func BenchmarkNewBoundedCache(b *testing.B) {
 	for i := 0; i < b.N; i++ {

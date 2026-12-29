@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSharedTransportPoolGetOrCreateTransport tests transport creation and reuse
 func TestSharedTransportPoolGetOrCreateTransport(t *testing.T) {
 	t.Run("create new transport", func(t *testing.T) {
 		pool := &SharedTransportPool{
@@ -45,7 +44,6 @@ func TestSharedTransportPoolGetOrCreateTransport(t *testing.T) {
 		assert.Equal(t, transport1, transport2, "should reuse same transport")
 		assert.Equal(t, int32(1), atomic.LoadInt32(&pool.clientCount), "client count should not increase")
 
-		// Check ref count
 		pool.mu.RLock()
 		key := pool.configKey(config)
 		shared := pool.transports[key]
@@ -66,9 +64,8 @@ func TestSharedTransportPoolGetOrCreateTransport(t *testing.T) {
 		config.InsecureSkipVerify = true //nolint:gosec // distinct TLS config to miss the tlsKey cache
 		transport := pool.GetOrCreateTransport(config)
 
-		// R95: at the client limit with no TLS-compatible transport, we must
-		// still return a correctly-configured transport (never nil, which
-		// previously fell back to http.DefaultTransport and dropped TLS
+		// At the client limit with no TLS-compatible transport the pool must still return a
+		// correctly configured one, never nil (which means http.DefaultTransport without the TLS
 		// settings).
 		require.NotNil(t, transport, "at-cap transport must not be nil")
 		if transport.TLSClientConfig == nil || !transport.TLSClientConfig.InsecureSkipVerify {
@@ -84,20 +81,16 @@ func TestSharedTransportPoolGetOrCreateTransport(t *testing.T) {
 			maxClients:  5,
 		}
 
-		// Create first transport
 		config1 := DefaultHTTPClientConfig()
 		transport1 := pool.GetOrCreateTransport(config1)
 		require.NotNil(t, transport1)
 
-		// Set client count to max
 		atomic.StoreInt32(&pool.clientCount, 5)
 
-		// Try to create with different config
 		config2 := DefaultHTTPClientConfig()
 		config2.MaxConnsPerHost = 15 // Different config
 		transport2 := pool.GetOrCreateTransport(config2)
 
-		// Should return existing transport since at limit
 		assert.NotNil(t, transport2)
 		assert.Equal(t, transport1, transport2)
 	})
@@ -121,7 +114,6 @@ func TestSharedTransportPoolGetOrCreateTransport(t *testing.T) {
 
 		time.Sleep(10 * time.Millisecond)
 
-		// Get again
 		transport2 := pool.GetOrCreateTransport(config)
 		require.NotNil(t, transport2)
 
@@ -133,7 +125,6 @@ func TestSharedTransportPoolGetOrCreateTransport(t *testing.T) {
 	})
 }
 
-// TestSharedTransportPoolReleaseTransport tests transport release
 func TestSharedTransportPoolReleaseTransport(t *testing.T) {
 	t.Run("decrement ref count", func(t *testing.T) {
 		pool := &SharedTransportPool{
@@ -147,7 +138,6 @@ func TestSharedTransportPoolReleaseTransport(t *testing.T) {
 		transport := pool.GetOrCreateTransport(config)
 		require.NotNil(t, transport)
 
-		// Get again to increase ref count
 		pool.GetOrCreateTransport(config)
 
 		pool.mu.RLock()
@@ -156,7 +146,6 @@ func TestSharedTransportPoolReleaseTransport(t *testing.T) {
 		pool.mu.RUnlock()
 		assert.Equal(t, 2, refCount)
 
-		// Release
 		pool.ReleaseTransport(transport)
 
 		pool.mu.RLock()
@@ -181,7 +170,6 @@ func TestSharedTransportPoolReleaseTransport(t *testing.T) {
 		key := pool.configKey(config)
 		pool.mu.RUnlock()
 
-		// Release to zero
 		pool.ReleaseTransport(transport)
 
 		pool.mu.RLock()
@@ -200,10 +188,8 @@ func TestSharedTransportPoolReleaseTransport(t *testing.T) {
 			maxClients:  5,
 		}
 
-		// Create a transport not in the pool
 		fakeTransport := &http.Transport{}
 
-		// Should not panic
 		assert.NotPanics(t, func() {
 			pool.ReleaseTransport(fakeTransport)
 		})
@@ -235,7 +221,6 @@ func TestSharedTransportPoolReleaseTransport(t *testing.T) {
 	})
 }
 
-// TestSharedTransportPoolCleanup tests cleanup functionality
 func TestSharedTransportPoolCleanup(t *testing.T) {
 	t.Run("cleanup all transports", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -248,7 +233,6 @@ func TestSharedTransportPoolCleanup(t *testing.T) {
 			cancel:      cancel,
 		}
 
-		// Create multiple transports
 		config1 := DefaultHTTPClientConfig()
 		pool.GetOrCreateTransport(config1)
 
@@ -258,7 +242,6 @@ func TestSharedTransportPoolCleanup(t *testing.T) {
 
 		assert.Greater(t, len(pool.transports), 0)
 
-		// Cleanup
 		pool.Cleanup()
 
 		assert.Len(t, pool.transports, 0, "all transports should be removed")
@@ -279,13 +262,12 @@ func TestSharedTransportPoolCleanup(t *testing.T) {
 
 		select {
 		case <-ctx.Done():
-			// The previous cleanup context was canceled (goroutine stopped).
+			// The previous cleanup context was canceled.
 		case <-time.After(100 * time.Millisecond):
 			t.Error("the previous cleanup context should be canceled")
 		}
 
-		// R125: Cleanup must leave the pool fully reusable — a fresh
-		// context is installed and new transports can still be acquired.
+		// Cleanup leaves the pool reusable.
 		if tr := pool.GetOrCreateTransport(DefaultHTTPClientConfig()); tr == nil {
 			t.Error("pool must remain usable after Cleanup")
 		}
@@ -322,15 +304,12 @@ func TestSharedTransportPoolCleanup(t *testing.T) {
 		transport := pool.GetOrCreateTransport(config)
 		require.NotNil(t, transport)
 
-		// Cleanup should call CloseIdleConnections on each transport
 		pool.Cleanup()
 
-		// Verify transports map is cleared
 		assert.Empty(t, pool.transports)
 	})
 }
 
-// TestSharedTransportPoolCleanupIdleTransports tests periodic cleanup
 func TestSharedTransportPoolCleanupIdleTransports(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping cleanup goroutine test in short mode")
@@ -349,21 +328,17 @@ func TestSharedTransportPoolCleanupIdleTransports(t *testing.T) {
 			cancel:      cancel,
 		}
 
-		// Create transport and release it
 		config := DefaultHTTPClientConfig()
 		transport := pool.GetOrCreateTransport(config)
 		require.NotNil(t, transport)
 
 		pool.ReleaseTransport(transport)
 
-		// Set lastUsed to old time
 		pool.mu.Lock()
 		key := pool.configKey(config)
 		pool.transports[key].lastUsed = time.Now().Add(-3 * time.Minute)
 		pool.mu.Unlock()
 
-		// Start cleanup in background (simulating what would happen)
-		// Note: We're testing the cleanup logic manually here
 		pool.mu.Lock()
 		now := time.Now()
 		for transportKey, shared := range pool.transports {
@@ -375,7 +350,6 @@ func TestSharedTransportPoolCleanupIdleTransports(t *testing.T) {
 		}
 		pool.mu.Unlock()
 
-		// Transport should be removed
 		pool.mu.RLock()
 		_, exists := pool.transports[key]
 		pool.mu.RUnlock()
@@ -396,18 +370,15 @@ func TestSharedTransportPoolCleanupIdleTransports(t *testing.T) {
 			cancel:      cancel,
 		}
 
-		// Create transport with refs
 		config := DefaultHTTPClientConfig()
 		transport := pool.GetOrCreateTransport(config)
 		require.NotNil(t, transport)
 
-		// Keep ref count > 0, but set old lastUsed
 		pool.mu.Lock()
 		key := pool.configKey(config)
 		pool.transports[key].lastUsed = time.Now().Add(-3 * time.Minute)
 		pool.mu.Unlock()
 
-		// Run cleanup logic
 		pool.mu.Lock()
 		now := time.Now()
 		for transportKey, shared := range pool.transports {
@@ -418,7 +389,6 @@ func TestSharedTransportPoolCleanupIdleTransports(t *testing.T) {
 		}
 		pool.mu.Unlock()
 
-		// Transport should still exist (has ref count)
 		pool.mu.RLock()
 		_, exists := pool.transports[key]
 		pool.mu.RUnlock()
@@ -438,27 +408,22 @@ func TestSharedTransportPoolCleanupIdleTransports(t *testing.T) {
 			cancel:      cancel,
 		}
 
-		// Start cleanup goroutine
 		done := make(chan bool)
 		go func() {
 			pool.cleanupIdleTransports(ctx)
 			done <- true
 		}()
 
-		// Cancel context
 		cancel()
 
-		// Should exit quickly
 		select {
 		case <-done:
-			// Success
 		case <-time.After(2 * time.Second):
 			t.Error("cleanup goroutine should exit on context cancellation")
 		}
 	})
 }
 
-// TestCreatePooledHTTPClient tests pooled client creation
 func TestCreatePooledHTTPClient(t *testing.T) {
 	t.Run("create client with default config", func(t *testing.T) {
 		config := DefaultHTTPClientConfig()
@@ -470,7 +435,6 @@ func TestCreatePooledHTTPClient(t *testing.T) {
 	})
 
 	t.Run("create multiple clients reuse transport", func(t *testing.T) {
-		// Reset global pool for clean test
 		globalTransportPoolOnce = sync.Once{}
 		globalTransportPool = nil
 
@@ -481,7 +445,6 @@ func TestCreatePooledHTTPClient(t *testing.T) {
 		require.NotNil(t, client1)
 		require.NotNil(t, client2)
 
-		// Should use same transport
 		assert.Equal(t, client1.Transport, client2.Transport)
 	})
 
@@ -494,7 +457,6 @@ func TestCreatePooledHTTPClient(t *testing.T) {
 		require.NotNil(t, client)
 		assert.NotNil(t, client.CheckRedirect)
 
-		// Test redirect limit
 		var redirects []*http.Request
 		for i := 0; i < 3; i++ {
 			redirects = append(redirects, &http.Request{})
@@ -506,13 +468,12 @@ func TestCreatePooledHTTPClient(t *testing.T) {
 
 	t.Run("default redirect limit", func(t *testing.T) {
 		config := DefaultHTTPClientConfig()
-		config.MaxRedirects = 0 // Should default to 10
+		config.MaxRedirects = 0
 
 		client := CreatePooledHTTPClient(config)
 
 		require.NotNil(t, client)
 
-		// Test default redirect limit (10)
 		var redirects []*http.Request
 		for i := 0; i < 10; i++ {
 			redirects = append(redirects, &http.Request{})
@@ -523,7 +484,6 @@ func TestCreatePooledHTTPClient(t *testing.T) {
 	})
 }
 
-// TestGetGlobalTransportPool tests singleton pattern
 func TestGetGlobalTransportPool(t *testing.T) {
 	t.Run("returns same instance", func(t *testing.T) {
 		pool1 := GetGlobalTransportPool()
@@ -544,7 +504,6 @@ func TestGetGlobalTransportPool(t *testing.T) {
 	})
 }
 
-// TestSharedTransportPoolConcurrency tests thread safety
 func TestSharedTransportPoolConcurrency(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping concurrency test in short mode")
@@ -555,7 +514,7 @@ func TestSharedTransportPoolConcurrency(t *testing.T) {
 			transports:  make(map[string]*sharedTransport),
 			maxConns:    20,
 			clientCount: 0,
-			maxClients:  10, // Allow more for concurrency test
+			maxClients:  10,
 		}
 
 		config := DefaultHTTPClientConfig()
@@ -574,7 +533,6 @@ func TestSharedTransportPoolConcurrency(t *testing.T) {
 
 		wg.Wait()
 
-		// All should get same transport
 		firstTransport := transports[0]
 		for i := 1; i < numGoroutines; i++ {
 			if transports[i] != nil {
@@ -594,7 +552,6 @@ func TestSharedTransportPoolConcurrency(t *testing.T) {
 		config := DefaultHTTPClientConfig()
 		transport := pool.GetOrCreateTransport(config)
 
-		// Increase ref count
 		for i := 0; i < 20; i++ {
 			pool.GetOrCreateTransport(config)
 		}
@@ -612,7 +569,6 @@ func TestSharedTransportPoolConcurrency(t *testing.T) {
 
 		wg.Wait()
 
-		// Should not panic and ref count should be decremented
 		pool.mu.RLock()
 		key := pool.configKey(config)
 		refCount := pool.transports[key].refCount
@@ -622,7 +578,6 @@ func TestSharedTransportPoolConcurrency(t *testing.T) {
 	})
 }
 
-// TestSharedTransportPoolEdgeCases tests edge cases
 func TestSharedTransportPoolEdgeCases(t *testing.T) {
 	t.Run("config key generation", func(t *testing.T) {
 		pool := &SharedTransportPool{
@@ -680,14 +635,12 @@ func TestSharedTransportPoolEdgeCases(t *testing.T) {
 		initialCount := atomic.LoadInt32(&pool.clientCount)
 		assert.Equal(t, int32(1), initialCount)
 
-		// Release and mark as old
 		pool.ReleaseTransport(transport)
 		pool.mu.Lock()
 		key := pool.configKey(config)
 		pool.transports[key].lastUsed = time.Now().Add(-3 * time.Minute)
 		pool.mu.Unlock()
 
-		// Run cleanup
 		pool.mu.Lock()
 		now := time.Now()
 		for transportKey, shared := range pool.transports {
@@ -704,13 +657,8 @@ func TestSharedTransportPoolEdgeCases(t *testing.T) {
 	})
 }
 
-// TestSharedTransportPoolAppliesConfigLimits is a regression test: the pooled
-// transport must apply the configured connection limits (MaxConnsPerHost,
-// MaxIdleConnsPerHost, MaxIdleConns, IdleConnTimeout) rather than hardcoded
-// constants. Previously GetOrCreateTransport built the transport with fixed
-// values (5/2/10/30s) while configKey still incorporated these config fields,
-// so the config was valid, keyed, and validated but silently ignored
-// (dead config) — e.g. OIDCProviderHTTPClientConfig's tuning had no effect.
+// The pooled transport must apply the configured connection limits (MaxConnsPerHost,
+// MaxIdleConnsPerHost, MaxIdleConns, IdleConnTimeout), not constants.
 func TestSharedTransportPoolAppliesConfigLimits(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -739,11 +687,7 @@ func TestSharedTransportPoolAppliesConfigLimits(t *testing.T) {
 	assert.Equal(t, 7*time.Second, transport.IdleConnTimeout, "IdleConnTimeout must come from config")
 }
 
-// TestCreatePooledHTTPClient_CookieJarOption regresses a config no-effect:
-// CreatePooledHTTPClient ignored config.UseCookieJar, so pooled token/OIDC
-// clients dropped the cookie jar that the non-pooled CreateHTTPClient
-// honors (queue cookies from auth-server token/refresh responses were
-// never stored or re-sent).
+// CreatePooledHTTPClient must honor config.UseCookieJar like CreateHTTPClient.
 func TestCreatePooledHTTPClient_CookieJarOption(t *testing.T) {
 	t.Run("enabled", func(t *testing.T) {
 		client := CreatePooledHTTPClient(HTTPClientConfig{UseCookieJar: true})

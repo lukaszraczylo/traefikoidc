@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// These tests pin the token-content validators' results, including for
-// multi-byte UTF-8 input, so their loops can be rewritten for yaegi (where
-// ranging over a string allocates O(n²)) without changing behavior.
+// These tests pin the token-content validators, including multi-byte UTF-8 input, so their loops
+// can be rewritten for yaegi (ranging over a string allocates O(n²) there) without changing
+// behavior.
 
 func TestDetectRepeatedCharactersPinned(t *testing.T) {
 	cm := NewChunkManager(NewLogger(""))
@@ -21,8 +21,8 @@ func TestDetectRepeatedCharactersPinned(t *testing.T) {
 		{"20 repeats allowed", strings.Repeat("a", 20) + strings.Repeat("bcdefghij", 4), ""},
 		{"21 repeats rejected", strings.Repeat("a", 21) + strings.Repeat("bcdefghij", 4), "excessive repeated characters (21 consecutive)"},
 		{"multibyte run counted per rune", strings.Repeat("é", 21) + strings.Repeat("bcdefghij", 4), "excessive repeated characters (21 consecutive)"},
-		// Rune counts are divided by the byte length, so a multi-byte rune
-		// cannot reach the 70% threshold. Pinned as-is.
+		// Rune counts are divided by byte length, so a multi-byte rune cannot reach the 70%
+		// threshold. Pinned as-is.
 		{"multibyte frequency divides by byte length", strings.Repeat("éééx", 8), ""},
 		{"ascii frequency over 70%", strings.Repeat("aaaab", 8), "suspicious character frequency (char 'a'"},
 		{"multibyte mixed passes", "日本語テキストabcdefghijklmnopqrstuvwxyz", ""},

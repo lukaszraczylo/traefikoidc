@@ -1,14 +1,6 @@
 package traefikoidc
 
-// Shared CacheInterface / cache-backend test doubles for round-regression
-// tests.
-//
-// Moved here for FIX-41: NewMemoryBackendForTest, mapCache/newMapCache and
-// serializingCache were each declared inside a single round file (review_r124,
-// review_r146, review_r159) but consumed by other round files, so deleting or
-// renaming the declaring file silently broke the consumer. Every
-// review_rNN*_test.go file must depend only on shared helpers like this one,
-// never on another round file.
+// Shared CacheInterface and cache-backend test doubles.
 
 import (
 	"encoding/json"
@@ -20,15 +12,8 @@ import (
 	"github.com/lukaszraczylo/traefikoidc/internal/cache/backends"
 )
 
-// NewMemoryBackendForTest returns a cache backend backed by an in-process
-// miniredis instance, for white-box tests that need a real CacheBackend
-// without depending on a live Redis server. internal/cache's in-memory
-// backend was removed as unreachable dead code (FIX-43); RedisBackend
-// against miniredis is the project's standard lightweight substitute.
-//
-// The miniredis server is registered against t.Cleanup so it (and its
-// listener goroutine) is closed when t ends. Callers still defer
-// backend.Close() to close the RedisBackend connection pool.
+// NewMemoryBackendForTest returns a Redis backend on an in-process miniredis, closed with the
+// test. Callers still close the backend.
 func NewMemoryBackendForTest(t *testing.T) (backends.CacheBackend, error) {
 	t.Helper()
 	mr, err := miniredis.Run()
@@ -66,10 +51,8 @@ func (c *mapCache) Cleanup()                 {}
 func (c *mapCache) Close()                   {}
 func (c *mapCache) GetStats() map[string]any { return nil }
 
-// serializingCache simulates a UniversalCache backed by a serializing
-// store (e.g. Redis): Set JSON-round-trips the value, so Get returns a
-// generic map, never the original concrete type. This is exactly what
-// production sees on the distributed path.
+// serializingCache mimics a serializing store such as Redis: Set round-trips through JSON, so Get
+// returns a generic map.
 type serializingCache struct {
 	m map[string]interface{}
 }

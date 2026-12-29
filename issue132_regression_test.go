@@ -6,15 +6,8 @@ import (
 	"testing"
 )
 
-// TestIssue132_RefreshTokenHonorsUserIdentifierClaim reproduces and verifies
-// the fix for issue #132: token refresh path hardcoded the "email" claim and
-// ignored the configured userIdentifierClaim. Keycloak users without an email
-// claim (using sub or another identifier) were being kicked out on refresh
-// even though their initial login worked.
-//
-// The callback path (auth_flow.go) already honored userIdentifierClaim with
-// "sub" fallback. The refresh path (token_manager.go) had drifted out of sync
-// after PR #100 (commit a316a98).
+// Token refresh honors userIdentifierClaim, with sub fallback, like the callback path, not the
+// email claim only (issue #132).
 func TestIssue132_RefreshTokenHonorsUserIdentifierClaim(t *testing.T) {
 	tests := []struct {
 		claims              map[string]any

@@ -1,19 +1,8 @@
 package traefikoidc
 
-// Regression tests for FIX-05 (review-2026-09-10 finding at session.go:2409,
-// session.go:3099): SetRefreshToken/SetIDToken re-Get the gorilla-registry-
-// cached chunk *sessions.Session objects for the NEW token, fill them, and
-// only THEN call the expire helper for the OLD chunks. Because gorilla's
-// Registry.Get returns the SAME cached object per cookie name for a given
-// request, the "expire old" pass re-Gets those identical objects and wipes
-// session.Values on every non-new one -- erasing the NEW chunk data this
-// call just wrote. A session loaded from existing (legacy) chunk cookies
-// whose replacement token also needs chunking loses the new token entirely.
-//
-// Adapted from the throwaway repro at
-// .claude/review-2026-09-10/repro/zz_g1_chunkwipe_test.go and
-// zz_g1_chunkwipe_id_test.go (TestG1ChunkWipeRefresh / TestG1ChunkWipeAccessControl
-// / TestG1ChunkWipeIDToken), renamed to describe the behavior they pin.
+// Replacing a chunked refresh or ID token must not wipe the new chunks. gorilla's Registry.Get
+// returns the same cached Session per cookie name within a request, so expiring the old chunks
+// after filling the new ones erases the new data: expire first, then fill.
 
 import (
 	"crypto/rand"
@@ -26,8 +15,6 @@ import (
 	"time"
 )
 
-// randChunkTestToken returns a random URL-safe token of n raw bytes, large
-// enough (with maxCookieSize=1400) to force the chunked storage path.
 func randChunkTestToken(t *testing.T, n int) string {
 	t.Helper()
 	b := make([]byte, n)
@@ -37,8 +24,6 @@ func randChunkTestToken(t *testing.T, n int) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// randChunkTestJWT returns a structurally valid (3-dot-separated) JWT whose
-// payload is padded past maxCookieSize, so SetIDToken takes the chunked path.
 func randChunkTestJWT(t *testing.T) string {
 	t.Helper()
 	enc := base64.RawURLEncoding.EncodeToString
@@ -51,9 +36,8 @@ func randChunkTestJWT(t *testing.T) string {
 	return header + "." + payload + "." + randChunkTestToken(t, 256)
 }
 
-// mergeSetCookiesIntoJar copies a response's Set-Cookie headers into jar,
-// dropping any cookie the response expired (MaxAge < 0), so the next request
-// carries forward only what a real browser would still hold.
+// mergeSetCookiesIntoJar applies Set-Cookie headers to jar, dropping expired cookies (MaxAge < 0),
+// like a browser.
 func mergeSetCookiesIntoJar(jar map[string]*http.Cookie, rr *httptest.ResponseRecorder) {
 	for _, c := range rr.Result().Cookies() {
 		if c.MaxAge < 0 {
@@ -64,9 +48,6 @@ func mergeSetCookiesIntoJar(jar map[string]*http.Cookie, rr *httptest.ResponseRe
 	}
 }
 
-// newRequestWithJarCookies builds a request carrying every cookie currently
-// held in jar, simulating a browser replaying its cookie jar on the next
-// request to the same session.
 func newRequestWithJarCookies(jar map[string]*http.Cookie) *http.Request {
 	r := httptest.NewRequest(http.MethodGet, "https://app.example.com/", nil)
 	for _, c := range jar {
@@ -75,11 +56,8 @@ func newRequestWithJarCookies(jar map[string]*http.Cookie) *http.Request {
 	return r
 }
 
-// runChunkedTokenReplaceRegression drives three requests against one
-// SessionManager: request 1 stores a large (chunked) token A and saves it,
-// request 2 loads the cookies A produced and replaces the token with a
-// different large (chunked) token B, request 3 loads the cookies B produced
-// and must read back B, not A and not empty.
+// Request 1 stores chunked token A, request 2 replaces it with chunked token B, request 3 must
+// read B.
 func runChunkedTokenReplaceRegression(
 	t *testing.T,
 	set func(*SessionData, string),
@@ -139,9 +117,7 @@ func runChunkedTokenReplaceRegression(
 	}
 }
 
-// TestSessionData_SetRefreshToken_ReplacesChunkedTokenLoadedFromCookies pins
-// FIX-05 (session.go:2409): replacing a chunked refresh token that was
-// loaded from existing chunk cookies must not wipe the newly written chunks.
+// A chunked refresh token loaded from cookies can be replaced.
 func TestSessionData_SetRefreshToken_ReplacesChunkedTokenLoadedFromCookies(t *testing.T) {
 	tokA := randChunkTestToken(t, 4500)
 	tokB := randChunkTestToken(t, 4500)
@@ -153,9 +129,7 @@ func TestSessionData_SetRefreshToken_ReplacesChunkedTokenLoadedFromCookies(t *te
 	)
 }
 
-// TestSessionData_SetIDToken_ReplacesChunkedTokenLoadedFromCookies pins
-// FIX-05 (session.go:3099): the same bug in SetIDToken, using structurally
-// valid JWTs since SetIDToken rejects non-JWT-shaped input.
+// The same for SetIDToken, which needs a JWT-shaped value.
 func TestSessionData_SetIDToken_ReplacesChunkedTokenLoadedFromCookies(t *testing.T) {
 	tokA := randChunkTestJWT(t)
 	tokB := randChunkTestJWT(t)
@@ -167,10 +141,7 @@ func TestSessionData_SetIDToken_ReplacesChunkedTokenLoadedFromCookies(t *testing
 	)
 }
 
-// TestSessionData_SetAccessToken_ReplacesChunkedTokenLoadedFromCookies is the
-// control: SetAccessToken already uses the expire-then-fill order (it was
-// unaffected by the R154 regression) and must stay green both before and
-// after FIX-05, proving the fix does not depend on a shared helper bug.
+// Control: the same for SetAccessToken.
 func TestSessionData_SetAccessToken_ReplacesChunkedTokenLoadedFromCookies(t *testing.T) {
 	tokA := randChunkTestToken(t, 4500)
 	tokB := randChunkTestToken(t, 4500)

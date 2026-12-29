@@ -10,19 +10,9 @@ import (
 
 const gdHealthTaskName = "graceful-degradation-health-check"
 
-// TestSharedHealthTaskNotRestartedAfterLastClose pins the stop-versus-start
-// race behind the flaky TestSharedHealthTaskSurvivesOtherInstanceClose.
-//
-// startHealthCheckRoutine checks gd.stopChan under gd.mutex and then creates
-// or adopts the shared health-check task. Close() used to close stopChan
-// without gd.mutex, so a routine that had already passed its check could
-// reach the task registry AFTER the last Close() stopped the task.
-// RegisterBackgroundTask replaces a stopped task with a fresh one, so the
-// routine restarted the shared task with no live instance left to stop it.
-//
-// The test parks gd2's routine right after its stopChan check by holding the
-// task-registry mutex (Close never takes it), closes both instances, and then
-// releases the routine. The shared task must stay stopped.
+// A health routine that already passed its stopChan check must not restart the shared task after
+// the last Close() stopped it (RegisterBackgroundTask replaces a stopped task). The test parks
+// gd2's routine after the check by holding the task-registry mutex, which Close never takes.
 func TestSharedHealthTaskNotRestartedAfterLastClose(t *testing.T) {
 	t.Cleanup(snapshotAndClearGdInstancesForTest())
 
@@ -59,9 +49,8 @@ func TestSharedHealthTaskNotRestartedAfterLastClose(t *testing.T) {
 		close(closed)
 	}()
 
-	// Release the parked routine once the last Close() has stopped the task.
-	// A Close() that waits for the in-flight routine keeps the task running,
-	// so the bound only limits how long this test waits in that case.
+	// Release the parked routine once the task stopped. A Close() that waits for the routine keeps
+	// it running, so the deadline only bounds that case.
 	deadline := time.Now().Add(200 * time.Millisecond)
 	for time.Now().Before(deadline) && GetResourceManager().IsTaskRunning(gdHealthTaskName) {
 		time.Sleep(time.Millisecond)
@@ -74,8 +63,7 @@ func TestSharedHealthTaskNotRestartedAfterLastClose(t *testing.T) {
 		t.Fatal("gd2.Close did not return")
 	}
 
-	// gd2's routine holds gd2.mutex until it has created or adopted a task,
-	// so taking the lock waits for the routine to finish.
+	// gd2's routine holds gd2.mutex until it has created or adopted a task, so this waits for it.
 	gd2.mutex.RLock()
 	routineTask := gd2.healthCheckTask
 	gd2.mutex.RUnlock()

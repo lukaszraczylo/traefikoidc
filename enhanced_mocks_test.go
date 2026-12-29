@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// EnhancedMockJWKCache is an improved state-based mock with call tracking
+// EnhancedMockJWKCache records GetJWKS calls.
 type EnhancedMockJWKCache struct {
 	Err            error
 	JWKS           *JWKSet
@@ -23,7 +23,6 @@ type EnhancedMockJWKCache struct {
 	CloseCalls     int32
 }
 
-// JWKSCall records parameters from a GetJWKS call
 type JWKSCall struct {
 	Timestamp time.Time
 	URL       string
@@ -83,16 +82,12 @@ func (m *EnhancedMockJWKCache) Close() {
 	atomic.AddInt32(&m.CloseCalls, 1)
 }
 
-// Assertion helpers
-
-// AssertGetJWKSCalled verifies GetJWKS was called
 func (m *EnhancedMockJWKCache) AssertGetJWKSCalled(t assert.TestingT) bool {
 	m.getJWKSCallsMu.Lock()
 	defer m.getJWKSCallsMu.Unlock()
 	return assert.NotEmpty(t, m.GetJWKSCalls, "GetJWKS should have been called")
 }
 
-// AssertGetJWKSCalledWith verifies GetJWKS was called with specific URL
 func (m *EnhancedMockJWKCache) AssertGetJWKSCalledWith(t assert.TestingT, expectedURL string) bool {
 	m.getJWKSCallsMu.Lock()
 	defer m.getJWKSCallsMu.Unlock()
@@ -104,21 +99,18 @@ func (m *EnhancedMockJWKCache) AssertGetJWKSCalledWith(t assert.TestingT, expect
 	return assert.Fail(t, "GetJWKS was not called with URL: "+expectedURL)
 }
 
-// AssertGetJWKSCallCount verifies the number of GetJWKS calls
 func (m *EnhancedMockJWKCache) AssertGetJWKSCallCount(t assert.TestingT, expected int) bool {
 	m.getJWKSCallsMu.Lock()
 	defer m.getJWKSCallsMu.Unlock()
 	return assert.Equal(t, expected, len(m.GetJWKSCalls), "GetJWKS call count mismatch")
 }
 
-// GetJWKSCallCount returns the number of GetJWKS calls
 func (m *EnhancedMockJWKCache) GetJWKSCallCount() int {
 	m.getJWKSCallsMu.Lock()
 	defer m.getJWKSCallsMu.Unlock()
 	return len(m.GetJWKSCalls)
 }
 
-// Reset clears all state and call tracking
 func (m *EnhancedMockJWKCache) Reset() {
 	m.mu.Lock()
 	m.JWKS = nil
@@ -133,7 +125,7 @@ func (m *EnhancedMockJWKCache) Reset() {
 	atomic.StoreInt32(&m.CloseCalls, 0)
 }
 
-// EnhancedMockTokenVerifier is an improved state-based mock with call tracking
+// EnhancedMockTokenVerifier records VerifyToken calls.
 type EnhancedMockTokenVerifier struct {
 	Err           error
 	VerifyFunc    func(token string) error
@@ -142,7 +134,6 @@ type EnhancedMockTokenVerifier struct {
 	verifyCallsMu sync.Mutex
 }
 
-// TokenVerifyCall records parameters from a VerifyToken call
 type TokenVerifyCall struct {
 	Timestamp time.Time
 	Result    error
@@ -171,16 +162,12 @@ func (m *EnhancedMockTokenVerifier) VerifyToken(token string) error {
 	return result
 }
 
-// Assertion helpers
-
-// AssertVerifyTokenCalled verifies VerifyToken was called
 func (m *EnhancedMockTokenVerifier) AssertVerifyTokenCalled(t assert.TestingT) bool {
 	m.verifyCallsMu.Lock()
 	defer m.verifyCallsMu.Unlock()
 	return assert.NotEmpty(t, m.VerifyCalls, "VerifyToken should have been called")
 }
 
-// AssertVerifyTokenCalledWith verifies VerifyToken was called with specific token
 func (m *EnhancedMockTokenVerifier) AssertVerifyTokenCalledWith(t assert.TestingT, expectedToken string) bool {
 	m.verifyCallsMu.Lock()
 	defer m.verifyCallsMu.Unlock()
@@ -192,21 +179,18 @@ func (m *EnhancedMockTokenVerifier) AssertVerifyTokenCalledWith(t assert.Testing
 	return assert.Fail(t, "VerifyToken was not called with expected token")
 }
 
-// AssertVerifyTokenCallCount verifies the number of VerifyToken calls
 func (m *EnhancedMockTokenVerifier) AssertVerifyTokenCallCount(t assert.TestingT, expected int) bool {
 	m.verifyCallsMu.Lock()
 	defer m.verifyCallsMu.Unlock()
 	return assert.Equal(t, expected, len(m.VerifyCalls), "VerifyToken call count mismatch")
 }
 
-// GetVerifyTokenCallCount returns the number of VerifyToken calls
 func (m *EnhancedMockTokenVerifier) GetVerifyTokenCallCount() int {
 	m.verifyCallsMu.Lock()
 	defer m.verifyCallsMu.Unlock()
 	return len(m.VerifyCalls)
 }
 
-// LastCall returns the most recent VerifyToken call
 func (m *EnhancedMockTokenVerifier) LastCall() *TokenVerifyCall {
 	m.verifyCallsMu.Lock()
 	defer m.verifyCallsMu.Unlock()
@@ -216,7 +200,6 @@ func (m *EnhancedMockTokenVerifier) LastCall() *TokenVerifyCall {
 	return &m.VerifyCalls[len(m.VerifyCalls)-1]
 }
 
-// Reset clears all state and call tracking
 func (m *EnhancedMockTokenVerifier) Reset() {
 	m.mu.Lock()
 	m.Err = nil
@@ -228,7 +211,7 @@ func (m *EnhancedMockTokenVerifier) Reset() {
 	m.verifyCallsMu.Unlock()
 }
 
-// EnhancedMockTokenExchanger is an improved state-based mock with call tracking
+// EnhancedMockTokenExchanger records exchange, refresh and revoke calls.
 type EnhancedMockTokenExchanger struct {
 	RefreshErr       error
 	RevokeErr        error
@@ -247,7 +230,6 @@ type EnhancedMockTokenExchanger struct {
 	revokeCallsMu    sync.Mutex
 }
 
-// ExchangeCall records parameters from an ExchangeCodeForToken call
 type ExchangeCall struct {
 	Timestamp    time.Time
 	GrantType    string
@@ -256,13 +238,11 @@ type ExchangeCall struct {
 	CodeVerifier string
 }
 
-// RefreshCall records parameters from a GetNewTokenWithRefreshToken call
 type RefreshCall struct {
 	Timestamp    time.Time
 	RefreshToken string
 }
 
-// RevokeCall records parameters from a RevokeTokenWithProvider call
 type RevokeCall struct {
 	Timestamp time.Time
 	Token     string
@@ -324,16 +304,12 @@ func (m *EnhancedMockTokenExchanger) RevokeTokenWithProvider(token, tokenType st
 	return m.RevokeErr
 }
 
-// Assertion helpers
-
-// AssertExchangeCalled verifies ExchangeCodeForToken was called
 func (m *EnhancedMockTokenExchanger) AssertExchangeCalled(t assert.TestingT) bool {
 	m.exchangeCallsMu.Lock()
 	defer m.exchangeCallsMu.Unlock()
 	return assert.NotEmpty(t, m.ExchangeCalls, "ExchangeCodeForToken should have been called")
 }
 
-// AssertExchangeCalledWith verifies ExchangeCodeForToken was called with specific grant type
 func (m *EnhancedMockTokenExchanger) AssertExchangeCalledWith(t assert.TestingT, grantType string) bool {
 	m.exchangeCallsMu.Lock()
 	defer m.exchangeCallsMu.Unlock()
@@ -345,42 +321,36 @@ func (m *EnhancedMockTokenExchanger) AssertExchangeCalledWith(t assert.TestingT,
 	return assert.Fail(t, "ExchangeCodeForToken was not called with grant type: "+grantType)
 }
 
-// AssertRefreshCalled verifies GetNewTokenWithRefreshToken was called
 func (m *EnhancedMockTokenExchanger) AssertRefreshCalled(t assert.TestingT) bool {
 	m.refreshCallsMu.Lock()
 	defer m.refreshCallsMu.Unlock()
 	return assert.NotEmpty(t, m.RefreshCalls, "GetNewTokenWithRefreshToken should have been called")
 }
 
-// AssertRevokeCalled verifies RevokeTokenWithProvider was called
 func (m *EnhancedMockTokenExchanger) AssertRevokeCalled(t assert.TestingT) bool {
 	m.revokeCallsMu.Lock()
 	defer m.revokeCallsMu.Unlock()
 	return assert.NotEmpty(t, m.RevokeCalls, "RevokeTokenWithProvider should have been called")
 }
 
-// GetExchangeCallCount returns the number of ExchangeCodeForToken calls
 func (m *EnhancedMockTokenExchanger) GetExchangeCallCount() int {
 	m.exchangeCallsMu.Lock()
 	defer m.exchangeCallsMu.Unlock()
 	return len(m.ExchangeCalls)
 }
 
-// GetRefreshCallCount returns the number of GetNewTokenWithRefreshToken calls
 func (m *EnhancedMockTokenExchanger) GetRefreshCallCount() int {
 	m.refreshCallsMu.Lock()
 	defer m.refreshCallsMu.Unlock()
 	return len(m.RefreshCalls)
 }
 
-// GetRevokeCallCount returns the number of RevokeTokenWithProvider calls
 func (m *EnhancedMockTokenExchanger) GetRevokeCallCount() int {
 	m.revokeCallsMu.Lock()
 	defer m.revokeCallsMu.Unlock()
 	return len(m.RevokeCalls)
 }
 
-// LastExchangeCall returns the most recent ExchangeCodeForToken call
 func (m *EnhancedMockTokenExchanger) LastExchangeCall() *ExchangeCall {
 	m.exchangeCallsMu.Lock()
 	defer m.exchangeCallsMu.Unlock()
@@ -390,7 +360,6 @@ func (m *EnhancedMockTokenExchanger) LastExchangeCall() *ExchangeCall {
 	return &m.ExchangeCalls[len(m.ExchangeCalls)-1]
 }
 
-// Reset clears all state and call tracking
 func (m *EnhancedMockTokenExchanger) Reset() {
 	m.mu.Lock()
 	m.ExchangeResponse = nil
@@ -416,7 +385,6 @@ func (m *EnhancedMockTokenExchanger) Reset() {
 	m.revokeCallsMu.Unlock()
 }
 
-// EnhancedMockCacheInterface is an improved state-based mock for CacheInterface
 type EnhancedMockCacheInterface struct {
 	data        map[string]cacheEntry
 	GetCalls    []CacheGetCall
@@ -434,14 +402,12 @@ type cacheEntry struct {
 	ttl   time.Duration
 }
 
-// CacheGetCall records parameters from a Get call
 type CacheGetCall struct {
 	Timestamp time.Time
 	Key       string
 	Found     bool
 }
 
-// CacheSetCall records parameters from a Set call
 type CacheSetCall struct {
 	Timestamp time.Time
 	Value     any
@@ -449,7 +415,6 @@ type CacheSetCall struct {
 	TTL       time.Duration
 }
 
-// NewEnhancedMockCache creates a new enhanced cache mock
 func NewEnhancedMockCache() *EnhancedMockCacheInterface {
 	return &EnhancedMockCacheInterface{
 		data:    make(map[string]cacheEntry),
@@ -520,11 +485,9 @@ func (m *EnhancedMockCacheInterface) Clear() {
 }
 
 func (m *EnhancedMockCacheInterface) Cleanup() {
-	// No-op for mock
 }
 
 func (m *EnhancedMockCacheInterface) Close() {
-	// No-op for mock
 }
 
 func (m *EnhancedMockCacheInterface) GetStats() map[string]any {
@@ -536,9 +499,6 @@ func (m *EnhancedMockCacheInterface) GetStats() map[string]any {
 	}
 }
 
-// Assertion helpers
-
-// AssertGetCalled verifies Get was called with specific key
 func (m *EnhancedMockCacheInterface) AssertGetCalled(t assert.TestingT, key string) bool {
 	m.getCalls.Lock()
 	defer m.getCalls.Unlock()
@@ -550,7 +510,6 @@ func (m *EnhancedMockCacheInterface) AssertGetCalled(t assert.TestingT, key stri
 	return assert.Fail(t, "Get was not called with key: "+key)
 }
 
-// AssertSetCalled verifies Set was called with specific key
 func (m *EnhancedMockCacheInterface) AssertSetCalled(t assert.TestingT, key string) bool {
 	m.setCalls.Lock()
 	defer m.setCalls.Unlock()
@@ -562,7 +521,6 @@ func (m *EnhancedMockCacheInterface) AssertSetCalled(t assert.TestingT, key stri
 	return assert.Fail(t, "Set was not called with key: "+key)
 }
 
-// AssertDeleteCalled verifies Delete was called with specific key
 func (m *EnhancedMockCacheInterface) AssertDeleteCalled(t assert.TestingT, key string) bool {
 	m.deleteCalls.Lock()
 	defer m.deleteCalls.Unlock()
@@ -574,21 +532,18 @@ func (m *EnhancedMockCacheInterface) AssertDeleteCalled(t assert.TestingT, key s
 	return assert.Fail(t, "Delete was not called with key: "+key)
 }
 
-// GetCallCount returns the number of Get calls
 func (m *EnhancedMockCacheInterface) GetCallCount() int {
 	m.getCalls.Lock()
 	defer m.getCalls.Unlock()
 	return len(m.GetCalls)
 }
 
-// SetCallCount returns the number of Set calls
 func (m *EnhancedMockCacheInterface) SetCallCount() int {
 	m.setCalls.Lock()
 	defer m.setCalls.Unlock()
 	return len(m.SetCalls)
 }
 
-// Reset clears all state and call tracking
 func (m *EnhancedMockCacheInterface) Reset() {
 	m.mu.Lock()
 	m.data = make(map[string]cacheEntry)

@@ -13,11 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// =============================================================================
-// CACHE TEST FRAMEWORK
-// =============================================================================
-
-// CacheTestCase represents a comprehensive test case for cache operations
 type CacheTestCase struct {
 	setup      func(*TestFramework)
 	execute    func(*TestFramework) error
@@ -31,7 +26,6 @@ type CacheTestCase struct {
 	parallel   bool
 }
 
-// createTestCacheConfig creates a standard test configuration
 func createTestCacheConfig() UniversalCacheConfig {
 	return UniversalCacheConfig{
 		Type:              CacheTypeGeneral,
@@ -48,7 +42,6 @@ func createTestCacheConfig() UniversalCacheConfig {
 	}
 }
 
-// executeTestCase executes a single cache test case with proper setup and cleanup
 func executeCacheTestCase(t *testing.T, tc CacheTestCase, framework *TestFramework) {
 	if tc.timeout > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
@@ -62,7 +55,6 @@ func executeCacheTestCase(t *testing.T, tc CacheTestCase, framework *TestFramewo
 
 		select {
 		case <-done:
-			// Test completed
 		case <-ctx.Done():
 			t.Fatalf("Test timeout after %v", tc.timeout)
 		}
@@ -71,7 +63,6 @@ func executeCacheTestCase(t *testing.T, tc CacheTestCase, framework *TestFramewo
 	}
 }
 
-// runCacheTestCase runs the actual test case logic
 func runCacheTestCase(t *testing.T, tc CacheTestCase, framework *TestFramework) {
 	if tc.setup != nil {
 		tc.setup(framework)
@@ -91,11 +82,6 @@ func runCacheTestCase(t *testing.T, tc CacheTestCase, framework *TestFramework) 
 	}
 }
 
-// =============================================================================
-// CACHE MANAGER TESTS
-// =============================================================================
-
-// Helper function to ensure we have a working cache manager for tests
 func getTestCacheManager(t *testing.T) *CacheManager {
 	cm := GetGlobalCacheManager(&sync.WaitGroup{})
 	if cm == nil {
@@ -175,9 +161,8 @@ func TestCacheInterfaceWrapper_Clear(t *testing.T) {
 	cm := getTestCacheManager(t)
 	cache := cm.GetSharedTokenBlacklist()
 
-	// The shared token blacklist is process-global across tests; under shuffled
-	// execution a prior test may have left items behind. Clear first so the
-	// size assertions are stable regardless of test order.
+	// The shared blacklist is process-global; clear it so size assertions do not depend on test
+	// order.
 	cache.Clear()
 
 	cache.Set("key1", "value1", time.Hour)
@@ -221,31 +206,25 @@ func TestCacheInterfaceWrapper_Close(t *testing.T) {
 	nilWrapper.Close()
 }
 
-// TestCacheInterfaceWrapper_ManagedClose_Regression tests that managed cache wrappers
-// don't close the underlying cache when Close() is called. This is a regression test
-// for issue #105 where multiple plugin instances closing shared caches caused log flooding.
+// Close() on a managed cache wrapper must not close the underlying cache: plugin instances sharing
+// it would break it (issue #105).
 func TestCacheInterfaceWrapper_ManagedClose_Regression(t *testing.T) {
 	cm := getTestCacheManager(t)
 
-	// Get a managed cache wrapper
 	cache := cm.GetSharedTokenBlacklist()
 	wrapper, ok := cache.(*CacheInterfaceWrapper)
 	if !ok {
 		t.Fatal("Expected CacheInterfaceWrapper")
 	}
 
-	// Verify it's marked as managed
 	if !wrapper.managed {
 		t.Error("Expected shared cache wrapper to be marked as managed")
 	}
 
-	// Set some data before Close
 	cache.Set("test-key", "test-value", time.Hour)
 
-	// Close the wrapper (should be a no-op for managed caches)
 	wrapper.Close()
 
-	// Verify the cache is still operational after Close
 	value, found := cache.Get("test-key")
 	if !found {
 		t.Error("Expected cache to still work after Close() on managed wrapper")
@@ -254,7 +233,6 @@ func TestCacheInterfaceWrapper_ManagedClose_Regression(t *testing.T) {
 		t.Errorf("Expected 'test-value', got %v", value)
 	}
 
-	// Can still set new values
 	cache.Set("new-key", "new-value", time.Hour)
 	newValue, found := cache.Get("new-key")
 	if !found || newValue != "new-value" {
@@ -262,10 +240,8 @@ func TestCacheInterfaceWrapper_ManagedClose_Regression(t *testing.T) {
 	}
 }
 
-// TestCacheInterfaceWrapper_StandaloneClose tests that standalone cache wrappers
-// properly close the underlying cache when Close() is called.
+// Close() on a standalone wrapper closes the underlying cache.
 func TestCacheInterfaceWrapper_StandaloneClose(t *testing.T) {
-	// Create a standalone cache (not from the global cache manager)
 	standaloneCache := NewCache()
 
 	wrapper, ok := standaloneCache.(*CacheInterfaceWrapper)
@@ -273,38 +249,29 @@ func TestCacheInterfaceWrapper_StandaloneClose(t *testing.T) {
 		t.Fatal("Expected CacheInterfaceWrapper")
 	}
 
-	// Verify it's NOT marked as managed
 	if wrapper.managed {
 		t.Error("Expected standalone cache wrapper to NOT be marked as managed")
 	}
 
-	// Set some data
 	standaloneCache.Set("test-key", "test-value", time.Hour)
 
-	// Get baseline goroutine count
 	baselineGoroutines := runtime.NumGoroutine()
 
-	// Close the wrapper (should actually close the underlying cache)
 	wrapper.Close()
 
-	// Give cleanup goroutine time to stop
 	time.Sleep(100 * time.Millisecond)
 
-	// Goroutine count should decrease (cleanup routine stopped)
 	finalGoroutines := runtime.NumGoroutine()
 	if finalGoroutines > baselineGoroutines {
-		// This is acceptable - other tests might have started goroutines
+		// Other tests may own goroutines, so the count is only logged.
 		t.Logf("Goroutine count: baseline=%d, final=%d", baselineGoroutines, finalGoroutines)
 	}
 }
 
-// TestCacheInterfaceWrapper_MultipleInstancesClose_Regression tests that multiple
-// plugin instances can close their cache wrappers without affecting shared caches.
-// This is a regression test for issue #105.
+// Closing several instances' wrappers must not affect the shared cache (issue #105).
 func TestCacheInterfaceWrapper_MultipleInstancesClose_Regression(t *testing.T) {
 	cm := getTestCacheManager(t)
 
-	// Simulate multiple plugin instances getting cache references
 	instances := make([]*CacheInterfaceWrapper, 5)
 	for i := 0; i < 5; i++ {
 		cache := cm.GetSharedTokenBlacklist()
@@ -314,19 +281,15 @@ func TestCacheInterfaceWrapper_MultipleInstancesClose_Regression(t *testing.T) {
 		}
 		instances[i] = wrapper
 
-		// Each instance might set some data
 		cache.Set(fmt.Sprintf("instance-%d-key", i), fmt.Sprintf("value-%d", i), time.Hour)
 	}
 
-	// Close all instances (simulating plugin shutdown/reload)
 	for _, wrapper := range instances {
 		wrapper.Close()
 	}
 
-	// The shared cache should still work after all instances closed their wrappers
 	newCache := cm.GetSharedTokenBlacklist()
 
-	// Data set by earlier instances should still be accessible
 	for i := 0; i < 5; i++ {
 		key := fmt.Sprintf("instance-%d-key", i)
 		value, found := newCache.Get(key)
@@ -339,7 +302,6 @@ func TestCacheInterfaceWrapper_MultipleInstancesClose_Regression(t *testing.T) {
 		}
 	}
 
-	// Should be able to add new data
 	newCache.Set("after-close-key", "after-close-value", time.Hour)
 	value, found := newCache.Get("after-close-key")
 	if !found || value != "after-close-value" {
@@ -347,8 +309,7 @@ func TestCacheInterfaceWrapper_MultipleInstancesClose_Regression(t *testing.T) {
 	}
 }
 
-// TestAllSharedCachesMarkedAsManaged verifies all shared cache getters
-// return managed wrappers to prevent the log flooding issue.
+// Every shared cache getter returns a managed wrapper.
 func TestAllSharedCachesMarkedAsManaged(t *testing.T) {
 	cm := getTestCacheManager(t)
 
@@ -466,10 +427,6 @@ func TestConcurrentCacheAccess(t *testing.T) {
 
 	wg.Wait()
 }
-
-// =============================================================================
-// CACHE COMPATIBILITY TESTS
-// =============================================================================
 
 func TestNewBoundedCache(t *testing.T) {
 	maxSize := 500
@@ -775,16 +732,11 @@ func TestDoublyLinkedList_PopFront(t *testing.T) {
 	}
 }
 
-// =============================================================================
-// CONSOLIDATED CACHE TESTS
-// =============================================================================
-
 func TestCacheConsolidated(t *testing.T) {
 	framework := NewTestFramework(t)
 	defer framework.Cleanup()
 
 	testCases := []CacheTestCase{
-		// Basic Operations Tests
 		{
 			name:      "cache_basic_set_get",
 			cacheType: "universal",
@@ -857,7 +809,6 @@ func TestCacheConsolidated(t *testing.T) {
 			},
 		},
 
-		// Expiration Tests
 		{
 			name:      "cache_ttl_expiration",
 			cacheType: "universal",
@@ -908,7 +859,6 @@ func TestCacheConsolidated(t *testing.T) {
 			},
 		},
 
-		// LRU Eviction Tests
 		{
 			name:      "cache_lru_eviction",
 			cacheType: "bounded",
@@ -981,7 +931,6 @@ func TestCacheConsolidated(t *testing.T) {
 			},
 		},
 
-		// Concurrency Tests
 		{
 			name:      "cache_concurrent_access",
 			cacheType: "universal",
@@ -1075,7 +1024,6 @@ func TestCacheConsolidated(t *testing.T) {
 			},
 		},
 
-		// Memory Management Tests
 		{
 			name:      "cache_memory_cleanup",
 			cacheType: "universal",
@@ -1181,7 +1129,6 @@ func TestCacheConsolidated(t *testing.T) {
 			},
 		},
 
-		// Metadata Cache Tests
 		{
 			name:      "metadata_cache_basic_operations",
 			cacheType: "metadata",
@@ -1258,7 +1205,6 @@ func TestCacheConsolidated(t *testing.T) {
 			},
 		},
 
-		// Token Cache Tests
 		{
 			name:      "cache_token_operations",
 			cacheType: "universal",
@@ -1309,7 +1255,6 @@ func TestCacheConsolidated(t *testing.T) {
 			},
 		},
 
-		// Edge Cases Tests
 		{
 			name:      "cache_edge_case_empty_key",
 			cacheType: "universal",
@@ -1404,7 +1349,6 @@ func TestCacheConsolidated(t *testing.T) {
 			},
 		},
 
-		// Cleanup and Resource Management Tests
 		{
 			name:      "cache_proper_cleanup",
 			cacheType: "universal",
@@ -1497,7 +1441,7 @@ func TestCacheConsolidated(t *testing.T) {
 	}
 }
 
-// TestCacheConsolidatedCoverage ensures all original test scenarios are covered
+// Consolidated cache scenarios.
 func TestCacheConsolidatedCoverage(t *testing.T) {
 	scenariosCovered := []string{
 		"Basic operations (set/get/delete)",
@@ -1551,11 +1495,9 @@ func TestGenericCache_Operations(t *testing.T) {
 	logger := NewLogger("debug")
 	gc := NewGenericCache(time.Minute, logger)
 
-	// Test Set
 	gc.Set("key1", "value1")
 	gc.Set("key2", 42)
 
-	// Test Get
 	val, exists := gc.Get("key1")
 	if !exists {
 		t.Error("Expected key1 to exist")
@@ -1564,14 +1506,12 @@ func TestGenericCache_Operations(t *testing.T) {
 		t.Errorf("Expected value1, got %v", val)
 	}
 
-	// Test Delete
 	gc.Delete("key1")
 	_, exists = gc.Get("key1")
 	if exists {
 		t.Error("Expected key1 to be deleted")
 	}
 
-	// Test Stop
 	gc.Stop()
 }
 

@@ -141,8 +141,8 @@ func TestCacheManagerLease_InstanceCloseReleases(t *testing.T) {
 		"the manager must close once the instance's context is canceled and the grace period passes")
 }
 
-// Closing a manager must never delete data in a shared Redis: replicas and
-// other managers on the same prefix still read it.
+// Closing a manager must not delete data in shared Redis: replicas and other managers on the
+// prefix still read it.
 func TestCacheManagerClose_KeepsSharedRedisData(t *testing.T) {
 	isolateCacheLeases(t)
 	mr := startIsolationRedis(t)

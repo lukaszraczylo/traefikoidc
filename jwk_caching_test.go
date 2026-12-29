@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestNewJWKCache tests JWK cache creation
 func TestNewJWKCache(t *testing.T) {
 	cache := NewJWKCache()
 
@@ -21,10 +20,8 @@ func TestNewJWKCache(t *testing.T) {
 	assert.NotNil(t, cache.cache, "cache should have underlying universal cache")
 }
 
-// TestJWKCacheGetJWKS tests JWKS fetching and caching
 func TestJWKCacheGetJWKS(t *testing.T) {
 	t.Run("fetch from remote on cache miss", func(t *testing.T) {
-		// Create mock server
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			jwks := JWKSet{
 				Keys: []JWK{
@@ -72,17 +69,14 @@ func TestJWKCacheGetJWKS(t *testing.T) {
 		ctx := context.Background()
 		client := http.DefaultClient
 
-		// First fetch - should hit server
 		jwks1, err1 := cache.GetJWKS(ctx, server.URL, client)
 		require.NoError(t, err1)
 		assert.Equal(t, 1, fetchCount, "should fetch from server on first call")
 
-		// Second fetch - should use cache
 		jwks2, err2 := cache.GetJWKS(ctx, server.URL, client)
 		require.NoError(t, err2)
 		assert.Equal(t, 1, fetchCount, "should not fetch from server on second call")
 
-		// Both should return same data
 		assert.Equal(t, jwks1.Keys[0].Kid, jwks2.Keys[0].Kid)
 	})
 
@@ -166,7 +160,7 @@ func TestJWKCacheGetJWKS(t *testing.T) {
 	})
 
 	t.Run("context cancellation", func(t *testing.T) {
-		// Create server that delays response
+		// Delayed server.
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			time.Sleep(100 * time.Millisecond)
 			jwks := JWKSet{Keys: []JWK{{Kid: "key1"}}}
@@ -186,7 +180,6 @@ func TestJWKCacheGetJWKS(t *testing.T) {
 	})
 }
 
-// TestJWKSetGetKey tests the GetKey method
 func TestJWKSetGetKey(t *testing.T) {
 	jwks := &JWKSet{
 		Keys: []JWK{
@@ -241,7 +234,7 @@ func TestJWKSetGetKey(t *testing.T) {
 	})
 }
 
-// TestJWKCacheCleanupAndClose tests the no-op Cleanup and Close methods
+// Cleanup and Close are no-ops.
 func TestJWKCacheCleanupAndClose(t *testing.T) {
 	cache := NewJWKCache()
 	require.NotNil(t, cache)
@@ -283,7 +276,6 @@ func TestJWKCacheCleanupAndClose(t *testing.T) {
 
 		cache.Cleanup()
 
-		// Should still work
 		jwks, err := cache.GetJWKS(context.Background(), server.URL, http.DefaultClient)
 		assert.NoError(t, err)
 		assert.NotNil(t, jwks)
@@ -298,14 +290,13 @@ func TestJWKCacheCleanupAndClose(t *testing.T) {
 
 		cache.Close()
 
-		// Should still work (close is a no-op)
+		// Close is a no-op.
 		jwks, err := cache.GetJWKS(context.Background(), server.URL, http.DefaultClient)
 		assert.NoError(t, err)
 		assert.NotNil(t, jwks)
 	})
 }
 
-// TestFetchJWKS tests the fetchJWKS helper function indirectly through GetJWKS
 func TestFetchJWKSEdgeCases(t *testing.T) {
 	t.Run("handles various HTTP status codes", func(t *testing.T) {
 		testCases := []struct {
@@ -355,7 +346,6 @@ func TestFetchJWKSEdgeCases(t *testing.T) {
 
 	t.Run("handles response body reading", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Write valid JSON
 			jwks := JWKSet{
 				Keys: []JWK{
 					{Kid: "test-key", Kty: "RSA", Alg: "RS256"},
@@ -373,7 +363,6 @@ func TestFetchJWKSEdgeCases(t *testing.T) {
 	})
 }
 
-// TestJWKCacheConcurrency tests concurrent access to JWK cache
 func TestJWKCacheConcurrency(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping concurrency test in short mode")
@@ -382,7 +371,7 @@ func TestJWKCacheConcurrency(t *testing.T) {
 	fetchCount := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fetchCount++
-		time.Sleep(10 * time.Millisecond) // Simulate some processing
+		time.Sleep(10 * time.Millisecond)
 		jwks := JWKSet{Keys: []JWK{{Kid: "key1", Kty: "RSA"}}}
 		json.NewEncoder(w).Encode(jwks)
 	}))
@@ -391,7 +380,6 @@ func TestJWKCacheConcurrency(t *testing.T) {
 	cache := NewJWKCache()
 	const numGoroutines = 10
 
-	// Launch multiple concurrent requests
 	done := make(chan bool, numGoroutines)
 	for i := 0; i < numGoroutines; i++ {
 		go func() {
@@ -402,12 +390,10 @@ func TestJWKCacheConcurrency(t *testing.T) {
 		}()
 	}
 
-	// Wait for all to complete
 	for i := 0; i < numGoroutines; i++ {
 		<-done
 	}
 
-	// With caching and mutex protection, server should only be hit once or very few times
-	// (may be hit more than once due to race between first requests)
+	// First requests can race, so a few fetches are allowed.
 	assert.LessOrEqual(t, fetchCount, 3, "should use cache for most requests")
 }

@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
-// AuthFlowBehaviourSuite tests authentication flow behavior using enhanced mocks
+// Authentication flow behavior with enhanced mocks.
 type AuthFlowBehaviourSuite struct {
 	suite.Suite
 	tOidc   *TraefikOidc
@@ -22,7 +22,6 @@ type AuthFlowBehaviourSuite struct {
 func (s *AuthFlowBehaviourSuite) SetupTest() {
 	s.logger = NewLogger("error")
 
-	// Create a minimal TraefikOidc instance for testing
 	s.tOidc = &TraefikOidc{
 		logger:              s.logger,
 		enablePKCE:          false,
@@ -36,9 +35,7 @@ func (s *AuthFlowBehaviourSuite) TearDownTest() {
 	s.session = nil
 }
 
-// TestValidateRedirectCount_UnderLimit tests redirect validation when under limit
 func (s *AuthFlowBehaviourSuite) TestValidateRedirectCount_UnderLimit() {
-	// Create a session manager for testing
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
 		false,
@@ -52,29 +49,23 @@ func (s *AuthFlowBehaviourSuite) TestValidateRedirectCount_UnderLimit() {
 
 	s.tOidc.sessionManager = sessionManager
 
-	// Create request/response
 	req := httptest.NewRequest(http.MethodGet, "/protected", nil)
 	rw := httptest.NewRecorder()
 
-	// Create a real session data for testing
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	defer session.returnToPoolSafely()
 
-	// Set redirect count to 2 (under limit of 5)
+	// The redirect limit is 5.
 	session.mainSession.Values["redirect_count"] = 2
 
-	// Call validateRedirectCount
 	err = s.tOidc.validateRedirectCount(session, rw, req)
 
-	// Should pass (no error) since count is under limit
 	s.NoError(err)
 
-	// Redirect count should be incremented
 	s.Equal(3, session.GetRedirectCount())
 }
 
-// TestValidateRedirectCount_AtLimit tests redirect validation when at limit
 func (s *AuthFlowBehaviourSuite) TestValidateRedirectCount_AtLimit() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -87,30 +78,23 @@ func (s *AuthFlowBehaviourSuite) TestValidateRedirectCount_AtLimit() {
 	s.Require().NoError(err)
 	defer sessionManager.Shutdown()
 
-	// Create request/response
 	req := httptest.NewRequest(http.MethodGet, "/protected", nil)
 	rw := httptest.NewRecorder()
 
-	// Create a real session data for testing
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	defer session.returnToPoolSafely()
 
-	// Set redirect count to 5 (at limit)
 	session.mainSession.Values["redirect_count"] = 5
 
-	// Call validateRedirectCount
 	err = s.tOidc.validateRedirectCount(session, rw, req)
 
-	// Should fail with error
 	s.Error(err)
 	s.Contains(err.Error(), "redirect limit exceeded")
 
-	// Redirect count should be reset
 	s.Equal(0, session.GetRedirectCount())
 }
 
-// TestValidateRedirectCount_OverLimit tests redirect validation when over limit
 func (s *AuthFlowBehaviourSuite) TestValidateRedirectCount_OverLimit() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -123,30 +107,23 @@ func (s *AuthFlowBehaviourSuite) TestValidateRedirectCount_OverLimit() {
 	s.Require().NoError(err)
 	defer sessionManager.Shutdown()
 
-	// Create request/response
 	req := httptest.NewRequest(http.MethodGet, "/protected", nil)
 	rw := httptest.NewRecorder()
 
-	// Create a real session data for testing
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	defer session.returnToPoolSafely()
 
-	// Set redirect count to 10 (over limit)
 	session.mainSession.Values["redirect_count"] = 10
 
-	// Call validateRedirectCount
 	err = s.tOidc.validateRedirectCount(session, rw, req)
 
-	// Should fail with error
 	s.Error(err)
 	s.Contains(err.Error(), "redirect limit exceeded")
 
-	// Response should have error status
 	s.Equal(http.StatusLoopDetected, rw.Code)
 }
 
-// TestGeneratePKCEParameters_Disabled tests PKCE generation when disabled
 func (s *AuthFlowBehaviourSuite) TestGeneratePKCEParameters_Disabled() {
 	s.tOidc.enablePKCE = false
 
@@ -157,7 +134,6 @@ func (s *AuthFlowBehaviourSuite) TestGeneratePKCEParameters_Disabled() {
 	s.Empty(challenge)
 }
 
-// TestGeneratePKCEParameters_Enabled tests PKCE generation when enabled
 func (s *AuthFlowBehaviourSuite) TestGeneratePKCEParameters_Enabled() {
 	s.tOidc.enablePKCE = true
 
@@ -166,11 +142,10 @@ func (s *AuthFlowBehaviourSuite) TestGeneratePKCEParameters_Enabled() {
 	s.NoError(err)
 	s.NotEmpty(verifier)
 	s.NotEmpty(challenge)
-	// Verifier should be at least 43 characters (PKCE spec)
+	// RFC 7636: the verifier is at least 43 characters.
 	s.GreaterOrEqual(len(verifier), 43)
 }
 
-// TestPrepareSessionForAuthentication tests session preparation
 func (s *AuthFlowBehaviourSuite) TestPrepareSessionForAuthentication() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -183,22 +158,18 @@ func (s *AuthFlowBehaviourSuite) TestPrepareSessionForAuthentication() {
 	s.Require().NoError(err)
 	defer sessionManager.Shutdown()
 
-	// Create request
 	req := httptest.NewRequest(http.MethodGet, "/protected", nil)
 
-	// Create a real session data for testing
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	defer session.returnToPoolSafely()
 
-	// Pre-populate session with old data
 	_ = session.SetAuthenticated(true)
 	session.SetUserIdentifier("old@example.com")
 	session.SetAccessToken("old-access-token-with-many-characters")
 	session.SetRefreshToken("old-refresh-token-with-many-characters")
 	session.SetIDToken("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiYWRtaW4iOnRydWUsImlhdCI6MTUxNjIzOTAyMn0.signature")
 
-	// Prepare session for new authentication
 	csrfToken := "new-csrf-token"
 	nonce := "new-nonce"
 	codeVerifier := "new-code-verifier"
@@ -206,17 +177,14 @@ func (s *AuthFlowBehaviourSuite) TestPrepareSessionForAuthentication() {
 
 	s.tOidc.prepareSessionForAuthentication(session, csrfToken, nonce, codeVerifier, incomingPath)
 
-	// Verify old data is cleared
 	s.False(session.GetAuthenticated())
 	s.Empty(session.GetUserIdentifier())
 
-	// Verify new data is set
 	s.Equal(csrfToken, session.GetCSRF())
 	s.Equal(nonce, session.GetNonce())
 	s.Equal(incomingPath, session.GetIncomingPath())
 }
 
-// TestPrepareSessionForAuthentication_WithPKCE tests session preparation with PKCE enabled
 func (s *AuthFlowBehaviourSuite) TestPrepareSessionForAuthentication_WithPKCE() {
 	s.tOidc.enablePKCE = true
 
@@ -231,15 +199,12 @@ func (s *AuthFlowBehaviourSuite) TestPrepareSessionForAuthentication_WithPKCE() 
 	s.Require().NoError(err)
 	defer sessionManager.Shutdown()
 
-	// Create request
 	req := httptest.NewRequest(http.MethodGet, "/protected", nil)
 
-	// Create a real session data for testing
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	defer session.returnToPoolSafely()
 
-	// Prepare session with PKCE
 	csrfToken := "csrf-token"
 	nonce := "nonce-value"
 	codeVerifier := "pkce-code-verifier-value"
@@ -247,11 +212,9 @@ func (s *AuthFlowBehaviourSuite) TestPrepareSessionForAuthentication_WithPKCE() 
 
 	s.tOidc.prepareSessionForAuthentication(session, csrfToken, nonce, codeVerifier, incomingPath)
 
-	// Verify PKCE code verifier is set
 	s.Equal(codeVerifier, session.GetCodeVerifier())
 }
 
-// TestIsAjaxRequest tests AJAX request detection
 func (s *AuthFlowBehaviourSuite) TestIsAjaxRequest() {
 	testCases := []struct {
 		headers    map[string]string
@@ -390,7 +353,6 @@ func (s *AuthFlowBehaviourSuite) TestIsNonNavigationRequest() {
 	}
 }
 
-// TestHandleCallback_MissingState tests callback with missing state parameter
 func (s *AuthFlowBehaviourSuite) TestHandleCallback_MissingState() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -405,18 +367,14 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_MissingState() {
 
 	s.tOidc.sessionManager = sessionManager
 
-	// Create callback request without state parameter
 	req := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code", nil)
 	rw := httptest.NewRecorder()
 
-	// Call handleCallback
 	s.tOidc.handleCallback(rw, req, "https://example.com/callback")
 
-	// Should return bad request due to missing state
 	s.Equal(http.StatusBadRequest, rw.Code)
 }
 
-// TestHandleCallback_ProviderError tests callback with provider error
 func (s *AuthFlowBehaviourSuite) TestHandleCallback_ProviderError() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -431,18 +389,14 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_ProviderError() {
 
 	s.tOidc.sessionManager = sessionManager
 
-	// Create callback request with provider error
 	req := httptest.NewRequest(http.MethodGet, "/callback?error=access_denied&error_description=User+denied+access", nil)
 	rw := httptest.NewRecorder()
 
-	// Call handleCallback
 	s.tOidc.handleCallback(rw, req, "https://example.com/callback")
 
-	// Should return bad request with error from provider
 	s.Equal(http.StatusBadRequest, rw.Code)
 }
 
-// TestHandleCallback_MissingCSRF tests callback with missing CSRF in session
 func (s *AuthFlowBehaviourSuite) TestHandleCallback_MissingCSRF() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -457,18 +411,14 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_MissingCSRF() {
 
 	s.tOidc.sessionManager = sessionManager
 
-	// Create callback request with state but session has no CSRF
 	req := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state=some-state", nil)
 	rw := httptest.NewRecorder()
 
-	// Call handleCallback
 	s.tOidc.handleCallback(rw, req, "https://example.com/callback")
 
-	// Should return bad request due to missing CSRF in session
 	s.Equal(http.StatusBadRequest, rw.Code)
 }
 
-// TestHandleCallback_CSRFMismatch tests callback with CSRF mismatch
 func (s *AuthFlowBehaviourSuite) TestHandleCallback_CSRFMismatch() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -483,11 +433,9 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_CSRFMismatch() {
 
 	s.tOidc.sessionManager = sessionManager
 
-	// Create request first to get session
 	req := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state=wrong-state", nil)
 	rw := httptest.NewRecorder()
 
-	// Get session and set CSRF
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	session.SetCSRF("correct-csrf-token")
@@ -495,22 +443,17 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_CSRFMismatch() {
 	s.Require().NoError(err)
 	session.returnToPoolSafely()
 
-	// Now make the callback request with cookies from the response
 	req2 := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state=wrong-state", nil)
-	// Copy cookies from response to new request
 	for _, cookie := range rw.Result().Cookies() {
 		req2.AddCookie(cookie)
 	}
 	rw2 := httptest.NewRecorder()
 
-	// Call handleCallback
 	s.tOidc.handleCallback(rw2, req2, "https://example.com/callback")
 
-	// Should return bad request due to CSRF mismatch
 	s.Equal(http.StatusBadRequest, rw2.Code)
 }
 
-// TestHandleCallback_MissingCode tests callback with missing authorization code
 func (s *AuthFlowBehaviourSuite) TestHandleCallback_MissingCode() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -525,12 +468,10 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_MissingCode() {
 
 	s.tOidc.sessionManager = sessionManager
 
-	// Create request first to get session
 	csrfToken := "valid-csrf-token"
-	req := httptest.NewRequest(http.MethodGet, "/callback?state="+csrfToken, nil) // No code parameter
+	req := httptest.NewRequest(http.MethodGet, "/callback?state="+csrfToken, nil)
 	rw := httptest.NewRecorder()
 
-	// Get session and set CSRF
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	session.SetCSRF(csrfToken)
@@ -538,21 +479,17 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_MissingCode() {
 	s.Require().NoError(err)
 	session.returnToPoolSafely()
 
-	// Now make the callback request with cookies from the response
 	req2 := httptest.NewRequest(http.MethodGet, "/callback?state="+csrfToken, nil)
 	for _, cookie := range rw.Result().Cookies() {
 		req2.AddCookie(cookie)
 	}
 	rw2 := httptest.NewRecorder()
 
-	// Call handleCallback
 	s.tOidc.handleCallback(rw2, req2, "https://example.com/callback")
 
-	// Should return bad request due to missing code
 	s.Equal(http.StatusBadRequest, rw2.Code)
 }
 
-// TestHandleCallback_TokenExchangeFailure tests callback when token exchange fails
 func (s *AuthFlowBehaviourSuite) TestHandleCallback_TokenExchangeFailure() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -567,18 +504,15 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_TokenExchangeFailure() {
 
 	s.tOidc.sessionManager = sessionManager
 
-	// Set up mock token exchanger that fails
 	mockExchanger := &EnhancedMockTokenExchanger{
 		ExchangeErr: errors.New("token exchange failed"),
 	}
 	s.tOidc.tokenExchanger = mockExchanger
 
-	// Create request first to get session
 	csrfToken := "valid-csrf-token"
 	req := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrfToken, nil)
 	rw := httptest.NewRecorder()
 
-	// Get session and set CSRF and nonce
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	session.SetCSRF(csrfToken)
@@ -587,24 +521,19 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_TokenExchangeFailure() {
 	s.Require().NoError(err)
 	session.returnToPoolSafely()
 
-	// Now make the callback request with cookies from the response
 	req2 := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrfToken, nil)
 	for _, cookie := range rw.Result().Cookies() {
 		req2.AddCookie(cookie)
 	}
 	rw2 := httptest.NewRecorder()
 
-	// Call handleCallback
 	s.tOidc.handleCallback(rw2, req2, "https://example.com/callback")
 
-	// Should return internal server error due to token exchange failure
 	s.Equal(http.StatusInternalServerError, rw2.Code)
 
-	// Verify token exchange was called
 	mockExchanger.AssertExchangeCalled(s.T())
 }
 
-// TestHandleCallback_SuccessfulAuthentication tests complete successful callback flow
 func (s *AuthFlowBehaviourSuite) TestHandleCallback_SuccessfulAuthentication() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -618,14 +547,11 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_SuccessfulAuthentication() {
 	defer sessionManager.Shutdown()
 
 	s.tOidc.sessionManager = sessionManager
-	// Allow all users by not setting any specific users
 	s.tOidc.allowedUsers = nil
 
-	// Create a valid ID token (JWT format)
 	nonce := "test-nonce-12345"
 	idToken := "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwiZW1haWwiOiJ0ZXN0QGV4YW1wbGUuY29tIiwibm9uY2UiOiJ0ZXN0LW5vbmNlLTEyMzQ1IiwiaWF0IjoxNTE2MjM5MDIyfQ.signature"
 
-	// Set up mock token exchanger
 	mockExchanger := &EnhancedMockTokenExchanger{
 		ExchangeResponse: &TokenResponse{
 			AccessToken:  "access-token-value",
@@ -636,13 +562,11 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_SuccessfulAuthentication() {
 	}
 	s.tOidc.tokenExchanger = mockExchanger
 
-	// Set up mock token verifier
 	mockVerifier := &EnhancedMockTokenVerifier{
-		Err: nil, // Token is valid
+		Err: nil,
 	}
 	s.tOidc.tokenVerifier = mockVerifier
 
-	// Set up claims extraction function
 	s.tOidc.extractClaimsFunc = func(token string) (map[string]interface{}, error) {
 		return map[string]interface{}{
 			"sub":   "1234567890",
@@ -651,12 +575,10 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_SuccessfulAuthentication() {
 		}, nil
 	}
 
-	// Create request first to get session
 	csrfToken := "valid-csrf-token"
 	req := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrfToken, nil)
 	rw := httptest.NewRecorder()
 
-	// Get session and set CSRF and nonce
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	session.SetCSRF(csrfToken)
@@ -666,28 +588,23 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_SuccessfulAuthentication() {
 	s.Require().NoError(err)
 	session.returnToPoolSafely()
 
-	// Now make the callback request with cookies from the response
 	req2 := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrfToken, nil)
 	for _, cookie := range rw.Result().Cookies() {
 		req2.AddCookie(cookie)
 	}
 	rw2 := httptest.NewRecorder()
 
-	// Call handleCallback
 	s.tOidc.handleCallback(rw2, req2, "https://example.com/callback")
 
-	// Should redirect to original path
 	s.Equal(http.StatusFound, rw2.Code)
 	location := rw2.Header().Get("Location")
 	s.Equal("/original/protected/path", location)
 
-	// Verify mocks were called
 	mockExchanger.AssertExchangeCalled(s.T())
 	mockVerifier.AssertVerifyTokenCalled(s.T())
 }
 
-// TestHandleCallback_RecordsAccessTokenExpiry checks that a successful login
-// records the access token's expiry from the token response's expires_in.
+// A successful login records the access token's expiry from the token response's expires_in.
 func (s *AuthFlowBehaviourSuite) TestHandleCallback_RecordsAccessTokenExpiry() {
 	sessionManager, err := NewSessionManager("test-encryption-key-32-bytes-long!!", false, "", "", 0, s.logger)
 	s.Require().NoError(err)
@@ -740,7 +657,6 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_RecordsAccessTokenExpiry() {
 	s.InDelta(time.Now().Add(30*time.Minute).Unix(), loaded.GetAccessTokenExpiresAt(), 5)
 }
 
-// TestHandleExpiredToken tests expired token handling
 func (s *AuthFlowBehaviourSuite) TestHandleExpiredToken() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -758,11 +674,9 @@ func (s *AuthFlowBehaviourSuite) TestHandleExpiredToken() {
 	s.tOidc.clientID = "test-client-id"
 	s.tOidc.scopes = []string{"openid", "email"}
 
-	// Create request
 	req := httptest.NewRequest(http.MethodGet, "/protected", nil)
 	rw := httptest.NewRecorder()
 
-	// Get session and set some existing data
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	_ = session.SetAuthenticated(true)
@@ -770,25 +684,21 @@ func (s *AuthFlowBehaviourSuite) TestHandleExpiredToken() {
 	session.SetIDToken("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiYWRtaW4iOnRydWUsImlhdCI6MTUxNjIzOTAyMn0.signature")
 	session.mainSession.Values["redirect_count"] = 3
 
-	// Call handleExpiredToken
 	s.tOidc.handleExpiredToken(rw, req, session, "https://example.com/callback")
 
-	// Session should be cleared
 	s.False(session.GetAuthenticated())
 	s.Empty(session.GetUserIdentifier())
 	s.Empty(session.GetIDToken())
 
-	// Redirect count should be reset to 0 and then incremented by defaultInitiateAuthentication
-	// So it should be 1 (0 reset + 1 increment)
+	// handleExpiredToken resets the redirect count and defaultInitiateAuthentication increments it
+	// once.
 	s.Equal(1, session.GetRedirectCount())
 
-	// Should redirect to auth provider
 	s.Equal(http.StatusFound, rw.Code)
 
 	session.returnToPoolSafely()
 }
 
-// TestIsRefreshTokenExpired tests refresh token expiration check
 func (s *AuthFlowBehaviourSuite) TestIsRefreshTokenExpired() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -807,12 +717,11 @@ func (s *AuthFlowBehaviourSuite) TestIsRefreshTokenExpired() {
 	s.Require().NoError(err)
 	defer session.returnToPoolSafely()
 
-	// Test isRefreshTokenExpired (currently returns false as placeholder)
+	// maxRefreshTokenAge is unset here, so isRefreshTokenExpired returns false.
 	result := s.tOidc.isRefreshTokenExpired(session)
-	s.False(result) // Placeholder implementation always returns false
+	s.False(result)
 }
 
-// TestBuildAuthURL tests building authorization URL
 func (s *AuthFlowBehaviourSuite) TestBuildAuthURL() {
 	s.tOidc.issuerURL = "https://auth.example.com"
 	s.tOidc.clientID = "test-client-id"
@@ -824,21 +733,18 @@ func (s *AuthFlowBehaviourSuite) TestBuildAuthURL() {
 
 	authURL := s.tOidc.buildAuthURL(redirectURL, csrfToken, nonce, codeChallenge)
 
-	// Parse the URL
 	parsedURL, err := url.Parse(authURL)
 	s.Require().NoError(err)
 
-	// Verify base URL
 	s.Equal("https", parsedURL.Scheme)
 	s.Equal("auth.example.com", parsedURL.Host)
 	s.Equal("/authorize", parsedURL.Path)
 
-	// Verify query parameters
 	queryParams := parsedURL.Query()
 	s.Equal("test-client-id", queryParams.Get("client_id"))
 	s.Equal("code", queryParams.Get("response_type"))
 	s.Equal(redirectURL, queryParams.Get("redirect_uri"))
-	// The actual scopes may include additional ones like offline_access
+	// offline_access and other scopes may be appended.
 	scopeValue := queryParams.Get("scope")
 	s.Contains(scopeValue, "openid")
 	s.Contains(scopeValue, "email")
@@ -847,7 +753,6 @@ func (s *AuthFlowBehaviourSuite) TestBuildAuthURL() {
 	s.Equal(nonce, queryParams.Get("nonce"))
 }
 
-// TestBuildAuthURL_WithPKCE tests building authorization URL with PKCE
 func (s *AuthFlowBehaviourSuite) TestBuildAuthURL_WithPKCE() {
 	s.tOidc.issuerURL = "https://auth.example.com"
 	s.tOidc.clientID = "test-client-id"
@@ -861,17 +766,14 @@ func (s *AuthFlowBehaviourSuite) TestBuildAuthURL_WithPKCE() {
 
 	authURL := s.tOidc.buildAuthURL(redirectURL, csrfToken, nonce, codeChallenge)
 
-	// Parse the URL
 	parsedURL, err := url.Parse(authURL)
 	s.Require().NoError(err)
 
-	// Verify PKCE parameters
 	queryParams := parsedURL.Query()
 	s.Equal(codeChallenge, queryParams.Get("code_challenge"))
 	s.Equal("S256", queryParams.Get("code_challenge_method"))
 }
 
-// TestDefaultInitiateAuthentication_Success tests successful auth initiation
 func (s *AuthFlowBehaviourSuite) TestDefaultInitiateAuthentication_Success() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -889,21 +791,16 @@ func (s *AuthFlowBehaviourSuite) TestDefaultInitiateAuthentication_Success() {
 	s.tOidc.clientID = "test-client-id"
 	s.tOidc.scopes = []string{"openid", "email"}
 
-	// Create request
 	req := httptest.NewRequest(http.MethodGet, "/protected/resource?query=value", nil)
 	rw := httptest.NewRecorder()
 
-	// Get session
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 
-	// Call defaultInitiateAuthentication
 	s.tOidc.defaultInitiateAuthentication(rw, req, session, "https://myapp.com/callback")
 
-	// Should redirect to auth provider
 	s.Equal(http.StatusFound, rw.Code)
 
-	// Location header should contain auth URL
 	location := rw.Header().Get("Location")
 	s.Contains(location, "https://auth.example.com/authorize")
 	s.Contains(location, "client_id=test-client-id")
@@ -911,7 +808,6 @@ func (s *AuthFlowBehaviourSuite) TestDefaultInitiateAuthentication_Success() {
 	session.returnToPoolSafely()
 }
 
-// TestDefaultInitiateAuthentication_RedirectLimitExceeded tests auth initiation when redirect limit exceeded
 func (s *AuthFlowBehaviourSuite) TestDefaultInitiateAuthentication_RedirectLimitExceeded() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -926,25 +822,20 @@ func (s *AuthFlowBehaviourSuite) TestDefaultInitiateAuthentication_RedirectLimit
 
 	s.tOidc.sessionManager = sessionManager
 
-	// Create request
 	req := httptest.NewRequest(http.MethodGet, "/protected", nil)
 	rw := httptest.NewRecorder()
 
-	// Get session and set redirect count over limit
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	session.mainSession.Values["redirect_count"] = 10
 
-	// Call defaultInitiateAuthentication
 	s.tOidc.defaultInitiateAuthentication(rw, req, session, "https://myapp.com/callback")
 
-	// Should return error status due to redirect loop detection
 	s.Equal(http.StatusLoopDetected, rw.Code)
 
 	session.returnToPoolSafely()
 }
 
-// TestHandleCallback_NonceMismatch tests callback with nonce mismatch
 func (s *AuthFlowBehaviourSuite) TestHandleCallback_NonceMismatch() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -959,10 +850,8 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_NonceMismatch() {
 
 	s.tOidc.sessionManager = sessionManager
 
-	// Create a valid ID token with a different nonce
 	idToken := "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwiZW1haWwiOiJ0ZXN0QGV4YW1wbGUuY29tIiwibm9uY2UiOiJ3cm9uZy1ub25jZSIsImlhdCI6MTUxNjIzOTAyMn0.signature"
 
-	// Set up mock token exchanger
 	mockExchanger := &EnhancedMockTokenExchanger{
 		ExchangeResponse: &TokenResponse{
 			AccessToken:  "access-token-value",
@@ -973,52 +862,44 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_NonceMismatch() {
 	}
 	s.tOidc.tokenExchanger = mockExchanger
 
-	// Set up mock token verifier
 	mockVerifier := &EnhancedMockTokenVerifier{
-		Err: nil, // Token is valid
+		Err: nil,
 	}
 	s.tOidc.tokenVerifier = mockVerifier
 
-	// Set up claims extraction function that returns a different nonce
 	s.tOidc.extractClaimsFunc = func(token string) (map[string]interface{}, error) {
 		return map[string]interface{}{
 			"sub":   "1234567890",
 			"email": "test@example.com",
-			"nonce": "wrong-nonce", // Different from session nonce
+			"nonce": "wrong-nonce",
 		}, nil
 	}
 
-	// Create request first to get session
 	csrfToken := "valid-csrf-token"
 	req := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrfToken, nil)
 	rw := httptest.NewRecorder()
 
-	// Get session and set CSRF and nonce
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	session.SetCSRF(csrfToken)
-	session.SetNonce("correct-nonce") // Different from token nonce
+	session.SetNonce("correct-nonce")
 	err = session.Save(req, rw)
 	s.Require().NoError(err)
 	session.returnToPoolSafely()
 
-	// Now make the callback request with cookies from the response
 	req2 := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrfToken, nil)
 	for _, cookie := range rw.Result().Cookies() {
 		req2.AddCookie(cookie)
 	}
 	rw2 := httptest.NewRecorder()
 
-	// Call handleCallback
 	s.tOidc.handleCallback(rw2, req2, "https://example.com/callback")
 
-	// R161: nonce mismatch is a client-side authorization-request
-	// integrity failure (same class as state/CSRF mismatch), so it returns
-	// 400, not 500.
+	// A nonce mismatch is a client-side integrity failure, like a state or CSRF mismatch: 400, not
+	// 500.
 	s.Equal(http.StatusBadRequest, rw2.Code)
 }
 
-// TestHandleCallback_UserNotAuthorized tests callback when user is not authorized
 func (s *AuthFlowBehaviourSuite) TestHandleCallback_UserNotAuthorized() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -1032,13 +913,11 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_UserNotAuthorized() {
 	defer sessionManager.Shutdown()
 
 	s.tOidc.sessionManager = sessionManager
-	// Set allowed users to only allow a specific user
 	s.tOidc.allowedUsers = map[string]struct{}{"allowed@example.com": {}}
 
 	nonce := "test-nonce-12345"
 	idToken := "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwiZW1haWwiOiJ1bmF1dGhvcml6ZWRAZXhhbXBsZS5jb20iLCJub25jZSI6InRlc3Qtbm9uY2UtMTIzNDUiLCJpYXQiOjE1MTYyMzkwMjJ9.signature"
 
-	// Set up mock token exchanger
 	mockExchanger := &EnhancedMockTokenExchanger{
 		ExchangeResponse: &TokenResponse{
 			AccessToken:  "access-token-value",
@@ -1049,27 +928,23 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_UserNotAuthorized() {
 	}
 	s.tOidc.tokenExchanger = mockExchanger
 
-	// Set up mock token verifier
 	mockVerifier := &EnhancedMockTokenVerifier{
 		Err: nil,
 	}
 	s.tOidc.tokenVerifier = mockVerifier
 
-	// Set up claims extraction
 	s.tOidc.extractClaimsFunc = func(token string) (map[string]interface{}, error) {
 		return map[string]interface{}{
 			"sub":   "1234567890",
-			"email": "unauthorized@example.com", // Not in allowed list
+			"email": "unauthorized@example.com",
 			"nonce": nonce,
 		}, nil
 	}
 
-	// Create request first to get session
 	csrfToken := "valid-csrf-token"
 	req := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrfToken, nil)
 	rw := httptest.NewRecorder()
 
-	// Get session and set CSRF and nonce
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	session.SetCSRF(csrfToken)
@@ -1078,21 +953,17 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_UserNotAuthorized() {
 	s.Require().NoError(err)
 	session.returnToPoolSafely()
 
-	// Now make the callback request with cookies from the response
 	req2 := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrfToken, nil)
 	for _, cookie := range rw.Result().Cookies() {
 		req2.AddCookie(cookie)
 	}
 	rw2 := httptest.NewRecorder()
 
-	// Call handleCallback
 	s.tOidc.handleCallback(rw2, req2, "https://example.com/callback")
 
-	// Should return forbidden due to user not being authorized
 	s.Equal(http.StatusForbidden, rw2.Code)
 }
 
-// TestHandleCallback_TokenVerificationFailure tests callback when token verification fails
 func (s *AuthFlowBehaviourSuite) TestHandleCallback_TokenVerificationFailure() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -1109,7 +980,6 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_TokenVerificationFailure() {
 
 	idToken := "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwiZW1haWwiOiJ0ZXN0QGV4YW1wbGUuY29tIiwibm9uY2UiOiJ0ZXN0LW5vbmNlIiwiaWF0IjoxNTE2MjM5MDIyfQ.signature"
 
-	// Set up mock token exchanger
 	mockExchanger := &EnhancedMockTokenExchanger{
 		ExchangeResponse: &TokenResponse{
 			AccessToken:  "access-token-value",
@@ -1120,18 +990,15 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_TokenVerificationFailure() {
 	}
 	s.tOidc.tokenExchanger = mockExchanger
 
-	// Set up mock token verifier that fails
 	mockVerifier := &EnhancedMockTokenVerifier{
 		Err: errors.New("token signature verification failed"),
 	}
 	s.tOidc.tokenVerifier = mockVerifier
 
-	// Create request first to get session
 	csrfToken := "valid-csrf-token"
 	req := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrfToken, nil)
 	rw := httptest.NewRecorder()
 
-	// Get session and set CSRF and nonce
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	session.SetCSRF(csrfToken)
@@ -1140,21 +1007,17 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_TokenVerificationFailure() {
 	s.Require().NoError(err)
 	session.returnToPoolSafely()
 
-	// Now make the callback request with cookies from the response
 	req2 := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrfToken, nil)
 	for _, cookie := range rw.Result().Cookies() {
 		req2.AddCookie(cookie)
 	}
 	rw2 := httptest.NewRecorder()
 
-	// Call handleCallback
 	s.tOidc.handleCallback(rw2, req2, "https://example.com/callback")
 
-	// Should return internal server error due to token verification failure
 	s.Equal(http.StatusInternalServerError, rw2.Code)
 }
 
-// TestHandleCallback_WithExchangerCallTracking tests that we can verify exchanger behavior
 func (s *AuthFlowBehaviourSuite) TestHandleCallback_WithExchangerCallTracking() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -1169,13 +1032,11 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_WithExchangerCallTracking() 
 
 	s.tOidc.sessionManager = sessionManager
 
-	// Set up mock token exchanger with call tracking
 	mockExchanger := &EnhancedMockTokenExchanger{
 		ExchangeErr: errors.New("token exchange failed"),
 	}
 	s.tOidc.tokenExchanger = mockExchanger
 
-	// Create request first to get session
 	csrfToken := "valid-csrf-token"
 	authCode := "test-auth-code"
 	redirectURL := "https://example.com/callback"
@@ -1183,7 +1044,6 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_WithExchangerCallTracking() 
 	req := httptest.NewRequest(http.MethodGet, "/callback?code="+authCode+"&state="+csrfToken, nil)
 	rw := httptest.NewRecorder()
 
-	// Get session and set CSRF and nonce
 	session, err := sessionManager.GetSession(req)
 	s.Require().NoError(err)
 	session.SetCSRF(csrfToken)
@@ -1193,22 +1053,18 @@ func (s *AuthFlowBehaviourSuite) TestHandleCallback_WithExchangerCallTracking() 
 	s.Require().NoError(err)
 	session.returnToPoolSafely()
 
-	// Now make the callback request with cookies from the response
 	req2 := httptest.NewRequest(http.MethodGet, "/callback?code="+authCode+"&state="+csrfToken, nil)
 	for _, cookie := range rw.Result().Cookies() {
 		req2.AddCookie(cookie)
 	}
 	rw2 := httptest.NewRecorder()
 
-	// Call handleCallback
 	s.tOidc.handleCallback(rw2, req2, redirectURL)
 
-	// Verify exchanger was called with correct parameters
 	mockExchanger.AssertExchangeCalled(s.T())
 	mockExchanger.AssertExchangeCalledWith(s.T(), "authorization_code")
 	s.Equal(1, mockExchanger.GetExchangeCallCount())
 
-	// Check last call details
 	lastCall := mockExchanger.LastExchangeCall()
 	s.NotNil(lastCall)
 	s.Equal("authorization_code", lastCall.GrantType)

@@ -13,8 +13,7 @@ import (
 	"time"
 )
 
-// newEphemeralDCRRegistrar builds a registrar with persistence off, the
-// documented default, so only the in-process flight can share a client.
+// Persistence off (the documented default), so only the in-process flight can share a client.
 func newEphemeralDCRRegistrar(srv *httptest.Server, redirect, sessionKey, iat string) *DynamicClientRegistrar {
 	cfg := &DynamicClientRegistrationConfig{
 		Enabled:            true,
@@ -163,7 +162,7 @@ func TestDCRFlight_HolderCanForceReplacement(t *testing.T) {
 		t.Fatalf("registrations = %d, clients %q/%q; want a replacement", atomic.LoadInt32(calls), first.ClientID, second.ClientID)
 	}
 
-	// Another instance now adopts the replacement, not the first client.
+	// Another instance adopts the replacement, not the first client.
 	adopted := mustRegister(t, newEphemeralDCRRegistrar(srv, "https://a.example.com/cb", dcrTestKeyA, ""), srv)
 	if adopted.ClientID != second.ClientID || atomic.LoadInt32(calls) != 2 {
 		t.Fatalf("adopted %q after %d registrations, want %q after 2", adopted.ClientID, atomic.LoadInt32(calls), second.ClientID)

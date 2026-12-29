@@ -8,9 +8,7 @@ import (
 	"testing"
 )
 
-// fix26CapturingLogger builds a *Logger whose Errorf output lands in buf
-// while Info/Debug are discarded, so a test can assert on exactly what
-// reaches the error stream without touching the process-wide os.Stderr.
+// fix26CapturingLogger captures only Errorf output, without touching os.Stderr.
 func fix26CapturingLogger(buf *bytes.Buffer) *Logger {
 	return &Logger{
 		logError: log.New(buf, "", 0),
@@ -19,21 +17,8 @@ func fix26CapturingLogger(buf *bytes.Buffer) *Logger {
 	}
 }
 
-// TestUpdateMetadataEndpoints_HTTPTokenEndpointUnderHTTPSProviderFailsLoudly
-// pins FIX-26. validateDiscoveredEndpoint already drops (R146) a discovered
-// http endpoint when providerURL is https, and the pre-existing "Ignoring
-// discovered ..." ERROR line already names the endpoint, the URL, and the
-// scheme-downgrade reason (it wraps ErrDiscoveredEndpointSchemeDowngrade).
-// What was missing was a way to tell that rejection apart, at a glance, from
-// every other validation rejection (SSRF block, malformed URL, path
-// traversal, ...) for the three endpoints login cannot function without. The
-// fix adds one additional, distinctly-tagged SECURITY line — naming the
-// endpoint and stating there is no config override — for exactly those
-// three (jwks_uri, authorization, token); the other four discovered
-// endpoints (revocation, end_session, introspection, registration) keep
-// only the generic line, since three of them (revocationURL,
-// oidcEndSessionURL, introspectionURL) have an operator override that
-// replaces them right after sanitize runs.
+// A discovered http endpoint under an https provider is dropped. For jwks_uri, authorization and
+// token, which login needs and which have no override, a distinct SECURITY line is logged too.
 func TestUpdateMetadataEndpoints_HTTPTokenEndpointUnderHTTPSProviderFailsLoudly(t *testing.T) {
 	var buf bytes.Buffer
 	tObj := &TraefikOidc{
@@ -64,9 +49,7 @@ func TestUpdateMetadataEndpoints_HTTPTokenEndpointUnderHTTPSProviderFailsLoudly(
 	}
 }
 
-// TestUpdateMetadataEndpoints_AllHTTPSCriticalEndpointsNoSecurityLog is the
-// negative case: well-formed https endpoints (jwks_uri, authorization,
-// token) must not trip the new SECURITY line.
+// https endpoints log no SECURITY line.
 func TestUpdateMetadataEndpoints_AllHTTPSCriticalEndpointsNoSecurityLog(t *testing.T) {
 	var buf bytes.Buffer
 	tObj := &TraefikOidc{
@@ -88,10 +71,7 @@ func TestUpdateMetadataEndpoints_AllHTTPSCriticalEndpointsNoSecurityLog(t *testi
 	}
 }
 
-// TestUpdateMetadataEndpoints_HTTPJWKSAndAuthEndpointsFailLoudly extends the
-// pin to the other two endpoints login cannot function without: jwks_uri
-// (signature verification) and authorization (the redirect target). Each
-// must independently trigger its own named SECURITY line.
+// jwks_uri and authorization each log their own SECURITY line.
 func TestUpdateMetadataEndpoints_HTTPJWKSAndAuthEndpointsFailLoudly(t *testing.T) {
 	for _, tc := range []struct {
 		field    string
@@ -126,14 +106,9 @@ func TestUpdateMetadataEndpoints_HTTPJWKSAndAuthEndpointsFailLoudly(t *testing.T
 	}
 }
 
-// TestUpdateMetadataEndpoints_RegistrationNeverLogsSecurityLine pins that
-// the registration endpoint never trips the SECURITY-tagged line. It is the
-// one discovered endpoint of the four (end_session, revocation,
-// introspection, registration) with no config*URL field checked inside
-// updateMetadataEndpoints at all: RegisterClient reads dcrConfig.
-// RegistrationEndpoint directly (main.go, outside this function) whenever
-// it is set, so a dropped discovered value here is orthogonal to whether
-// that separate override exists.
+// The registration endpoint never logs the SECURITY line: RegisterClient reads
+// dcrConfig.RegistrationEndpoint outside updateMetadataEndpoints, so a dropped discovered value is
+// independent of the override.
 func TestUpdateMetadataEndpoints_RegistrationNeverLogsSecurityLine(t *testing.T) {
 	var buf bytes.Buffer
 	tObj := &TraefikOidc{
@@ -154,18 +129,8 @@ func TestUpdateMetadataEndpoints_RegistrationNeverLogsSecurityLine(t *testing.T)
 	}
 }
 
-// TestUpdateMetadataEndpoints_NonCriticalEndpointsWithoutOverrideLogSecurityLine
-// pins the re-review fix at main.go:658 (low severity): a scheme-downgrade
-// drop of end_session, revocation or introspection is exactly as terminal
-// as a drop of jwks_uri/authorization/token WHEN the operator has not set
-// the matching override (oidcEndSessionURL / revocationURL /
-// introspectionURL) -- logout falls back to a local-only redirect, provider
-// revocation is skipped, or requireTokenIntrospection breaks, all silently
-// except for the generic "Ignoring discovered" line. The old
-// discoveredEndpointHasNoOverride was static and always answered false for
-// these three regardless of whether an override was actually configured, so
-// the SECURITY line never fired for them even with no override at all. It
-// must now fire exactly when the corresponding override is empty.
+// A dropped end_session, revocation or introspection endpoint logs the SECURITY line only when its
+// operator override is empty.
 func TestUpdateMetadataEndpoints_NonCriticalEndpointsWithoutOverrideLogSecurityLine(t *testing.T) {
 	for _, tc := range []struct {
 		field    string
@@ -177,9 +142,7 @@ func TestUpdateMetadataEndpoints_NonCriticalEndpointsWithoutOverrideLogSecurityL
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			var buf bytes.Buffer
-			// Deliberately no configEndSessionURL/configRevocationURL/
-			// configIntrospectionURL set: the operator configured no
-			// override for any of these three.
+			// No override configured for any of the three.
 			tObj := &TraefikOidc{
 				logger:      fix26CapturingLogger(&buf),
 				providerURL: "https://provider.example.com",
@@ -209,16 +172,8 @@ func TestUpdateMetadataEndpoints_NonCriticalEndpointsWithoutOverrideLogSecurityL
 	}
 }
 
-// TestUpdateMetadataEndpoints_ConfigOverrideReplacesDroppedEndpoint pins the
-// second half of the same finding, table-driven over all three endpoints
-// that carry an override: setting the operator override for an endpoint
-// discovery drops for the scheme-downgrade reason means the endpoint does
-// not stay empty — the override runs right after sanitize and replaces it,
-// so a "requests needing this endpoint will fail" style claim would be
-// false for these three. Only end_session was pinned before; a regression
-// that stopped applying configRevocationURL or configIntrospectionURL
-// specifically would have left every test green (re-review finding at
-// fix26_scheme_downgrade_test.go:218).
+// An operator override replaces an endpoint dropped for scheme downgrade, for all three endpoints
+// that have one.
 func TestUpdateMetadataEndpoints_ConfigOverrideReplacesDroppedEndpoint(t *testing.T) {
 	for _, tc := range []struct {
 		field        string

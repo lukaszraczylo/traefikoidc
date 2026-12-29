@@ -28,8 +28,8 @@ func newExcludedPathPlugin(t *testing.T, next http.Handler) *TraefikOidc {
 	return plugin
 }
 
-// A path that an upstream can resolve differently from the plugin must not skip
-// authentication (GHSA-cmqq-2cp6-g7x9).
+// A path that an upstream can resolve differently from the plugin must not skip authentication
+// (GHSA-cmqq-2cp6-g7x9).
 func TestAmbiguousPathIsNotExcluded(t *testing.T) {
 	plugin := newExcludedPathPlugin(t, http.NotFoundHandler())
 

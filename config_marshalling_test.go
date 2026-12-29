@@ -9,15 +9,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// TestConfigToMap_IncludesAllJSONFields pins FIX-40: configToMap is the
-// single field/redaction list shared by MarshalJSON and MarshalYAML (R150),
-// so every json-tagged Config field must appear as a configToMap key or the
-// marshaled/logged config silently drops it again. Fields tagged
-// `json:"-"` are intentionally excluded from marshaling and are skipped.
+// MarshalJSON and MarshalYAML share configToMap, so every json-tagged Config field needs a key
+// there or it silently drops from the output. Fields tagged json:"-" are skipped.
 func TestConfigToMap_IncludesAllJSONFields(t *testing.T) {
-	// Non-nil pointer fields so their conditional branches in configToMap
-	// run and populate a map key, matching how a real, non-empty Config is
-	// built.
 	cfg := Config{
 		Redis:                     &RedisConfig{},
 		DynamicClientRegistration: &DynamicClientRegistrationConfig{},

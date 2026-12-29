@@ -13,10 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// =============================================================================
-// Circuit Breaker Tests
-// =============================================================================
-
 func TestCircuitBreakerStateTransitions(t *testing.T) {
 	tests := []struct {
 		name                string
@@ -89,9 +85,8 @@ func TestCircuitBreakerHalfOpenTransition(t *testing.T) {
 
 	time.Sleep(150 * time.Millisecond)
 
-	// First request after the open timeout probes half-open. A single success
-	// does NOT immediately close: the circuit stays half-open until
-	// resetTimeout has elapsed (reset-cooldown hysteresis).
+	// The first request after Timeout probes half-open. The circuit stays half-open until
+	// resetTimeout has elapsed.
 	if err := cb.Execute(func() error { return nil }); err != nil {
 		t.Errorf("Request should be allowed in half-open state, got: %v", err)
 	}
@@ -99,7 +94,7 @@ func TestCircuitBreakerHalfOpenTransition(t *testing.T) {
 		t.Errorf("Circuit should stay half-open during reset cooldown, got %v", circuitBreakerStateToString(cb.GetState()))
 	}
 
-	// After resetTimeout elapses, a successful request fully closes it.
+	// After resetTimeout a success closes it.
 	time.Sleep(60 * time.Millisecond)
 	if err := cb.Execute(func() error { return nil }); err != nil {
 		t.Errorf("Request should be allowed, got: %v", err)
@@ -109,11 +104,7 @@ func TestCircuitBreakerHalfOpenTransition(t *testing.T) {
 	}
 }
 
-// TestCircuitBreakerResetTimeoutEnforced is a regression test for the dead
-// resetTimeout config field: it must be consulted before a half-open success
-// can fully close the circuit. This failed on the old code where resetTimeout
-// was set but never read, so a single half-open success closed the circuit
-// immediately regardless of the configured reset cooldown.
+// A half-open success must not close the circuit before resetTimeout has elapsed.
 func TestCircuitBreakerResetTimeoutEnforced(t *testing.T) {
 	cb := NewCircuitBreaker(CircuitBreakerConfig{
 		MaxFailures:  1,
@@ -277,9 +268,7 @@ func TestCircuitBreakerIsAvailable(t *testing.T) {
 	if !cb.IsAvailable() {
 		t.Error("Circuit should report availability once the open timeout has elapsed")
 	}
-	// R94: IsAvailable is a read-only probe and must not mutate circuit
-	// state. Merely checking availability must NOT transition the circuit
-	// to half-open (that is the job of real request admission).
+	// IsAvailable is read-only: checking availability must not move the circuit to half-open.
 	if got := cb.GetState(); got != CircuitBreakerOpen {
 		t.Errorf("IsAvailable must not change circuit state; expected Open, got %v", got)
 	}
@@ -363,10 +352,6 @@ func TestCircuitBreakerAllowRequestEdgeCases(t *testing.T) {
 		assert.False(t, allowed, "open circuit should block requests")
 	})
 }
-
-// =============================================================================
-// Retry Executor Tests
-// =============================================================================
 
 func TestRetryExecutorSuccess(t *testing.T) {
 	re := NewRetryExecutor(RetryConfig{
@@ -836,10 +821,6 @@ func TestRetryExecutorCalculateDelayEdgeCases(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// Error Types Tests
-// =============================================================================
-
 func TestOIDCErrorCreation(t *testing.T) {
 	err := NewOIDCError("invalid_token", "Token is expired", nil)
 
@@ -1021,10 +1002,6 @@ func TestErrorTypesErrorMethodsWithoutCause(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// Base Recovery Mechanism Tests
-// =============================================================================
-
 func TestBaseRecoveryMechanismMetrics(t *testing.T) {
 	base := NewBaseRecoveryMechanism("test-mechanism", nil)
 
@@ -1128,10 +1105,6 @@ func TestBaseRecoveryMechanism_LogMethods(t *testing.T) {
 	baseNoLogger.LogError("error message")
 	baseNoLogger.LogDebug("debug message")
 }
-
-// =============================================================================
-// Error Recovery Manager Tests
-// =============================================================================
 
 func TestErrorRecoveryManagerCreation(t *testing.T) {
 	erm := NewErrorRecoveryManager(nil)
@@ -1265,10 +1238,6 @@ func TestErrorRecoveryManagerIntegration(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// Graceful Degradation Tests
-// =============================================================================
-
 func TestGracefulDegradationRegisterFallback(t *testing.T) {
 	logger := GetSingletonNoOpLogger()
 	config := DefaultGracefulDegradationConfig()
@@ -1316,8 +1285,7 @@ func TestGracefulDegradationRegisterHealthCheck(t *testing.T) {
 	t.Run("register health check", func(t *testing.T) {
 		var healthy atomic.Bool
 		healthy.Store(true)
-		// The health check runs on a background goroutine (performHealthChecks at
-		// the configured interval); a plain captured bool would be a data race.
+		// Health checks run on a background goroutine, so the flag must be race-safe.
 		healthCheck := func() bool {
 			return healthy.Load()
 		}
@@ -1553,11 +1521,9 @@ func TestGracefulDegradationHealthChecks(t *testing.T) {
 		config := DefaultGracefulDegradationConfig()
 		gd := NewGracefulDegradation(config, logger)
 		defer gd.Close()
-		// The shared health-check task runs this gd's checks in the background
-		// (globalPerformHealthChecks). Hold its pass lock so that pass cannot
-		// run the check concurrently with the direct call below or change the
-		// degraded state between the assertions. The deferred Unlock runs
-		// before the deferred Close, so Close never waits on a blocked pass.
+		// The shared health-check task runs this gd's checks in the background. Hold
+		// globalHealthCheckMu so it cannot run concurrently with the direct call below. The
+		// deferred Unlock runs before the deferred Close, so Close never waits on a blocked pass.
 		globalHealthCheckMu.Lock()
 		defer globalHealthCheckMu.Unlock()
 
@@ -1582,7 +1548,7 @@ func TestGracefulDegradationHealthChecks(t *testing.T) {
 		config := DefaultGracefulDegradationConfig()
 		gd := NewGracefulDegradation(config, logger)
 		defer gd.Close()
-		// Keep the shared background pass out of this subtest (see above).
+		// Keep the shared background pass out.
 		globalHealthCheckMu.Lock()
 		defer globalHealthCheckMu.Unlock()
 
@@ -1667,8 +1633,7 @@ func TestGracefulDegradationFullScenario(t *testing.T) {
 
 	var serviceHealthy atomic.Bool
 	serviceHealthy.Store(false)
-	// Health checks run on a background goroutine (performHealthChecks at the
-	// configured interval); a plain captured bool is a data race.
+	// Health checks run on a background goroutine, so the flag must be race-safe.
 	gd.RegisterHealthCheck("critical-service", func() bool {
 		return serviceHealthy.Load()
 	})
@@ -1699,10 +1664,6 @@ func TestGracefulDegradationFullScenario(t *testing.T) {
 	metrics := gd.GetMetrics()
 	assert.NotNil(t, metrics)
 }
-
-// =============================================================================
-// Error Helper Functions Tests
-// =============================================================================
 
 func TestIsTraefikDefaultCertError(t *testing.T) {
 	tests := []struct {
@@ -2017,10 +1978,6 @@ func TestContainsHelperFunction(t *testing.T) {
 		assert.True(t, contains("", ""))
 	})
 }
-
-// =============================================================================
-// Helper Types and Functions
-// =============================================================================
 
 func circuitBreakerStateToString(state CircuitBreakerState) string {
 	switch state {

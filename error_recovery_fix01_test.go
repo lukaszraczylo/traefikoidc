@@ -7,19 +7,8 @@ import (
 	"time"
 )
 
-// TestCircuitBreakerOpenRejectionsDoNotExtendOpenWindow is a regression test
-// for FIX-01.
-//
-// Before the fix, ExecuteWithContext called the promoted
-// BaseRecoveryMechanism.RecordFailure() on every request rejected while the
-// circuit is open. RecordFailure sets lastFailureTime, the same field
-// allowRequest reads as the Open -> HalfOpen timer. Every rejection then
-// re-armed the timer, so under steady traffic shorter than Timeout the
-// breaker never left Open (see error_recovery.go:253,288 pre-fix).
-//
-// Fail-on-old: with a request every 10ms and Timeout 50ms, no request is
-// ever admitted within the 500ms budget, because each rejection pushes the
-// open window forward by another Timeout.
+// Rejections while the circuit is open must not call RecordFailure: it sets lastFailureTime, the
+// Open to HalfOpen timer, so steady traffic would keep the breaker Open forever.
 func TestCircuitBreakerOpenRejectionsDoNotExtendOpenWindow(t *testing.T) {
 	cb := NewCircuitBreaker(CircuitBreakerConfig{
 		MaxFailures:  1,
@@ -27,7 +16,6 @@ func TestCircuitBreakerOpenRejectionsDoNotExtendOpenWindow(t *testing.T) {
 		ResetTimeout: 30 * time.Second,
 	}, NewLogger("error"))
 
-	// Trip the breaker open with a single real failure.
 	if err := cb.ExecuteWithContext(context.Background(), func() error {
 		return errors.New("boom")
 	}); err == nil {
@@ -55,10 +43,7 @@ func TestCircuitBreakerOpenRejectionsDoNotExtendOpenWindow(t *testing.T) {
 	}
 }
 
-// TestCircuitBreakerOpenRejectionStillCountedInMetrics pins the R180 intent
-// alongside FIX-01: an open-circuit rejection is still an admission outcome
-// and must still increment total_failures, even though it may no longer
-// touch the open timer.
+// An open-circuit rejection still counts in total_failures, without touching the open timer.
 func TestCircuitBreakerOpenRejectionStillCountedInMetrics(t *testing.T) {
 	cb := NewCircuitBreaker(CircuitBreakerConfig{
 		MaxFailures:  1,

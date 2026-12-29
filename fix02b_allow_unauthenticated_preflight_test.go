@@ -1,15 +1,7 @@
 package traefikoidc
 
-// Regression tests for the FIX-02 maintainer decision: the released
-// behavior required authentication for every OPTIONS request by default.
-// FIX-02 (fix02_options_bypass_test.go) narrowed an accidental
-// unconditional OPTIONS bypass down to genuine CORS preflights (Origin +
-// Access-Control-Request-Method), but that still left every preflight
-// unauthenticated by default -- a behavior change from the release. This
-// file pins the maintainer decision to restore released behavior: the
-// preflight bypass now only applies when the operator opts in via
-// AllowUnauthenticatedPreflight (default false). With the flag off, OPTIONS
-// goes through the normal auth pipeline like any other method.
+// AllowUnauthenticatedPreflight (default false) opts in to the preflight bypass; otherwise OPTIONS
+// needs auth like any method.
 
 import (
 	"net/http"
@@ -21,12 +13,7 @@ import (
 	"time"
 )
 
-// TestServeHTTP_DefaultConfigGenuinePreflightRequiresAuth pins the default
-// (AllowUnauthenticatedPreflight=false) behavior: even a genuine CORS
-// preflight (Origin + Access-Control-Request-Method) must NOT reach the
-// backend without a session -- it goes through the normal auth pipeline
-// (redirect or 401) exactly like any other unauthenticated request. This is
-// the released behavior FIX-02 must restore by default.
+// With the default config a genuine preflight without a session does not reach the backend.
 func TestServeHTTP_DefaultConfigGenuinePreflightRequiresAuth(t *testing.T) {
 	sm, err := NewSessionManager(strings.Repeat("k", 32), false, "", "", time.Hour, NewLogger("error"))
 	if err != nil {
@@ -55,8 +42,6 @@ func TestServeHTTP_DefaultConfigGenuinePreflightRequiresAuth(t *testing.T) {
 		clientID:       "test-client-id",
 		scopes:         []string{"openid"},
 		initComplete:   initComplete,
-		// AllowUnauthenticatedPreflight left at its zero value (false):
-		// default config must not bypass auth for OPTIONS.
 	}
 
 	req := httptest.NewRequest(http.MethodOptions, "https://app.example.com/secret.txt", nil)
@@ -74,11 +59,7 @@ func TestServeHTTP_DefaultConfigGenuinePreflightRequiresAuth(t *testing.T) {
 	}
 }
 
-// TestServeHTTP_AllowUnauthenticatedPreflight_GenuinePreflightBypassesBodyDiscarded
-// pins the opt-in behavior: with AllowUnauthenticatedPreflight=true, a
-// genuine CORS preflight still bypasses auth (so real browser preflights
-// keep working) and the optionsPreflightWriter still discards the body
-// (FIX-02's forged-preflight hardening keeps applying when the flag is on).
+// With the option on, a preflight bypasses auth and optionsPreflightWriter discards the body.
 func TestServeHTTP_AllowUnauthenticatedPreflight_GenuinePreflightBypassesBodyDiscarded(t *testing.T) {
 	sm, err := NewSessionManager(strings.Repeat("k", 32), false, "", "", time.Hour, NewLogger("error"))
 	if err != nil {
@@ -121,10 +102,7 @@ func TestServeHTTP_AllowUnauthenticatedPreflight_GenuinePreflightBypassesBodyDis
 	}
 }
 
-// TestServeHTTP_AllowUnauthenticatedPreflight_BareOptionsStillRequiresAuth
-// pins that the flag only widens the genuine-preflight gate -- a bare
-// OPTIONS request (no Origin, no Access-Control-Request-Method) still needs
-// auth even with AllowUnauthenticatedPreflight=true.
+// A bare OPTIONS request still needs auth with the option on.
 func TestServeHTTP_AllowUnauthenticatedPreflight_BareOptionsStillRequiresAuth(t *testing.T) {
 	sm, err := NewSessionManager(strings.Repeat("k", 32), false, "", "", time.Hour, NewLogger("error"))
 	if err != nil {
