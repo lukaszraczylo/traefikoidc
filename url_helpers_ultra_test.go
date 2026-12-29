@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Test TLS connection state for testing HTTPS detection
+// testTLSState simulates an HTTPS request.
 var testTLSState = tls.ConnectionState{
 	Version:           tls.VersionTLS13,
 	HandshakeComplete: true,
@@ -61,7 +61,6 @@ func TestDetermineScheme(t *testing.T) {
 	}
 }
 
-// TestBuildURLWithParamsErrorPaths tests error handling in buildURLWithParams
 func TestBuildURLWithParamsErrorPaths(t *testing.T) {
 	middleware := createMinimalMiddleware()
 
@@ -112,7 +111,6 @@ func TestBuildURLWithParamsErrorPaths(t *testing.T) {
 	})
 }
 
-// TestValidateParsedURLCases tests URL validation edge cases
 func TestValidateParsedURLCases(t *testing.T) {
 	middleware := createMinimalMiddleware()
 
@@ -171,7 +169,6 @@ func TestValidateParsedURLCases(t *testing.T) {
 	})
 }
 
-// TestValidateHostComprehensive tests comprehensive host validation
 func TestValidateHostComprehensive(t *testing.T) {
 	middleware := createMinimalMiddleware()
 
@@ -291,7 +288,6 @@ func TestValidateHostComprehensive(t *testing.T) {
 	})
 }
 
-// TestValidateURLEdgeCasesComprehensive tests the validateURL wrapper
 func TestValidateURLEdgeCasesComprehensive(t *testing.T) {
 	middleware := createMinimalMiddleware()
 
@@ -326,14 +322,11 @@ func TestValidateURLEdgeCasesComprehensive(t *testing.T) {
 	})
 }
 
-// TestBuildAuthURLAudienceParameter tests audience parameter handling
 func TestBuildAuthURLAudienceParameter(t *testing.T) {
 	t.Run("audience added when different from client_id", func(t *testing.T) {
 		middleware := createMinimalMiddleware()
-		// buildAuthURL sources the outbound `audience` param from
-		// explicitAudience (an explicitly configured Config.Audience), not
-		// from audience (the effective validation audience, which can also
-		// carry a Resource-derived default that must never reach the wire).
+		// The audience parameter comes from explicitAudience, never from audience, which may hold
+		// a Resource-derived default.
 		middleware.audience = "https://api.example.com"
 		middleware.explicitAudience = "https://api.example.com"
 
@@ -378,7 +371,6 @@ func TestBuildAuthURLAudienceParameter(t *testing.T) {
 	})
 }
 
-// TestBuildAuthURLPKCEParameters tests PKCE parameter handling
 func TestBuildAuthURLPKCEParameters(t *testing.T) {
 	t.Run("PKCE parameters added when enabled with challenge", func(t *testing.T) {
 		middleware := createMinimalMiddleware()
@@ -424,9 +416,7 @@ func TestBuildAuthURLPKCEParameters(t *testing.T) {
 	})
 }
 
-// TestBuildAuthURLExtraAuthParams verifies operator-configured extra
-// authorization parameters are appended to the authorization URL, and that
-// they can never override parameters the plugin itself manages.
+// extraAuthParams are appended and cannot override plugin parameters.
 func TestBuildAuthURLExtraAuthParams(t *testing.T) {
 	t.Run("extra params are added (e.g. screen_hint=signup)", func(t *testing.T) {
 		middleware := createMinimalMiddleware()
@@ -445,7 +435,6 @@ func TestBuildAuthURLExtraAuthParams(t *testing.T) {
 
 	t.Run("nil/empty extraAuthParams is a no-op", func(t *testing.T) {
 		middleware := createMinimalMiddleware()
-		// extraAuthParams left nil
 		authURL := middleware.buildAuthURL(
 			"https://app.com/callback", "state123", "nonce456", "",
 		)
@@ -467,7 +456,7 @@ func TestBuildAuthURLExtraAuthParams(t *testing.T) {
 			"https://app.com/callback", "state123", "nonce456", "",
 		)
 
-		// Plugin-managed values must win; injected values must be absent.
+		// Plugin-managed values win.
 		assert.Contains(t, authURL, "client_id=test-client")
 		assert.NotContains(t, authURL, "ATTACKER")
 		assert.NotContains(t, authURL, "evil.example.com")
@@ -481,10 +470,8 @@ func extractScopeParam(t *testing.T, authURL string) string {
 	return u.Query().Get("scope")
 }
 
-// Review regression: buildAuthURL must guarantee the mandatory OIDC 'openid'
-// scope even when the provider's scopes_supported omits it whilst leaving
-// other configured scopes supported (FilterSupportedScopes only restores
-// openid when EVERY scope is dropped).
+// buildAuthURL keeps openid even when the provider's scopes_supported omits it:
+// FilterSupportedScopes restores it only when every scope is dropped.
 func TestBuildAuthURLGuaranteesOpenIDScope(t *testing.T) {
 	t.Run("openid omitted from scopes_supported but other scopes kept", func(t *testing.T) {
 		m := createMinimalMiddleware()
@@ -502,7 +489,7 @@ func TestBuildAuthURLGuaranteesOpenIDScope(t *testing.T) {
 		m := createMinimalMiddleware()
 		m.providerURL = "https://provider.example.com"
 		m.scopes = []string{"openid", "email"}
-		m.scopesSupported = []string{"email"} // provider omits openid -> filter would drop it
+		m.scopesSupported = []string{"email"} // the filter would drop openid
 		m.scopeFilter = NewScopeFilter(newNoOpLogger())
 
 		scope := extractScopeParam(t, m.buildAuthURL("https://app.com/callback", "state123", "nonce456", ""))

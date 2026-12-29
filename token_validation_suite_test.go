@@ -17,17 +17,13 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// TokenValidationSuite tests token validation scenarios using testify suite
 type TokenValidationSuite struct {
 	suite.Suite
 
-	// Fixtures
 	fixture *testutil.TokenFixture
 
-	// System under test
 	tOidc *TraefikOidc
 
-	// Mocks
 	jwkCacheMock *MockJWKCache
 }
 
@@ -38,7 +34,6 @@ func (s *TokenValidationSuite) SetupSuite() {
 }
 
 func (s *TokenValidationSuite) SetupTest() {
-	// Create JWK for the test key
 	jwk := JWK{
 		Kty: "RSA",
 		Kid: s.fixture.KeyID,
@@ -52,7 +47,6 @@ func (s *TokenValidationSuite) SetupTest() {
 		Err:  nil,
 	}
 
-	// Initialize caches
 	tokenBlacklist := NewCache()
 	tokenCacheInternal := NewCache()
 	tokenCache := &TokenCache{}
@@ -88,7 +82,6 @@ func (s *TokenValidationSuite) SetupTest() {
 	s.tOidc.tokenVerifier = s.tOidc
 	s.tOidc.jwtVerifier = s.tOidc
 
-	// Register cleanup
 	s.T().Cleanup(func() {
 		if s.tOidc.tokenBlacklist != nil {
 			s.tOidc.tokenBlacklist.Close()
@@ -98,8 +91,6 @@ func (s *TokenValidationSuite) SetupTest() {
 		}
 	})
 }
-
-// Happy Path Tests
 
 func (s *TokenValidationSuite) TestValidToken() {
 	token, err := s.fixture.ValidToken(nil)
@@ -127,8 +118,6 @@ func (s *TokenValidationSuite) TestValidTokenWithGroups() {
 
 	s.NoError(err, "Token with groups should pass verification")
 }
-
-// Error Case Tests
 
 func (s *TokenValidationSuite) TestExpiredToken() {
 	token, err := s.fixture.ExpiredToken()
@@ -179,8 +168,6 @@ func (s *TokenValidationSuite) TestTokenWithWrongSignature() {
 	s.Error(err, "Token with wrong signature should fail verification")
 }
 
-// Edge Case Tests
-
 func (s *TokenValidationSuite) TestNotYetValidToken() {
 	token, err := s.fixture.NotYetValidToken()
 	s.Require().NoError(err)
@@ -191,26 +178,22 @@ func (s *TokenValidationSuite) TestNotYetValidToken() {
 }
 
 func (s *TokenValidationSuite) TestTokenAtExpiryBoundary() {
-	// Token that expires in exactly 0 seconds (should be invalid)
+	// Expiry in exactly 0 seconds: the outcome depends on clock precision, so it is only logged.
 	token, err := s.fixture.TokenWithSkew(0)
 	s.Require().NoError(err)
 
 	err = s.tOidc.VerifyToken(token)
 
-	// This is an edge case - token at exact expiry boundary
-	// The behavior depends on clock precision
 	s.T().Log("Token at expiry boundary result:", err)
 }
 
 func (s *TokenValidationSuite) TestTokenWithClockSkewTolerance() {
-	// Token that expired 2 minutes ago (within typical 5-minute tolerance)
+	// Expired 2 minutes ago, within a 5-minute tolerance; the result is only logged.
 	token, err := s.fixture.TokenWithSkew(-2 * time.Minute)
 	s.Require().NoError(err)
 
 	err = s.tOidc.VerifyToken(token)
 
-	// With default clock skew tolerance, this should fail
-	// but some implementations allow it
 	s.T().Log("Token with 2-minute expiry result:", err)
 }
 
@@ -220,8 +203,7 @@ func (s *TokenValidationSuite) TestTokenMissingSub() {
 
 	err = s.tOidc.VerifyToken(token)
 
-	// Token without sub claim should still be valid for signature
-	// but may fail other validations
+	// A missing sub passes signature verification and may fail later checks. Only logged.
 	s.T().Log("Token missing sub result:", err)
 }
 
@@ -231,7 +213,7 @@ func (s *TokenValidationSuite) TestTokenMissingEmail() {
 
 	err = s.tOidc.VerifyToken(token)
 
-	// Token without email should still pass signature verification
+	// A missing email passes signature verification. Only logged.
 	s.T().Log("Token missing email result:", err)
 }
 
@@ -268,7 +250,6 @@ func TestTokenValidationSuite(t *testing.T) {
 	suite.Run(t, new(TokenValidationSuite))
 }
 
-// JWKCacheTestSuite tests JWK caching scenarios
 type JWKCacheTestSuite struct {
 	suite.Suite
 
@@ -336,7 +317,6 @@ func TestJWKCacheTestSuite(t *testing.T) {
 	suite.Run(t, new(JWKCacheTestSuite))
 }
 
-// TokenExchangerTestSuite tests token exchange scenarios
 type TokenExchangerTestSuite struct {
 	suite.Suite
 

@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
-// ExampleTestSuite demonstrates the new testify suite pattern
 type ExampleTestSuite struct {
 	suite.Suite
 
@@ -80,15 +79,12 @@ func (s *ExampleTestSuite) TestMockJWKCache() {
 	s.NotNil(result)
 	s.jwkCache.AssertExpectations(s.T())
 
-	// Verify the JWKS has expected structure
 	s.NotNil(expectedJWKS["keys"])
 }
 
 func (s *ExampleTestSuite) TestOIDCServerDiscovery() {
-	// The OIDC server provides all standard endpoints
 	s.NotEmpty(s.oidcServer.URL)
 
-	// Server URL is used as issuer
 	s.Equal(s.oidcServer.URL, s.oidcServer.Config.Issuer)
 }
 
@@ -96,7 +92,6 @@ func TestExampleTestSuite(t *testing.T) {
 	suite.Run(t, new(ExampleTestSuite))
 }
 
-// TestNewMocksWork verifies the new mock types work correctly
 func TestNewMocksWork(t *testing.T) {
 	t.Run("JWKCache mock", func(t *testing.T) {
 		m := testutil.NewJWKCacheMock()
@@ -152,7 +147,6 @@ func TestNewMocksWork(t *testing.T) {
 	})
 }
 
-// TestOIDCServerConfigurations verifies different server configurations
 func TestOIDCServerConfigurations(t *testing.T) {
 	t.Run("default config", func(t *testing.T) {
 		server := testutil.NewOIDCServer(nil)
@@ -186,7 +180,6 @@ func TestOIDCServerConfigurations(t *testing.T) {
 	})
 }
 
-// TestTokenFixtureVariants tests various token generation scenarios
 func TestTokenFixtureVariants(t *testing.T) {
 	fixture, err := testutil.NewTokenFixture()
 	require.NoError(t, err)

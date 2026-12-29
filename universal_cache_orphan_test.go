@@ -19,13 +19,9 @@ func newOrphanTestCache(maxMem int64) *UniversalCache {
 	})
 }
 
-// TestUpdateLocalCache_NoOrphanElements is the direct red test: repeatedly
-// populating the SAME key via updateLocalCache (the per-request Get->backend-hit
-// path) must NOT leave dangling lruList elements. Today updateLocalCache blindly
-// PushFronts + overwrites c.items[key] without removing the prior element, so the
-// list grows one orphan per call while items stays at 1 entry.
+// Repopulating one key via updateLocalCache must not leave orphan lruList elements.
 func TestUpdateLocalCache_NoOrphanElements(t *testing.T) {
-	c := newOrphanTestCache(0) // memory limit off: isolate the orphan, no eviction
+	c := newOrphanTestCache(0) // no memory limit, so no eviction
 	const key = "same-key"
 
 	for range 5 {
@@ -47,24 +43,20 @@ func TestUpdateLocalCache_NoOrphanElements(t *testing.T) {
 	}
 }
 
-// TestUpdateLocalCache_EvictionTerminates is the convoy reproducer: once orphans
-// for a key exist and the memory-eviction loop runs, evictOldest() deletes the
-// key from items on the first eviction, after which every remaining orphan at
-// Back() has a key absent from items -> evictOldest() no-ops while lruList.Len()>0
-// stays true -> infinite loop while holding c.mu.Lock(). That is the 100%-CPU
-// holder + write-lock convoy observed in pprof.
+// Orphan elements made eviction loop forever while holding c.mu: after the key is deleted,
+// evictOldest no-ops on the rest. The loop must terminate.
 func TestUpdateLocalCache_EvictionTerminates(t *testing.T) {
-	c := newOrphanTestCache(0) // start with memory limit OFF to accumulate orphans
+	c := newOrphanTestCache(0) // no memory limit, to build up orphans
 	const key = "same-key"
 
-	// Build 3 same-key list elements (3 orphans, items={key}).
+	// Three same-key sets.
 	for range 3 {
 		if err := c.updateLocalCache(key, "v", time.Hour); err != nil {
 			t.Fatalf("seed updateLocalCache: %v", err)
 		}
 	}
 
-	// Arm the trap: tiny memory limit so the next call enters the eviction loop.
+	// A tiny memory limit makes the next call enter the eviction loop.
 	c.mu.Lock()
 	c.config.MaxMemoryBytes = 1
 	c.mu.Unlock()
@@ -77,7 +69,7 @@ func TestUpdateLocalCache_EvictionTerminates(t *testing.T) {
 
 	select {
 	case <-done:
-		// fix present: loop made forward progress and returned
+		// the loop returned
 	case <-time.After(2 * time.Second):
 		t.Fatal("INFINITE LOOP: eviction loop did not terminate within 2s (orphan whose key was deleted is never removed from lruList)")
 	}

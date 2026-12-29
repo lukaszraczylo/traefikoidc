@@ -8,9 +8,9 @@ import (
 	"text/template"
 )
 
-// renderHeaderTemplate runs tmplStr through the same validator, funcMap and
-// applyHeaderTemplates path production uses. validateErr is the static-validation
-// error; got is the forwarded header value ("" when absent or dropped).
+// renderHeaderTemplate runs tmplStr through the production validator, funcMap and
+// applyHeaderTemplates. validateErr is the static error; got is the forwarded value ("" when
+// absent or dropped).
 func renderHeaderTemplate(t *testing.T, tmplStr string, extraClaims []string, claims map[string]interface{}) (got string, validateErr error) {
 	t.Helper()
 	allowed := claimsWhitelist(extraClaims)

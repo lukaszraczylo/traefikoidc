@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Example path used as the configured value in these tests.
+// Path configured in these tests.
 const tmbPath = "/auth/session"
 
 const (
@@ -21,7 +21,7 @@ const (
 	tmbTestRotated = "tmb-rotated-token-0123456789abcdefghijklmnopqrstuvwxyz"
 )
 
-// tmbIdP is a fake token endpoint recording each form it receives.
+// tmbIdP is a fake token endpoint that records each form.
 type tmbIdP struct {
 	mu     sync.Mutex
 	forms  []url.Values
@@ -98,7 +98,7 @@ func newTMBEnv(t *testing.T, opts ...func(*TraefikOidc)) *tmbEnv {
 		o.tmbSessionURLPath = tmbPath
 		o.tmbClaims = []string{"email", "name"}
 		o.tokenCache = NewTokenCache()
-		o.tokenVerifier = o // real VerifyToken; the seeded cache short-circuits it
+		o.tokenVerifier = o // the seeded cache short-circuits the real VerifyToken
 		o.tokenExchanger = o
 		o.extractClaimsFunc = extractClaims
 		o.tokenURL = srv.URL + "/token"
@@ -195,8 +195,8 @@ func TestTMBGet_ReturnsSessionAndAccessToken(t *testing.T) {
 	assert.Zero(t, e.idp.calls(), "GET does not call the IdP while the token is fresh")
 }
 
-// setRefreshResponse makes the fake token endpoint answer the next grants with
-// the given access token and expires_in (the refreshed ID token is valid).
+// setRefreshResponse sets the access token and expires_in of later grants; the refreshed ID token
+// is valid.
 func (e *tmbEnv) setRefreshResponse(t *testing.T, accessToken string, expiresIn int) {
 	t.Helper()
 	body, err := json.Marshal(map[string]interface{}{
@@ -273,9 +273,8 @@ func (e *tmbEnv) mutateSession(t *testing.T, fn func(*SessionData)) {
 	e.cookies = saved.Result().Cookies()
 }
 
-// An opaque access token is judged by the ID token (valid for an hour here), so
-// the plugin's own refresh logic keeps serving it; the endpoint hands out the
-// access token and must look at the access token's own expiry.
+// An opaque access token is judged by the ID token, but the endpoint hands out the access token,
+// so it must check the access token's own expiry.
 func TestTMB_RefreshesAnAccessTokenThatIsDue(t *testing.T) {
 	const opaque = "opaque-access-token-0123456789abcdef"
 	setup := func(t *testing.T, remaining time.Duration, opts ...func(*SessionData)) *tmbEnv {
@@ -545,8 +544,8 @@ func TestConfigValidate_TMBPath(t *testing.T) {
 	}
 }
 
-// The endpoint authenticates itself, so none of the bypasses may forward a
-// request on its path to the backend (newTMBEnv's next fails the test).
+// The endpoint authenticates itself, so no bypass may forward its path to the backend (newTMBEnv's
+// next fails the test).
 func TestTMB_NoBypassForwardsToBackend(t *testing.T) {
 	cases := map[string]struct {
 		opt    func(*TraefikOidc)
@@ -628,7 +627,7 @@ func TestTMBPost_SharesThePerSourceThrottle(t *testing.T) {
 
 func TestTMB_NeverEmitsCORSHeaders(t *testing.T) {
 	e := newTMBEnv(t, func(o *TraefikOidc) {
-		// What securityHeaders.corsEnabled does at the top of ServeHTTP.
+		// As securityHeaders.corsEnabled does at the top of ServeHTTP.
 		o.securityHeadersApplier = func(rw http.ResponseWriter, _ *http.Request) {
 			rw.Header().Set("Access-Control-Allow-Origin", "https://evil.example")
 			rw.Header().Set("Access-Control-Allow-Credentials", "true")
