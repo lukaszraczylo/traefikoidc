@@ -15,8 +15,8 @@ import (
 	"time"
 )
 
-// secIdP is a minimal OIDC provider. Every grant returns a new refresh token
-// and never invalidates an earlier one, like an IdP without reuse detection.
+// secIdP is a minimal OIDC provider that issues a new refresh token on every grant and never
+// revokes old ones (no reuse detection).
 type secIdP struct {
 	srv       *httptest.Server
 	key       *rsa.PrivateKey
@@ -228,8 +228,8 @@ func (s secPlugin) login(t *testing.T, p *secIdP, jar secJar) secJar {
 	return jar
 }
 
-// mint stores a session with the given tokens, bypassing the login flow, as a
-// session written by an earlier release would be.
+// mint stores a session with the given tokens without logging in, as an earlier release would have
+// written it.
 func (s secPlugin) mint(t *testing.T, id, access, refresh string, accessExp time.Time) secJar {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "https://app.example.com/app", nil)
@@ -257,8 +257,8 @@ func (s secPlugin) mint(t *testing.T, id, access, refresh string, accessExp time
 	return jar
 }
 
-// trustSessionTokens lets a literal TraefikOidc accept fixture tokens, for
-// tests about what happens after token verification.
+// trustSessionTokens makes a literal TraefikOidc accept fixture tokens, for tests of what happens
+// after verification.
 func trustSessionTokens(o *TraefikOidc) *TraefikOidc {
 	if o.initComplete == nil {
 		o.initComplete = make(chan struct{})
@@ -288,7 +288,7 @@ func (p *secIdP) accessToken(t *testing.T) string {
 	return p.tokenLocked(t, "client", time.Now().Add(time.Hour), map[string]any{"scope": "api"})
 }
 
-// forgedToken is well formed and names kid, but its signature is noise.
+// forgedToken is well formed and names kid, with a noise signature.
 func forgedToken(p *secIdP, kid string, n int) string {
 	enc := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
 	claims := fmt.Sprintf(`{"iss":%q,"aud":"client","sub":"x","scope":"api","iat":%d,"exp":%d,"jti":"forged-%d"}`,

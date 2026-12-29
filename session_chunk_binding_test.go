@@ -24,8 +24,7 @@ func gzipB64(t *testing.T, plain string) string {
 	return base64.StdEncoding.EncodeToString(buf.Bytes())
 }
 
-// Two saves of one session give chunk sets that must not be combined, even
-// when both hold the same payload.
+// Chunk sets of two saves must not combine, even with the same payload.
 func TestMixedSaveChunksAreRejected(t *testing.T) {
 	p := newSecIdP(t)
 	s := newSecPlugin(t, p, nil)

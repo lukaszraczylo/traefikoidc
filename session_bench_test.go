@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// BenchmarkSessionCreation benchmarks session creation operations
 func BenchmarkSessionCreation(b *testing.B) {
 	framework := &SessionTestFramework{
 		metrics:    &SessionTestMetrics{},
@@ -29,7 +28,6 @@ func BenchmarkSessionCreation(b *testing.B) {
 	b.ReportMetric(float64(framework.metrics.SessionsCreated)/float64(b.N), "sessions/op")
 }
 
-// BenchmarkTokenGeneration benchmarks token generation operations
 func BenchmarkTokenGeneration(b *testing.B) {
 	framework := NewSessionTestFramework(&testing.T{})
 	defer framework.Cleanup()
@@ -42,7 +40,6 @@ func BenchmarkTokenGeneration(b *testing.B) {
 	b.ReportMetric(float64(framework.metrics.TokensGenerated)/float64(b.N), "tokens/op")
 }
 
-// BenchmarkTokenValidation benchmarks token validation operations
 func BenchmarkTokenValidation(b *testing.B) {
 	framework := NewSessionTestFramework(&testing.T{})
 	defer framework.Cleanup()
@@ -60,7 +57,6 @@ func BenchmarkTokenValidation(b *testing.B) {
 	b.ReportMetric(float64(framework.metrics.TokensValidated)/float64(b.N), "validations/op")
 }
 
-// BenchmarkLargeTokenChunking benchmarks large token chunking operations
 func BenchmarkLargeTokenChunking(b *testing.B) {
 	framework := &SessionTestFramework{
 		metrics:    &SessionTestMetrics{},
@@ -70,7 +66,6 @@ func BenchmarkLargeTokenChunking(b *testing.B) {
 		},
 	}
 
-	// Generate test token once
 	largeToken := strings.Repeat("A", 10000)
 
 	b.ResetTimer()
@@ -85,7 +80,6 @@ func BenchmarkLargeTokenChunking(b *testing.B) {
 			atomic.AddInt64(&framework.metrics.ChunksCreated, 1)
 		}
 
-		// Reconstruct
 		_ = strings.Join(chunks, "")
 		atomic.AddInt64(&framework.metrics.ChunksRetrieved, int64(len(chunks)))
 	}
@@ -94,7 +88,6 @@ func BenchmarkLargeTokenChunking(b *testing.B) {
 	b.ReportMetric(float64(framework.metrics.ChunksRetrieved)/float64(b.N), "chunks_retrieved/op")
 }
 
-// BenchmarkConcurrentSessionOperations benchmarks concurrent session operations
 func BenchmarkConcurrentSessionOperations(b *testing.B) {
 	framework := &SessionTestFramework{
 		metrics:    &SessionTestMetrics{},
@@ -107,21 +100,17 @@ func BenchmarkConcurrentSessionOperations(b *testing.B) {
 
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			// Create session
 			atomic.AddInt64(&framework.metrics.SessionsCreated, 1)
 
-			// Generate token
 			token := make([]byte, 32)
 			rand.Read(token)
 			tokenStr := base64.RawURLEncoding.EncodeToString(token)
 			atomic.AddInt64(&framework.metrics.TokensGenerated, 1)
 
-			// Validate token
 			if len(tokenStr) > 0 {
 				atomic.AddInt64(&framework.metrics.TokensValidated, 1)
 			}
 
-			// Destroy session
 			atomic.AddInt64(&framework.metrics.SessionsDestroyed, 1)
 		}
 	})
@@ -130,12 +119,11 @@ func BenchmarkConcurrentSessionOperations(b *testing.B) {
 	b.ReportMetric(float64(framework.metrics.TokensGenerated)/float64(b.N), "tokens/op")
 }
 
-// BenchmarkSessionOperations provides performance benchmarks for session operations
 func BenchmarkSessionOperations(b *testing.B) {
 	testTokens := NewTestTokens()
 	perfHelper := NewPerformanceTestHelper()
 
-	logger := NewLogger("error") // Reduce logging for benchmarks
+	logger := NewLogger("error") // quiet logging
 	sm, err := NewSessionManager("0123456789abcdef0123456789abcdef0123456789abcdef", false, "", "", 0, logger)
 	if err != nil {
 		b.Fatalf("Failed to create session manager: %v", err)
