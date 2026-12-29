@@ -19,14 +19,11 @@ import (
 	"time"
 )
 
-// parsedKeysSuffix marks the parallel UniversalCache entry that stores
-// pre-parsed public keys for a given JWKS URL.
+// parsedKeysSuffix marks the cache entry of pre-parsed keys for a JWKS URL.
 const parsedKeysSuffix = ":parsed"
 
-// parsedJWKS holds keys decoded from a JWKSet, indexed by kid. Storing the
-// already-parsed crypto.PublicKey avoids re-running the DER/PEM round trip
-// on every JWT verification — a costly operation under the yaegi interpreter
-// that hosts Traefik plugins.
+// parsedJWKS holds decoded keys by kid: parsing per verification is costly under
+// Yaegi.
 type parsedJWKS struct {
 	keys map[string]crypto.PublicKey
 }
@@ -53,47 +50,29 @@ type JWKSet struct {
 	Keys []JWK `json:"keys"`
 }
 
-// JWKCache provides thread-safe caching of JWKS using UniversalCache.
-//
-// inflightFetches deduplicates concurrent fetches for the same JWKS URL.
-// It replaces a global sync.RWMutex that was previously held for the entire
-// HTTP round-trip in GetJWKS: on a cold cache (cold pod, JWK rotation, brief
-// network blip) every concurrent request piled up on that single Lock(), and
-// under Yaegi each Lock acquisition costs 10-50ms of interpreter-dispatch
-// overhead. The singleflight pattern keeps the cold-cache cost O(1) HTTP
-// fetch regardless of how many requests are waiting.
+// JWKCache caches JWKS. Concurrent fetches of one URL share one request
+// (inflightFetches), with no lock held over HTTP: under Yaegi each Lock costs
+// milliseconds.
 type JWKCache struct {
 	cache *UniversalCache
 	// trust prefixes the cache keys, see tlsTrustID.
 	trust           string
 	inflightFetches sync.Map // map[jwksURL string]*jwksFetch
 
-	// forceMu guards lastForceRefresh: per-URL timestamps used to bound the
-	// live refresh triggered when a kid is missing from the cached derived
-	// keyset (see forceJWKSRefresh). Without the bound, an attacker who
-	// presents many tokens with unknown kid values could amplify N requests
-	// into N upstream JWKS fetches.
+	// forceMu guards the refresh timestamps. lastForceRefresh bounds live refreshes on
+	// an unknown kid, so bogus kids cannot amplify into upstream fetches.
 	forceMu          sync.Mutex
 	lastForceRefresh map[string]time.Time
-	// lastSignatureRefresh (guarded by forceMu) bounds how often the
-	// signature-failure path (getPublicKeyFresh) performs a live JWKS
-	// fetch per URL. Kept distinct from lastForceRefresh so the first
-	// signature failure after an in-place rotation still fetches once
-	// (R109) while repeated failures don't amplify up upstream load (R140).
+	// lastSignatureRefresh (forceMu) bounds refreshes after signature failures, apart
+	// from lastForceRefresh so the first failure after an in-place rotation fetches.
 	lastSignatureRefresh map[string]time.Time
 
-	// lastUngatedPickup bounds the R124 immediate refresh (see
-	// GetPublicKey): when the gated forceJWKSRefresh serves a cached set
-	// within the cooldown, GetPublicKey does one ungated live fetch to
-	// pick up an in-place-rotated key. Without a bound that ungated fetch
-	// would run on EVERY absent-kid request within the window (re-sliding
-	// lastForceRefresh) and defeat R54's anti-amplification cooldown —
-	// N bogus-kid requests → N upstream JWKS fetch calls (R130).
+	// lastUngatedPickup bounds the immediate refetch in GetPublicKey to once per
+	// cooldown.
 	lastUngatedPickup map[string]time.Time
 }
 
-// jwksFetch represents an in-flight JWKS fetch. Done is closed when the fetch
-// completes; jwks and err carry the result (one of them is set, never both).
+// jwksFetch is one in-flight fetch; done closes when jwks or err is set.
 type jwksFetch struct {
 	done chan struct{}
 	jwks *JWKSet
@@ -121,11 +100,8 @@ func NewJWKCache() *JWKCache {
 
 // GetJWKS retrieves JWKS from cache or fetches from the remote URL if not cached.
 //
-// The entry is stored locally only via SetLocal/GetLocal. Going through a
-// distributed backend defeats the cache: JSON round-tripping turns *JWKSet
-// into map[string]interface{}, the type assertion below fails, and every
-// request refetches from the upstream. JWK rotation is rare and a per-replica
-// HTTP fetch on cold cache is cheap, so cross-replica coherence buys nothing.
+// Cached locally only: after a JSON round trip through a distributed backend the
+// type assertion fails and every request refetches.
 func (c *JWKCache) GetJWKS(ctx context.Context, jwksURL string, httpClient *http.Client) (*JWKSet, error) {
 	// Fast path: cache hit.
 	if cachedValue, found := c.cache.GetLocal(c.trust + jwksURL); found {
@@ -134,10 +110,7 @@ func (c *JWKCache) GetJWKS(ctx context.Context, jwksURL string, httpClient *http
 		}
 	}
 
-	// Singleflight: dedupe concurrent fetches per URL key. The first arrival
-	// performs the HTTP fetch; any later arrival for the same URL waits on
-	// its done channel and shares the result. No global lock is held during
-	// the fetch.
+	// Singleflight per URL: later callers wait for the first.
 	candidate := &jwksFetch{done: make(chan struct{})}
 	if existing, loaded := c.inflightFetches.LoadOrStore(jwksURL, candidate); loaded {
 		f, _ := existing.(*jwksFetch)
@@ -149,15 +122,13 @@ func (c *JWKCache) GetJWKS(ctx context.Context, jwksURL string, httpClient *http
 		}
 	}
 
-	// We're the leader. Make absolutely sure the result fields and the
-	// in-flight map entry are cleaned up before any waiter unblocks.
+	// Publish the result and remove the in-flight entry before waiters unblock.
 	defer func() {
 		c.inflightFetches.Delete(jwksURL)
 		close(candidate.done)
 	}()
 
-	// Re-check the cache in case a concurrent fetch completed between our
-	// initial miss and our LoadOrStore win.
+	// Another fetch may have finished meanwhile.
 	if cachedValue, found := c.cache.GetLocal(c.trust + jwksURL); found {
 		if jwks, ok := cachedValue.(*JWKSet); ok {
 			candidate.jwks = jwks
@@ -175,33 +146,22 @@ func (c *JWKCache) GetJWKS(ctx context.Context, jwksURL string, httpClient *http
 		return nil, candidate.err
 	}
 
-	// Cache for 1 hour.
 	_ = c.cache.SetLocal(c.trust+jwksURL, jwks, 1*time.Hour) // Safe to ignore: cache failures are non-critical
 
 	candidate.jwks = jwks
 	return jwks, nil
 }
 
-// jwksForceRefreshCooldown bounds how often GetPublicKey forces a live JWKS
-// fetch when the requested kid is missing from the cached derived keyset.
-// Rotation is picked up on the first new-kid request; the cooldown
-// prevents an attacker presenting many bogus kids from amplifying a flood of
-// requests into a flood of upstream JWKS fetches.
+// jwksForceRefreshCooldown bounds forced fetches for unknown kids, so a flood of
+// bogus kids cannot flood the IdP.
 const jwksForceRefreshCooldown = 30 * time.Second
 
-// jwksFailureCooldown bounds how soon a FAILED live JWKS fetch is retried
-// for the same URL. Kept much shorter than jwksForceRefreshCooldown: a
-// failing IdP must still be shielded from a repeat upstream call on every
-// unknown-kid bearer request or backchannel-logout token, but the plugin
-// should not wait the full 30s success-cooldown before trying again once
-// the IdP recovers (R100 recorded a cooldown on success only, so a failing
-// IdP was hit once per request with no throttling at all) (R30).
+// jwksFailureCooldown is the shorter retry delay after a failed fetch: it still
+// shields a failing IdP and recovers quickly.
 const jwksFailureCooldown = 5 * time.Second
 
-// recordFetchFailure backdates the recorded refresh timestamps so the
-// existing jwksForceRefreshCooldown gates in forceJWKSRefresh and
-// getPublicKeyFresh treat this failure as a short jwksFailureCooldown
-// window instead of leaving repeat callers completely unbounded.
+// recordFetchFailure backdates the timestamps so that the next attempt waits
+// jwksFailureCooldown.
 func (c *JWKCache) recordFetchFailure(jwksURL string) {
 	backdated := time.Now().Add(jwksFailureCooldown - jwksForceRefreshCooldown)
 	c.forceMu.Lock()
@@ -216,21 +176,9 @@ func (c *JWKCache) recordFetchFailure(jwksURL string) {
 	c.forceMu.Unlock()
 }
 
-// forceJWKSRefresh performs a live singleflighted JWKS fetch, bypassing the
-// fast-path cache, so an IdP key rotation is picked up promptly. It is
-// bounded by jwksForceRefreshCooldown per URL: within the window it falls
-// back to the (freshly refetched) cached set rather than fetching again.
-// On success the result is written to the raw cache so subsequent fast-path
-// GetJWKS calls and other replicas-benefits see the rotated keys.
-// The boolean reports whether a live fetch was performed (true) or the
-// cached set was served (false).
-// doLiveRefresh performs a singleflighted live JWKS fetch (no cooldown
-// gate) and updates the raw + parsed caches on success, recording the force
-// cooldown so the normal forced path shares this fetch. On error the raw
-// cache is left untouched. Used by forceJWKSRefresh (after its cooldown
-// gate) and by refresh-on-signature-failure.
+// doLiveRefresh does a singleflighted live fetch with no cooldown gate. On success
+// it updates the raw cache and records the cooldown; on error the cache stays.
 func (c *JWKCache) doLiveRefresh(ctx context.Context, jwksURL string, httpClient *http.Client) (*JWKSet, error) {
-	// Singleflight a live fetch (no fast-path cache read).
 	candidate := &jwksFetch{done: make(chan struct{})}
 	if existing, loaded := c.inflightFetches.LoadOrStore(jwksURL, candidate); loaded {
 		f, _ := existing.(*jwksFetch)
@@ -258,11 +206,8 @@ func (c *JWKCache) doLiveRefresh(ctx context.Context, jwksURL string, httpClient
 		return nil, candidate.err
 	}
 	_ = c.cache.SetLocal(c.trust+jwksURL, jwks, 1*time.Hour) // Safe to ignore: cache failures are non-critical
-	// Record the cooldown only AFTER a successful fetch. Recording it
-	// first meant a transient failure (5xx / network blip) consumed the
-	// whole cooldown window, so new-kid requests were served the stale
-	// cached keyset (missing the new kid) as 401 with no upstream retry
-	// for up to jwksForceRefreshCooldown (R100).
+	// Record the cooldown only after success: recording it first let one transient
+	// failure serve the stale key set for the whole window.
 	c.forceMu.Lock()
 	if c.lastForceRefresh == nil {
 		c.lastForceRefresh = make(map[string]time.Time)
@@ -273,6 +218,8 @@ func (c *JWKCache) doLiveRefresh(ctx context.Context, jwksURL string, httpClient
 	return jwks, nil
 }
 
+// forceJWKSRefresh refetches at most once per cooldown, else serves the cached
+// set. The bool reports a live fetch.
 func (c *JWKCache) forceJWKSRefresh(ctx context.Context, jwksURL string, httpClient *http.Client) (*JWKSet, bool, error) {
 	c.forceMu.Lock()
 	if c.lastForceRefresh == nil {
@@ -282,12 +229,8 @@ func (c *JWKCache) forceJWKSRefresh(ctx context.Context, jwksURL string, httpCli
 	now := time.Now()
 	if now.Sub(last) < jwksForceRefreshCooldown {
 		c.forceMu.Unlock()
-		// Read the cache directly instead of calling GetJWKS: GetJWKS
-		// falls back to a live fetch on a cache miss, and a within-
-		// cooldown state can now mean a recent FAILED fetch (R30) with
-		// nothing cached, not only a recent success. Calling GetJWKS
-		// here would silently perform the very live fetch this cooldown
-		// exists to bound.
+		// Read the cache directly: GetJWKS would fetch on a miss, which the cooldown (also
+		// after a failure) forbids.
 		if cached, found := c.cache.GetLocal(c.trust + jwksURL); found {
 			if jwks, ok := cached.(*JWKSet); ok {
 				return jwks, false, nil // served cached set, not a live fetch
@@ -301,24 +244,10 @@ func (c *JWKCache) forceJWKSRefresh(ctx context.Context, jwksURL string, httpCli
 	return jwks, true, err // performed a live fetch
 }
 
-// GetPublicKey returns the parsed public key for a given kid, fetching and
-// caching the JWKS plus its derived parsedJWKS on miss. The parsed entry is
-// stored alongside the raw JWKSet under a sibling cache key with the same
-// 1-hour TTL, so both invalidate together when the upstream JWKS rotates.
-//
-// parsedJWKS is stored locally only (SetLocal/GetLocal). Its values are
-// crypto.PublicKey interfaces wrapping *rsa.PublicKey/*ecdsa.PublicKey,
-// which contain *big.Int that marshals to a hundreds-digit JSON number.
-// On a distributed backend round-trip, json.Unmarshal into interface{} would
-// try to fit that into float64 and fail with UnmarshalTypeError. Under yaegi
-// the unexported parsedJWKS.keys field is exposed via an X-prefixed name on
-// Marshal, leaking the modulus into the cached payload (issue #134).
-//
-// If the requested kid is not in the cached derived keyset, GetJWKS would
-// still hand back the stale (within-TTL) cached JWKS, so a post-rotation
-// token with a NEW kid would fail "no matching public key" for up to the
-// 1-hour TTL. Instead, on a kid miss we force a bounded live refresh so
-// rotation is picked up on the first new-kid request.
+// GetPublicKey returns the key for kid, caching the JWKS and its parsed keys for
+// an hour. A kid miss forces a bounded refresh, so rotation is picked up at once.
+// Parsed keys are cached locally only: a JSON round trip of *big.Int fails, and
+// Yaegi marshals the unexported field, leaking the modulus into the cache.
 func (c *JWKCache) GetPublicKey(ctx context.Context, jwksURL, kid string, httpClient *http.Client) (crypto.PublicKey, error) {
 	parsedKey := c.trust + jwksURL + parsedKeysSuffix
 	if v, found := c.cache.GetLocal(parsedKey); found {
@@ -340,19 +269,11 @@ func (c *JWKCache) GetPublicKey(ctx context.Context, jwksURL, kid string, httpCl
 	if k, ok := pj.keys[kid]; ok {
 		return k, nil
 	}
-	// If the gated refresh served a CACHED set (within the cooldown
-	// window), a provider that lagged behind its own rotation at the
-	// last live fetch would leave us serving a kid-lacking set as 401
-	// for up to the whole window. Do one ungated live refresh to pick
-	// up the now-rotated key on this request (R124). When the gated
-	// refresh JUST performed a live fetch and the kid is still missing,
-	// another immediate fetch is redundant — the kid truly is absent
-	// (e.g. an attacker's bogus kid).
+	// The refresh served a cached set: an IdP that lagged behind its rotation would
+	// give 401 for the whole window, so fetch once more. A live fetch that lacked the
+	// kid means the kid does not exist.
 	if !fresh {
-		// Bound the immediate pick-up to once per cooldown window (in
-		// addition to the gated live refresh) so repeated absent-kid
-		// requests can't each trigger an upstream JWKS fetch, defeating
-		// R54's anti-amplification cooldown.
+		// Once per cooldown window, against bogus-kid floods.
 		c.forceMu.Lock()
 		if c.lastUngatedPickup == nil {
 			c.lastUngatedPickup = make(map[string]time.Time)
@@ -368,29 +289,17 @@ func (c *JWKCache) GetPublicKey(ctx context.Context, jwksURL, kid string, httpCl
 	return nil, fmt.Errorf("no matching public key found for kid: %s", kid)
 }
 
-// getPublicKeyFresh returns the parsed public key for kid from an
-// unconditional live JWKS fetch (no fast-path cache read, no cooldown
-// gate), updating both caches. Used when signature verification just
-// failed against a cached key: in-place key rotation that reuses the same
-// kid (or a stale cached keyset) otherwise yields 401s until the 1h cache
-// TTL expires, because GetPublicKey's fast path serves the cached key.
+// getPublicKeyFresh fetches live after a signature failure: an in-place rotation
+// under the same kid would otherwise give 401 until the cache expires.
 func (c *JWKCache) getPublicKeyFresh(ctx context.Context, jwksURL, kid string, httpClient *http.Client) (crypto.PublicKey, error) {
-	// Bound signature-failure refreshes with their own per-URL cooldown,
-	// distinct from lastForceRefresh (which the normal key-lookup path
-	// already consumes). The FIRST signature failure after an in-place key
-	// rotation still fetches once so the new key is picked up immediately
-	// (R109); subsequent signature failures within the window are served
-	// from the cached keyset instead of firing one upstream fetch per
-	// request — which an attacker holding a valid kid alongside a bogus
-	// signature could otherwise use to amplify load on the IdP's JWKS
-	// endpoint (R140).
+	// Own per-URL cooldown: the first signature failure after a rotation fetches;
+	// later ones use the cache, so bad signatures cannot amplify into IdP load.
 	c.forceMu.Lock()
 	withinCooldown := c.lastSignatureRefresh != nil &&
 		time.Since(c.lastSignatureRefresh[jwksURL]) < jwksForceRefreshCooldown
 	c.forceMu.Unlock()
 
 	if withinCooldown {
-		// Serve the cached keyset; do not fetch upstream again.
 		if v, found := c.cache.GetLocal(c.trust + jwksURL + parsedKeysSuffix); found {
 			if pj, ok := v.(*parsedJWKS); ok {
 				if k, ok := pj.keys[kid]; ok {
@@ -427,9 +336,7 @@ func (c *JWKCache) getPublicKeyFresh(ctx context.Context, jwksURL, kid string, h
 	return nil, fmt.Errorf("no matching public key found for kid after forced refresh: %s", kid)
 }
 
-// buildParsedJWKS pre-parses every JWK in the set into the matching
-// crypto.PublicKey, indexed by kid. Errors on individual keys are skipped so
-// a single bad key does not block the rest of the keyset.
+// buildParsedJWKS parses every key by kid, skipping bad ones.
 func buildParsedJWKS(jwks *JWKSet) *parsedJWKS {
 	out := make(map[string]crypto.PublicKey, len(jwks.Keys))
 	for i := range jwks.Keys {

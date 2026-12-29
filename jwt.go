@@ -41,16 +41,7 @@ type JWT struct {
 	Signature []byte
 }
 
-// parseJWT parses a JWT token string into its constituent parts.
-// It decodes the base64url-encoded header, claims, and signature components
-// and unmarshals the JSON data into structured maps. Uses memory pools
-// for efficient memory allocation during parsing.
-// Parameters:
-//   - tokenString: The JWT token string to parse
-//
-// Returns:
-//   - *JWT: Parsed JWT structure with header, claims, and signature
-//   - An error if the token format is invalid or decoding/unmarshaling fails
+// parseJWT decodes a compact JWT without verifying it.
 func parseJWT(tokenString string) (*JWT, error) {
 	parts := strings.Split(tokenString, ".")
 	if len(parts) != 3 {
@@ -123,27 +114,16 @@ func parseJWT(tokenString string) (*JWT, error) {
 		return nil, fmt.Errorf("invalid JWT format: failed to decode signature: %v", err)
 	}
 
-	// Copy the signature out of the pooled buffer. Borrowing it with
-	// [:(n):(n)] still shares the backing array, which the pool recycles
-	// and truncates on the next GetJWTBuffer — mutating this caller's
-	// slice after the fact (R156).
+	// Copy the signature out: a slice of the pooled buffer changes when the pool
+	// reuses it.
 	jwt.Signature = make([]byte, n)
 	copy(jwt.Signature, jwtBuf.Signature[:n])
 
 	return jwt, nil
 }
 
-// Verify performs comprehensive JWT token validation according to OIDC specifications.
-// It validates the token signature algorithm, issuer, audience, expiration, issued-at
-// time, and not-before time (if present). It does not track JTIs or detect replay: the
-// only JTI-based replay protection left in the codebase is the backchannel-logout jti
-// check (logout.go), which is independent of this function (FIX-17).
-// Parameters:
-//   - issuerURL: Expected issuer URL to validate against
-//   - expectedAudience: Expected audience to validate against (can be clientID or custom audience)
-//
-// Returns:
-//   - An error describing the first validation failure encountered
+// Verify checks alg, issuer, audience, exp, iat and nbf. It does not detect
+// replay; only back-channel logout tracks jti (logout.go).
 func (j *JWT) Verify(issuerURL, expectedAudience string) error {
 	alg, ok := j.Header["alg"].(string)
 	if !ok {
@@ -188,15 +168,7 @@ func (j *JWT) Verify(issuerURL, expectedAudience string) error {
 	return nil
 }
 
-// verifyAudience validates the JWT audience claim against the expected client ID.
-// The audience claim can be either a single string or an array of strings.
-// Parameters:
-//   - tokenAudience: The audience claim from the JWT (string or []interface{})
-//   - expectedAudience: The expected audience value (typically the OAuth client ID)
-//
-// Returns:
-//   - An error if the claim type is invalid or the expected audience is not present
-//
+// verifyAudience requires expectedAudience in the aud string or array.
 // errInvalidAudience marks a token whose aud does not match; callers match it
 // with errors.Is, never by message text.
 var errInvalidAudience = errors.New("invalid audience")
@@ -224,13 +196,7 @@ func verifyAudience(tokenAudience interface{}, expectedAudience string) error {
 	return nil
 }
 
-// verifyIssuer validates the JWT issuer claim against the expected issuer URL.
-// Parameters:
-//   - tokenIssuer: The issuer claim from the JWT
-//   - expectedIssuer: The expected issuer URL from OIDC configuration
-//
-// Returns:
-//   - An error if the issuers do not match
+// verifyIssuer requires the expected issuer.
 func verifyIssuer(tokenIssuer, expectedIssuer string) error {
 	if tokenIssuer != expectedIssuer {
 		return fmt.Errorf("invalid issuer (token: %s, expected: %s)", tokenIssuer, expectedIssuer)
@@ -241,15 +207,8 @@ func verifyIssuer(tokenIssuer, expectedIssuer string) error {
 // maxClaimUnix is 9999-12-31T23:59:59Z, the largest time claim accepted.
 const maxClaimUnix = 253402300799
 
-// verifyTimeConstraint validates time-based JWT claims with clock skew tolerance.
-// It handles both future constraints (exp) and past constraints (iat, nbf).
-// Parameters:
-//   - unixTime: The Unix timestamp from the JWT claim
-//   - claimName: Name of the claim being validated (for error messages)
-//   - future: If true, validates against future tolerance; if false, against past tolerance
-//
-// Returns:
-//   - An error describing the failure (e.g., "token has expired", "token used before issued")
+// verifyTimeConstraint checks a time claim with clock skew: future for exp,
+// else iat and nbf.
 func verifyTimeConstraint(unixTime float64, claimName string, future bool) error {
 	// int64(float64) wraps out of range, which put a far-future nbf/iat in the past.
 	if math.IsNaN(unixTime) || math.IsInf(unixTime, 0) || math.Abs(unixTime) > maxClaimUnix {
@@ -278,32 +237,24 @@ func verifyTimeConstraint(unixTime float64, claimName string, future bool) error
 	return err
 }
 
-// verifyExpiration validates the JWT expiration time (exp claim) with clock skew tolerance.
-// It calls verifyTimeConstraint with future=true.
+// verifyExpiration checks exp.
 func verifyExpiration(expiration float64) error {
 	return verifyTimeConstraint(expiration, "exp", true)
 }
 
-// verifyIssuedAt validates the JWT issued-at time (iat claim) with clock skew tolerance.
-// It calls verifyTimeConstraint with future=false.
+// verifyIssuedAt checks iat.
 func verifyIssuedAt(issuedAt float64) error {
 	return verifyTimeConstraint(issuedAt, "iat", false)
 }
 
-// verifyNotBefore validates the JWT not-before time (nbf claim) with clock skew tolerance.
-// It calls verifyTimeConstraint with future=false.
+// verifyNotBefore checks nbf.
 func verifyNotBefore(notBefore float64) error {
 	return verifyTimeConstraint(notBefore, "nbf", false)
 }
 
-// verifyTimeClaims validates the standard JWT time claims of a decoded
-// claim set: exp (required), iat (optional per RFC 7519 §4.1.6 — validated
-// only when present), and nbf (optional, validated when present). Shared
-// by jwt.Verify and accessTokenUnexpired (the lenient-audience-path
-// time-claims re-check in token_validation_rs.go) so the two cannot drift
-// onto different iat contracts again (R126/FIX-27: hard-requiring iat here
-// once rejected otherwise-valid access and logout tokens whose provider
-// omits it).
+// verifyTimeClaims checks exp (required), iat and nbf (only when present).
+// jwt.Verify and accessTokenUnexpired share it. Do not require iat: some providers
+// omit it (RFC 7519 §4.1.6).
 func verifyTimeClaims(claims map[string]interface{}) error {
 	exp, ok := claims["exp"].(float64)
 	if !ok {
@@ -331,9 +282,7 @@ func verifyTimeClaims(claims map[string]interface{}) error {
 // ecdsaAlgBits maps an ES* algorithm to its curve size (RFC 7518 3.4).
 var ecdsaAlgBits = map[string]int{"ES256": 256, "ES384": 384, "ES512": 521}
 
-// verifySignatureWithKey verifies a JWT signature using an already-parsed
-// public key, skipping the PEM-encode/decode round trip. This is the hot
-// path used by VerifyJWTSignatureAndClaims and verifyLogoutTokenSignature.
+// verifySignatureWithKey verifies a signature with an already-parsed key.
 func verifySignatureWithKey(tokenString string, pubKey crypto.PublicKey, alg string) error {
 	parts := strings.Split(tokenString, ".")
 	if len(parts) != 3 {
@@ -360,10 +309,7 @@ func verifySignatureWithKey(tokenString string, pubKey crypto.PublicKey, alg str
 	hashed := h.Sum(nil)
 	switch pubKey := pubKey.(type) {
 	case *rsa.PublicKey:
-		// Enforce a minimum RSA modulus size (NIST SP 800-57: ≥2048 bits).
-		// Without this, a token signed with a weak (<2048-bit) RSA key whose
-		// modulus the trusted JWKS publishes is accepted as valid. Modern
-		// providers all use ≥2048; rejecting smaller keys is safe hardening.
+		// Reject RSA keys below 2048 bits, even if the JWKS publishes them.
 		if pubKey.N.BitLen() < 2048 {
 			return fmt.Errorf("RSA key size %d bits is below the minimum 2048 bits", pubKey.N.BitLen())
 		}
