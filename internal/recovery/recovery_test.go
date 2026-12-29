@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// Mock logger for testing
 type mockLogger struct {
 	logs     []string
 	errLogs  []string
@@ -37,7 +36,6 @@ func (m *mockLogger) DebugLogf(format string, args ...interface{}) {
 	m.debugLog = append(m.debugLog, format)
 }
 
-// BaseRecoveryMechanism tests
 func TestNewBaseRecoveryMechanism(t *testing.T) {
 	logger := &mockLogger{}
 	base := NewBaseRecoveryMechanism("test-recovery", logger)
@@ -157,7 +155,6 @@ func TestBaseRecoveryMechanism_ConcurrentAccess(t *testing.T) {
 	var wg sync.WaitGroup
 	iterations := 100
 
-	// Concurrent requests
 	for i := 0; i < iterations; i++ {
 		wg.Add(1)
 		go func() {
@@ -166,7 +163,6 @@ func TestBaseRecoveryMechanism_ConcurrentAccess(t *testing.T) {
 		}()
 	}
 
-	// Concurrent successes
 	for i := 0; i < iterations; i++ {
 		wg.Add(1)
 		go func() {
@@ -175,7 +171,6 @@ func TestBaseRecoveryMechanism_ConcurrentAccess(t *testing.T) {
 		}()
 	}
 
-	// Concurrent failures
 	for i := 0; i < iterations; i++ {
 		wg.Add(1)
 		go func() {
@@ -199,7 +194,6 @@ func TestBaseRecoveryMechanism_ConcurrentAccess(t *testing.T) {
 	}
 }
 
-// CircuitBreakerState tests
 func TestCircuitBreakerState_String(t *testing.T) {
 	tests := []struct {
 		expected string
@@ -218,7 +212,6 @@ func TestCircuitBreakerState_String(t *testing.T) {
 	}
 }
 
-// CircuitBreakerConfig tests
 func TestDefaultCircuitBreakerConfig(t *testing.T) {
 	config := DefaultCircuitBreakerConfig()
 
@@ -239,7 +232,6 @@ func TestDefaultCircuitBreakerConfig(t *testing.T) {
 	}
 }
 
-// CircuitBreaker tests
 func TestNewCircuitBreaker(t *testing.T) {
 	config := DefaultCircuitBreakerConfig()
 	logger := &mockLogger{}
@@ -323,14 +315,12 @@ func TestCircuitBreaker_OpensAfterThresholdFailures(t *testing.T) {
 
 	testErr := errors.New("test error")
 
-	// Cause failures to reach threshold
 	for i := 0; i < 3; i++ {
 		_ = cb.ExecuteWithContext(context.Background(), func() error {
 			return testErr
 		})
 	}
 
-	// Circuit should now be open
 	if cb.GetState() != CircuitBreakerOpen {
 		t.Errorf("Expected state to be Open after %d failures, got %s", config.FailureThreshold, cb.GetState())
 	}
@@ -339,7 +329,6 @@ func TestCircuitBreaker_OpensAfterThresholdFailures(t *testing.T) {
 		t.Error("Expected circuit breaker to be unavailable when open")
 	}
 
-	// Subsequent requests should be blocked
 	err := cb.ExecuteWithContext(context.Background(), func() error {
 		t.Error("Function should not be called when circuit is open")
 		return nil
@@ -363,7 +352,6 @@ func TestCircuitBreaker_TransitionsToHalfOpen(t *testing.T) {
 	}
 	cb := NewCircuitBreaker(config, &mockLogger{})
 
-	// Open the circuit
 	for i := 0; i < 2; i++ {
 		_ = cb.ExecuteWithContext(context.Background(), func() error {
 			return errors.New("fail")
@@ -374,10 +362,8 @@ func TestCircuitBreaker_TransitionsToHalfOpen(t *testing.T) {
 		t.Error("Expected circuit to be open")
 	}
 
-	// Wait for timeout
 	time.Sleep(60 * time.Millisecond)
 
-	// Next request should transition to half-open
 	err := cb.ExecuteWithContext(context.Background(), func() error {
 		return nil
 	})
@@ -386,7 +372,6 @@ func TestCircuitBreaker_TransitionsToHalfOpen(t *testing.T) {
 		t.Errorf("Expected no error in half-open state, got %v", err)
 	}
 
-	// State should be closed after successful request in half-open
 	if cb.GetState() != CircuitBreakerClosed {
 		t.Errorf("Expected state to be Closed after success in half-open, got %s", cb.GetState())
 	}
@@ -396,12 +381,10 @@ func TestCircuitBreaker_Reset(t *testing.T) {
 	config := DefaultCircuitBreakerConfig()
 	cb := NewCircuitBreaker(config, &mockLogger{})
 
-	// Record some metrics
 	cb.RecordRequest()
 	cb.RecordSuccess()
 	cb.RecordFailure()
 
-	// Reset
 	cb.Reset()
 
 	if atomic.LoadInt64(&cb.totalRequests) != 0 {
@@ -479,7 +462,6 @@ func TestCircuitBreaker_ConcurrentExecute(t *testing.T) {
 
 	wg.Wait()
 
-	// Should have processed requests without panicking
 	if atomic.LoadInt64(&cb.totalRequests) < int64(iterations) {
 		t.Logf("Processed %d requests out of %d (some may have been blocked)", cb.totalRequests, iterations)
 	}
@@ -491,16 +473,13 @@ func TestCircuitBreaker_ContextCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	// Execute with valid context
 	err := cb.ExecuteWithContext(ctx, func() error {
-		// Cancel during execution
 		cancel()
 		// Circuit breaker doesn't check context during execution by design
 		// It's the responsibility of the function to check context
 		return nil
 	})
 
-	// Should complete successfully - circuit breaker passes context but doesn't enforce it
 	if err != nil {
 		t.Errorf("Expected no error, got %v", err)
 	}
@@ -515,31 +494,25 @@ func TestCircuitBreaker_HalfOpenMaxRequests(t *testing.T) {
 	}
 	cb := NewCircuitBreaker(config, &mockLogger{})
 
-	// Open the circuit
 	for i := 0; i < 2; i++ {
 		_ = cb.ExecuteWithContext(context.Background(), func() error {
 			return errors.New("fail")
 		})
 	}
 
-	// Wait for timeout to transition to half-open
 	time.Sleep(60 * time.Millisecond)
 
-	// First request should be allowed
 	allowed := cb.allowRequest()
 	if !allowed {
 		t.Error("Expected first request to be allowed in half-open state")
 	}
 
-	// Manually transition to half-open if not already
 	cb.stateMutex.Lock()
 	atomic.StoreInt32(&cb.state, int32(CircuitBreakerHalfOpen))
 	cb.stateMutex.Unlock()
 
-	// Increment half-open requests to max
 	atomic.StoreInt32(&cb.halfOpenRequests, int32(config.MaxRequests))
 
-	// Next request should be blocked
 	allowed = cb.allowRequest()
 	if allowed {
 		t.Error("Expected request to be blocked when max half-open requests reached")

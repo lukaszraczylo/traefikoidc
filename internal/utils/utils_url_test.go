@@ -41,7 +41,6 @@ func TestDetermineScheme(t *testing.T) {
 	}
 }
 
-// TestDetermineHost verifies forwarding-header preference and fallback to req.Host.
 func TestDetermineHost(t *testing.T) {
 	cases := []struct {
 		name string

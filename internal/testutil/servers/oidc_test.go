@@ -309,7 +309,6 @@ func TestRateLimiting(t *testing.T) {
 	server := NewOIDCServer(config)
 	defer server.Close()
 
-	// First 2 requests should succeed
 	for i := 0; i < 2; i++ {
 		resp, err := http.PostForm(server.URL+"/token", map[string][]string{
 			"grant_type": {"authorization_code"},
@@ -320,7 +319,6 @@ func TestRateLimiting(t *testing.T) {
 		assert.Equal(t, http.StatusOK, resp.StatusCode)
 	}
 
-	// Third request should be rate limited
 	resp, err := http.PostForm(server.URL+"/token", map[string][]string{
 		"grant_type": {"authorization_code"},
 		"code":       {"test-code"},
@@ -386,11 +384,9 @@ func TestTimeoutConfig(t *testing.T) {
 	resp, err := client.Get(server.URL + "/.well-known/openid-configuration")
 	elapsed := time.Since(start)
 
-	// Either timeout or empty response
 	if err == nil {
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		// With timeout simulation, response body may be empty
 		assert.True(t, len(body) == 0 || elapsed >= 50*time.Millisecond)
 	}
 }

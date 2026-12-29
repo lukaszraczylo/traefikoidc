@@ -91,7 +91,6 @@ func TestKeysFromMap(t *testing.T) {
 	}
 	result := KeysFromMap(m)
 
-	// Since map iteration order is not guaranteed, we need to check length and presence
 	if len(result) != 3 {
 		t.Errorf("Expected 3 keys, got %d", len(result))
 	}
@@ -131,8 +130,6 @@ func TestBuildFullURL(t *testing.T) {
 }
 
 func TestIsTestMode(t *testing.T) {
-	// This test is challenging because IsTestMode() depends on runtime conditions.
-	// We'll test what we can control via environment variables.
 
 	tests := []struct {
 		setup    func()
@@ -163,7 +160,6 @@ func TestIsTestMode(t *testing.T) {
 		{
 			name: "normal runtime conditions",
 			setup: func() {
-				// Disable runtime stack check to test fallback behavior
 				os.Setenv("DISABLE_RUNTIME_STACK_CHECK", "1")
 				os.Setenv("SUPPRESS_DIAGNOSTIC_LOGS", "")
 				os.Setenv("GO_TEST", "")
@@ -179,14 +175,13 @@ func TestIsTestMode(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Setup test environment
 			tt.setup()
 			defer tt.cleanup()
 
 			result := IsTestMode()
 
-			// Note: Some test conditions may still return true due to runtime.Stack
-			// detecting testing context, so we check the expected behavior when possible
+			// Only the env-var cases are asserted: under `go test` os.Args[0] contains
+			// ".test", so the result is true anyway.
 			if tt.name == "suppress diagnostic logs enabled" || tt.name == "GO_TEST environment variable set" {
 				if result != tt.expected {
 					t.Errorf("Expected %v, got %v", tt.expected, result)
@@ -195,8 +190,6 @@ func TestIsTestMode(t *testing.T) {
 		})
 	}
 
-	// Test that IsTestMode() returns true when called from a test context
-	// (which it should, since we're in a test right now)
 	result := IsTestMode()
 	if !result {
 		t.Log("Note: IsTestMode() returned false in test context, which may be expected depending on runtime conditions")
@@ -204,7 +197,6 @@ func TestIsTestMode(t *testing.T) {
 }
 
 func TestIsTestModeEdgeCases(t *testing.T) {
-	// Test with various environment variable combinations
 	tests := []struct {
 		env  map[string]string
 		name string
@@ -229,22 +221,18 @@ func TestIsTestModeEdgeCases(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Save original environment
 			original := make(map[string]string)
 			for key := range tt.env {
 				original[key] = os.Getenv(key)
 			}
 
-			// Set test environment
 			for key, value := range tt.env {
 				os.Setenv(key, value)
 			}
 
-			// Test IsTestMode (result may vary based on runtime conditions)
 			result := IsTestMode()
 			_ = result // We just want to ensure it doesn't panic
 
-			// Restore original environment
 			for key, value := range original {
 				if value == "" {
 					os.Unsetenv(key)
@@ -257,22 +245,17 @@ func TestIsTestModeEdgeCases(t *testing.T) {
 }
 
 func TestIsTestModeDetectionMethods(t *testing.T) {
-	// Test that calling IsTestMode in a test context returns true
-	// This should cover most of the function branches since we're in a test
 	result := IsTestMode()
 
-	// In a test context, IsTestMode should return true
 	if !result {
 		t.Log("IsTestMode returned false in test context - this may be due to environment settings")
 	}
 
-	// Test with explicit environment manipulation to force different paths
 	originalSuppressDiag := os.Getenv("SUPPRESS_DIAGNOSTIC_LOGS")
 	originalGoTest := os.Getenv("GO_TEST")
 	originalDisableStack := os.Getenv("DISABLE_RUNTIME_STACK_CHECK")
 
 	defer func() {
-		// Restore original environment
 		if originalSuppressDiag == "" {
 			os.Unsetenv("SUPPRESS_DIAGNOSTIC_LOGS")
 		} else {
@@ -290,7 +273,6 @@ func TestIsTestModeDetectionMethods(t *testing.T) {
 		}
 	}()
 
-	// Test various combinations to exercise different code paths
 	testCases := []struct {
 		name         string
 		suppressDiag string
@@ -336,51 +318,42 @@ func TestIsTestModeDetectionMethods(t *testing.T) {
 
 			result := IsTestMode()
 
-			// For environment variable cases, we can assert the expected result
 			if tc.name == "suppress_diagnostic_logs_1" || tc.name == "go_test_1" {
 				if result != tc.expectTrue {
 					t.Errorf("Expected %v, got %v for case %s", tc.expectTrue, result, tc.name)
 				}
 			}
-			// For runtime detection cases, result may vary based on actual runtime conditions
 		})
 	}
 }
 
 func TestUtilsPackageComplete(t *testing.T) {
-	// Test edge cases to improve coverage
 
-	// Test CreateStringMap with empty slice
 	emptyResult := CreateStringMap([]string{})
 	if len(emptyResult) != 0 {
 		t.Errorf("Expected empty map, got %v", emptyResult)
 	}
 
-	// Test CreateCaseInsensitiveStringMap with empty slice
 	emptyInsensitiveResult := CreateCaseInsensitiveStringMap([]string{})
 	if len(emptyInsensitiveResult) != 0 {
 		t.Errorf("Expected empty map, got %v", emptyInsensitiveResult)
 	}
 
-	// Test DeduplicateScopes with empty slice
 	emptyScopes := DeduplicateScopes([]string{})
 	if len(emptyScopes) != 0 {
 		t.Errorf("Expected empty slice, got %v", emptyScopes)
 	}
 
-	// Test MergeScopes with nil slices
 	nilResult := MergeScopes(nil, nil)
 	if len(nilResult) != 0 {
 		t.Errorf("Expected empty slice, got %v", nilResult)
 	}
 
-	// Test KeysFromMap with empty map
 	emptyMapKeys := KeysFromMap(map[string]struct{}{})
 	if len(emptyMapKeys) != 0 {
 		t.Errorf("Expected empty slice, got %v", emptyMapKeys)
 	}
 
-	// Test BuildFullURL with empty values (adds leading / to empty path)
 	emptyURL := BuildFullURL("", "", "")
 	expected := ":///"
 	if emptyURL != expected {
@@ -389,11 +362,9 @@ func TestUtilsPackageComplete(t *testing.T) {
 }
 
 func TestIsTestModeOsArgsDetection(t *testing.T) {
-	// Save original os.Args
 	originalArgs := os.Args
 	defer func() { os.Args = originalArgs }()
 
-	// Test with different os.Args[0] values that should trigger test mode
 	testCases := []struct {
 		name     string
 		args0    string
@@ -428,7 +399,6 @@ func TestIsTestModeOsArgsDetection(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			// Set up environment to avoid interference from other detection methods
 			os.Setenv("SUPPRESS_DIAGNOSTIC_LOGS", "")
 			os.Setenv("GO_TEST", "")
 			os.Setenv("DISABLE_RUNTIME_STACK_CHECK", "1") // Disable runtime stack check
@@ -438,7 +408,6 @@ func TestIsTestModeOsArgsDetection(t *testing.T) {
 				os.Unsetenv("DISABLE_RUNTIME_STACK_CHECK")
 			}()
 
-			// Set os.Args
 			os.Args = []string{tc.args0}
 
 			result := IsTestMode()
@@ -450,7 +419,6 @@ func TestIsTestModeOsArgsDetection(t *testing.T) {
 }
 
 func TestIsTestModeArgsFlagDetection(t *testing.T) {
-	// Save original os.Args
 	originalArgs := os.Args
 	defer func() { os.Args = originalArgs }()
 
@@ -478,7 +446,6 @@ func TestIsTestModeArgsFlagDetection(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			// Set up environment to avoid interference
 			os.Setenv("SUPPRESS_DIAGNOSTIC_LOGS", "")
 			os.Setenv("GO_TEST", "")
 			os.Setenv("DISABLE_RUNTIME_STACK_CHECK", "1")
@@ -488,7 +455,6 @@ func TestIsTestModeArgsFlagDetection(t *testing.T) {
 				os.Unsetenv("DISABLE_RUNTIME_STACK_CHECK")
 			}()
 
-			// Ensure args[0] doesn't trigger detection by itself
 			if len(tc.args) > 0 {
 				tc.args[0] = "/regular/app/name"
 			}
@@ -503,10 +469,7 @@ func TestIsTestModeArgsFlagDetection(t *testing.T) {
 }
 
 func TestIsTestModeRuntimeCompiler(t *testing.T) {
-	// This test verifies that the runtime.Compiler check works
-	// We can't easily change runtime.Compiler, but we can test the logic path
 
-	// Set up environment to isolate this test
 	originalArgs := os.Args
 	defer func() { os.Args = originalArgs }()
 
@@ -519,25 +482,20 @@ func TestIsTestModeRuntimeCompiler(t *testing.T) {
 		os.Unsetenv("DISABLE_RUNTIME_STACK_CHECK")
 	}()
 
-	// Test with args that should trigger test mode when runtime.Compiler == "gc"
 	os.Args = []string{"some_test_binary", "arg1"}
 
 	result := IsTestMode()
-	// Since runtime.Compiler is "gc" in most cases and os.Args[0] contains "test",
-	// this should return true
 	if !result {
 		t.Log("Note: This test may vary depending on the actual runtime.Compiler value")
 	}
 }
 
 func TestIsTestModeYaegiCompiler(t *testing.T) {
-	// Test the yaegi compiler detection
-	// We can't change runtime.Compiler directly, but we can verify the GO_TEST path
+	// runtime.Compiler cannot be changed: this covers only GO_TEST=1.
 
 	originalArgs := os.Args
 	defer func() { os.Args = originalArgs }()
 
-	// Test that GO_TEST=1 triggers test mode regardless of other conditions
 	os.Setenv("GO_TEST", "1")
 	os.Setenv("SUPPRESS_DIAGNOSTIC_LOGS", "")
 	defer func() {
@@ -545,7 +503,6 @@ func TestIsTestModeYaegiCompiler(t *testing.T) {
 		os.Unsetenv("SUPPRESS_DIAGNOSTIC_LOGS")
 	}()
 
-	// Use a non-test-like binary name
 	os.Args = []string{"/regular/binary/name"}
 
 	result := IsTestMode()
@@ -554,11 +511,6 @@ func TestIsTestModeYaegiCompiler(t *testing.T) {
 	}
 }
 
-// ============================================================================
-// LOGGER WRAPPER TESTS
-// ============================================================================
-
-// mockLogger is a simple mock implementation for testing
 type mockLogger struct {
 	lastFormat string
 	lastArgs   []interface{}
@@ -585,7 +537,6 @@ func (m *mockLogger) Errorf(format string, args ...interface{}) {
 	m.lastArgs = args
 }
 
-// TestWrapLoggerForRecovery tests the recovery logger wrapper
 func TestWrapLoggerForRecovery(t *testing.T) {
 	mock := &mockLogger{}
 	wrapper := WrapLoggerForRecovery(mock)
@@ -594,7 +545,6 @@ func TestWrapLoggerForRecovery(t *testing.T) {
 		t.Fatal("WrapLoggerForRecovery should not return nil")
 	}
 
-	// Test Logf
 	wrapper.Logf("test info: %s", "value")
 	if mock.infoCalls != 1 {
 		t.Errorf("Expected 1 info call, got %d", mock.infoCalls)
@@ -603,7 +553,6 @@ func TestWrapLoggerForRecovery(t *testing.T) {
 		t.Errorf("Expected format 'test info: %%s', got '%s'", mock.lastFormat)
 	}
 
-	// Test ErrorLogf
 	wrapper.ErrorLogf("test error: %d", 123)
 	if mock.errorCalls != 1 {
 		t.Errorf("Expected 1 error call, got %d", mock.errorCalls)
@@ -612,7 +561,6 @@ func TestWrapLoggerForRecovery(t *testing.T) {
 		t.Errorf("Expected format 'test error: %%d', got '%s'", mock.lastFormat)
 	}
 
-	// Test DebugLogf
 	wrapper.DebugLogf("test debug: %v", true)
 	if mock.debugCalls != 1 {
 		t.Errorf("Expected 1 debug call, got %d", mock.debugCalls)
@@ -622,7 +570,6 @@ func TestWrapLoggerForRecovery(t *testing.T) {
 	}
 }
 
-// TestWrapLoggerForRecovery_NilLogger tests recovery wrapper with nil logger
 func TestWrapLoggerForRecovery_NilLogger(t *testing.T) {
 	wrapper := WrapLoggerForRecovery(nil)
 
@@ -630,13 +577,11 @@ func TestWrapLoggerForRecovery_NilLogger(t *testing.T) {
 		t.Fatal("WrapLoggerForRecovery should not return nil even with nil logger")
 	}
 
-	// These should not panic
 	wrapper.Logf("test")
 	wrapper.ErrorLogf("test")
 	wrapper.DebugLogf("test")
 }
 
-// TestWrapLoggerForCleanup tests the cleanup logger wrapper
 func TestWrapLoggerForCleanup(t *testing.T) {
 	mock := &mockLogger{}
 	wrapper := WrapLoggerForCleanup(mock)
@@ -645,7 +590,6 @@ func TestWrapLoggerForCleanup(t *testing.T) {
 		t.Fatal("WrapLoggerForCleanup should not return nil")
 	}
 
-	// Test Logf
 	wrapper.Logf("cleanup info: %s", "value")
 	if mock.infoCalls != 1 {
 		t.Errorf("Expected 1 info call, got %d", mock.infoCalls)
@@ -654,7 +598,6 @@ func TestWrapLoggerForCleanup(t *testing.T) {
 		t.Errorf("Expected format 'cleanup info: %%s', got '%s'", mock.lastFormat)
 	}
 
-	// Test ErrorLogf
 	wrapper.ErrorLogf("cleanup error: %d", 456)
 	if mock.errorCalls != 1 {
 		t.Errorf("Expected 1 error call, got %d", mock.errorCalls)
@@ -663,7 +606,6 @@ func TestWrapLoggerForCleanup(t *testing.T) {
 		t.Errorf("Expected format 'cleanup error: %%d', got '%s'", mock.lastFormat)
 	}
 
-	// Test DebugLogf
 	wrapper.DebugLogf("cleanup debug: %v", false)
 	if mock.debugCalls != 1 {
 		t.Errorf("Expected 1 debug call, got %d", mock.debugCalls)
@@ -673,7 +615,6 @@ func TestWrapLoggerForCleanup(t *testing.T) {
 	}
 }
 
-// TestWrapLoggerForCleanup_NilLogger tests cleanup wrapper with nil logger
 func TestWrapLoggerForCleanup_NilLogger(t *testing.T) {
 	wrapper := WrapLoggerForCleanup(nil)
 
@@ -681,17 +622,14 @@ func TestWrapLoggerForCleanup_NilLogger(t *testing.T) {
 		t.Fatal("WrapLoggerForCleanup should not return nil even with nil logger")
 	}
 
-	// These should not panic
 	wrapper.Logf("test")
 	wrapper.ErrorLogf("test")
 	wrapper.DebugLogf("test")
 }
 
-// TestLoggerWrappers_MultipleArgs tests wrappers with multiple arguments
 func TestLoggerWrappers_MultipleArgs(t *testing.T) {
 	mock := &mockLogger{}
 
-	// Test recovery wrapper with multiple args
 	recoveryWrapper := WrapLoggerForRecovery(mock)
 	recoveryWrapper.Logf("format: %s %d %v", "str", 123, true)
 	if mock.infoCalls != 1 {
@@ -701,10 +639,8 @@ func TestLoggerWrappers_MultipleArgs(t *testing.T) {
 		t.Errorf("Expected 3 args, got %d", len(mock.lastArgs))
 	}
 
-	// Reset mock
 	mock = &mockLogger{}
 
-	// Test cleanup wrapper with multiple args
 	cleanupWrapper := WrapLoggerForCleanup(mock)
 	cleanupWrapper.ErrorLogf("error: %s %d %v", "err", 456, false)
 	if mock.errorCalls != 1 {

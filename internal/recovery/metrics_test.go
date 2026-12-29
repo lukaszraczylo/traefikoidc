@@ -15,10 +15,6 @@ import (
 	"time"
 )
 
-// =============================================================================
-// RETRY CONFIG TESTS
-// =============================================================================
-
 func TestDefaultRetryConfig(t *testing.T) {
 	config := DefaultRetryConfig()
 
@@ -51,10 +47,6 @@ func TestDefaultRetryConfig(t *testing.T) {
 	}
 }
 
-// =============================================================================
-// RETRY EXECUTOR TESTS
-// =============================================================================
-
 func TestNewRetryExecutor(t *testing.T) {
 	logger := &mockLogger{}
 	config := DefaultRetryConfig()
@@ -73,7 +65,6 @@ func TestNewRetryExecutor(t *testing.T) {
 func TestNewRetryExecutor_InvalidConfig(t *testing.T) {
 	logger := &mockLogger{}
 
-	// Test with invalid MaxAttempts
 	config := RetryConfig{
 		MaxAttempts: 0, // Invalid
 		Multiplier:  0, // Invalid
@@ -217,7 +208,6 @@ func TestRetryExecutor_ExecuteWithContext_ContextCancelled(t *testing.T) {
 		})
 	}()
 
-	// Cancel after a short delay
 	time.Sleep(50 * time.Millisecond)
 	cancel()
 
@@ -332,13 +322,11 @@ func TestRetryExecutor_isRetryableError_OIDCError(t *testing.T) {
 	config := DefaultRetryConfig()
 	executor := NewRetryExecutor(config, logger)
 
-	// Test retryable OIDC error
 	retryableErr := &OIDCError{Code: "temporarily_unavailable", Description: "Server busy"}
 	if !executor.isRetryableError(retryableErr) {
 		t.Error("Expected temporarily_unavailable to be retryable")
 	}
 
-	// Test non-retryable OIDC error
 	nonRetryableErr := &OIDCError{Code: "invalid_token", Description: "Token expired"}
 	if executor.isRetryableError(nonRetryableErr) {
 		t.Error("Expected invalid_token to not be retryable")
@@ -355,7 +343,6 @@ func TestRetryExecutor_calculateDelay(t *testing.T) {
 	}
 	executor := NewRetryExecutor(config, logger)
 
-	// Test exponential backoff without jitter
 	delay1 := executor.calculateDelay(1)
 	if delay1 != 100*time.Millisecond {
 		t.Errorf("Expected 100ms for attempt 1, got %v", delay1)
@@ -371,7 +358,6 @@ func TestRetryExecutor_calculateDelay(t *testing.T) {
 		t.Errorf("Expected 400ms for attempt 3, got %v", delay3)
 	}
 
-	// Test max delay cap
 	delay10 := executor.calculateDelay(10)
 	if delay10 > 1*time.Second {
 		t.Errorf("Expected delay capped at 1s, got %v", delay10)
@@ -388,7 +374,6 @@ func TestRetryExecutor_calculateDelay_WithJitter(t *testing.T) {
 	}
 	executor := NewRetryExecutor(config, logger)
 
-	// With jitter, delay should be within range
 	baseDelay := 100 * time.Millisecond
 	minExpected := time.Duration(float64(baseDelay) * 0.5)
 	maxExpected := time.Duration(float64(baseDelay) * 1.5)
@@ -406,11 +391,9 @@ func TestRetryExecutor_Reset(t *testing.T) {
 	config := DefaultRetryConfig()
 	executor := NewRetryExecutor(config, logger)
 
-	// Generate some metrics
 	executor.ExecuteWithContext(context.Background(), func() error { return nil })
 	executor.ExecuteWithContext(context.Background(), func() error { return nil })
 
-	// Reset
 	executor.Reset()
 
 	if atomic.LoadInt64(&executor.totalRetries) != 0 {
@@ -441,12 +424,10 @@ func TestRetryExecutor_GetMetrics(t *testing.T) {
 	config := DefaultRetryConfig()
 	executor := NewRetryExecutor(config, logger)
 
-	// Generate some metrics
 	executor.ExecuteWithContext(context.Background(), func() error { return nil })
 
 	metrics := executor.GetMetrics()
 
-	// Check required fields
 	if _, ok := metrics["totalRetries"]; !ok {
 		t.Error("Expected 'totalRetries' in metrics")
 	}
@@ -475,7 +456,6 @@ func TestRetryExecutor_GetMetrics_WithRetries(t *testing.T) {
 	}
 	executor := NewRetryExecutor(config, logger)
 
-	// Generate retries
 	callCount := 0
 	executor.ExecuteWithContext(context.Background(), func() error {
 		callCount++
@@ -492,15 +472,10 @@ func TestRetryExecutor_GetMetrics_WithRetries(t *testing.T) {
 		t.Errorf("Expected at least 1 retry, got %d", totalRetries)
 	}
 
-	// Check for average retries calculation
 	if _, ok := metrics["averageRetriesPerRequest"]; !ok {
 		t.Error("Expected 'averageRetriesPerRequest' in metrics")
 	}
 }
-
-// =============================================================================
-// RECOVERY METRICS TESTS
-// =============================================================================
 
 func TestNewRecoveryMetrics(t *testing.T) {
 	rm := NewRecoveryMetrics()
@@ -582,14 +557,12 @@ func TestRecoveryMetrics_GetAllMetrics_WithActivity(t *testing.T) {
 	cb := NewCircuitBreaker(DefaultCircuitBreakerConfig(), logger)
 	rm.RegisterMechanism("circuit_breaker", cb)
 
-	// Generate some activity
 	cb.Execute(func() error { return nil })
 	cb.Execute(func() error { return nil })
 
 	metrics := rm.GetAllMetrics()
 	summary := metrics["summary"].(map[string]interface{})
 
-	// Should have success rate calculated
 	if _, ok := summary["overallSuccessRate"]; !ok {
 		t.Error("Expected 'overallSuccessRate' in summary")
 	}
@@ -602,7 +575,6 @@ func TestRecoveryMetrics_GetMechanismMetrics(t *testing.T) {
 	cb := NewCircuitBreaker(DefaultCircuitBreakerConfig(), logger)
 	rm.RegisterMechanism("circuit_breaker", cb)
 
-	// Test existing mechanism
 	metrics, ok := rm.GetMechanismMetrics("circuit_breaker")
 	if !ok {
 		t.Error("Expected to find circuit_breaker mechanism")
@@ -611,7 +583,6 @@ func TestRecoveryMetrics_GetMechanismMetrics(t *testing.T) {
 		t.Error("Expected metrics to be non-nil")
 	}
 
-	// Test non-existing mechanism
 	_, ok = rm.GetMechanismMetrics("non_existent")
 	if ok {
 		t.Error("Expected to not find non_existent mechanism")
@@ -622,7 +593,6 @@ func TestRecoveryMetrics_HealthCheck(t *testing.T) {
 	rm := NewRecoveryMetrics()
 	logger := &mockLogger{}
 
-	// Test with healthy mechanism
 	cb := NewCircuitBreaker(DefaultCircuitBreakerConfig(), logger)
 	rm.RegisterMechanism("circuit_breaker", cb)
 
@@ -650,11 +620,9 @@ func TestRecoveryMetrics_HealthCheck_Degraded(t *testing.T) {
 	rm := NewRecoveryMetrics()
 	logger := &mockLogger{}
 
-	// Add a healthy mechanism
 	cb1 := NewCircuitBreaker(DefaultCircuitBreakerConfig(), logger)
 	rm.RegisterMechanism("healthy_cb", cb1)
 
-	// Add an unhealthy mechanism (trip the circuit breaker)
 	config := CircuitBreakerConfig{
 		FailureThreshold: 1,
 		SuccessThreshold: 10,
@@ -676,7 +644,6 @@ func TestRecoveryMetrics_HealthCheck_Unhealthy(t *testing.T) {
 	rm := NewRecoveryMetrics()
 	logger := &mockLogger{}
 
-	// Add only an unhealthy mechanism
 	config := CircuitBreakerConfig{
 		FailureThreshold: 1,
 		SuccessThreshold: 10,
@@ -732,17 +699,12 @@ func TestRecoveryMetrics_HTTPMetricsHandler(t *testing.T) {
 	}
 }
 
-// =============================================================================
-// CONCURRENT ACCESS TESTS
-// =============================================================================
-
 func TestRecoveryMetrics_ConcurrentAccess(t *testing.T) {
 	rm := NewRecoveryMetrics()
 	logger := &mockLogger{}
 
 	var wg sync.WaitGroup
 
-	// Concurrent registrations
 	for i := 0; i < 10; i++ {
 		wg.Add(1)
 		go func(idx int) {
@@ -752,7 +714,6 @@ func TestRecoveryMetrics_ConcurrentAccess(t *testing.T) {
 		}(i)
 	}
 
-	// Concurrent reads
 	for i := 0; i < 10; i++ {
 		wg.Add(1)
 		go func() {
@@ -764,7 +725,6 @@ func TestRecoveryMetrics_ConcurrentAccess(t *testing.T) {
 
 	wg.Wait()
 
-	// Verify no race conditions
 	health := rm.HealthCheck()
 	if health == nil {
 		t.Error("Expected HealthCheck to return non-nil after concurrent access")

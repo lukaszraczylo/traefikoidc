@@ -48,7 +48,6 @@ func TestValidToken(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotEmpty(t, token)
 
-		// JWT has 3 parts
 		parts := strings.Split(token, ".")
 		assert.Len(t, parts, 3)
 	})
