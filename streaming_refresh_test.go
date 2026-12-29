@@ -11,10 +11,9 @@ import (
 	"time"
 )
 
-// streamingRefreshSession stores a session whose tokens expire at exp and
-// returns a WebSocket upgrade request carrying its cookies. An empty
-// refreshToken leaves the refresh token unset; opaqueAccess stores a
-// non-JWT access token so only the ID token carries an exp.
+// streamingRefreshSession stores a session expiring at exp and returns a WebSocket upgrade request
+// with its cookies. An empty refreshToken leaves it unset; opaqueAccess makes only the ID token
+// carry exp.
 func streamingRefreshSession(t *testing.T, sm *SessionManager, exp time.Time, refreshToken string, opaqueAccess bool) *http.Request {
 	t.Helper()
 	setupReq := httptest.NewRequest(http.MethodGet, "https://app.example.com/ws", nil)

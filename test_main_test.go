@@ -8,7 +8,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// Run tests
 	code := m.Run()
 
 	// Fail the package when a test leaves a GracefulDegradation (from
@@ -25,7 +24,6 @@ func TestMain(m *testing.M) {
 		}
 	}
 
-	// Global cleanup after all tests with timeout
 	done := make(chan struct{})
 	go func() {
 		globalCleanup.CleanupAll()
@@ -34,9 +32,7 @@ func TestMain(m *testing.M) {
 
 	select {
 	case <-done:
-		// Cleanup completed
 	case <-time.After(10 * time.Second):
-		// Cleanup timed out
 		fmt.Fprintf(os.Stderr, "WARNING: Global cleanup timed out after 10 seconds\n")
 	}
 

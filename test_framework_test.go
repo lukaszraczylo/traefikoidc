@@ -62,7 +62,6 @@ type TestFixtures struct {
 	AuthCode      string
 }
 
-// NewTestFramework creates a new test framework instance
 func NewTestFramework(t *testing.T) *TestFramework {
 	privateKey, _ := rsa.GenerateKey(rand.Reader, 2048)
 
@@ -75,13 +74,11 @@ func NewTestFramework(t *testing.T) *TestFramework {
 		cleanup:    make([]func(), 0),
 	}
 
-	// Register cleanup
 	t.Cleanup(tf.Cleanup)
 
 	return tf
 }
 
-// generateTestFixtures creates standard test data
 func generateTestFixtures() *TestFixtures {
 	return &TestFixtures{
 		UserEmail:     "test@example.com",
@@ -118,7 +115,6 @@ func (tf *TestFramework) SetupOIDC(customConfig ...*Config) *TraefikOidc {
 
 	tf.config = config
 
-	// Create OIDC instance
 	nextHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("authenticated"))
@@ -131,7 +127,6 @@ func (tf *TestFramework) SetupOIDC(customConfig ...*Config) *TraefikOidc {
 
 	tf.oidc = oidc.(*TraefikOidc)
 
-	// Override with mocks if configured
 	if tf.mocks.TokenVerifier != nil {
 		tf.oidc.tokenVerifier = tf.mocks.TokenVerifier
 	}
@@ -155,7 +150,6 @@ func (tf *TestFramework) SetupMockProvider() *httptest.Server {
 
 	mux := http.NewServeMux()
 
-	// Well-known configuration endpoint
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		metadata := map[string]interface{}{
 			"issuer":                 tf.fixtures.ProviderURL,
@@ -168,13 +162,11 @@ func (tf *TestFramework) SetupMockProvider() *httptest.Server {
 		json.NewEncoder(w).Encode(metadata)
 	})
 
-	// JWKS endpoint
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) {
 		jwks := tf.GenerateJWKS()
 		json.NewEncoder(w).Encode(jwks)
 	})
 
-	// Token endpoint
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
 		response := map[string]interface{}{
 			"access_token":  tf.fixtures.AccessToken,
@@ -186,7 +178,6 @@ func (tf *TestFramework) SetupMockProvider() *httptest.Server {
 		json.NewEncoder(w).Encode(response)
 	})
 
-	// UserInfo endpoint
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(tf.fixtures.Claims)
 	})
@@ -274,7 +265,6 @@ func (tf *TestFramework) CreateAuthenticatedRequest(method, path string) (*http.
 	req := tf.CreateRequest(method, path)
 	rw := httptest.NewRecorder()
 
-	// Create session
 	sessionManager, err := NewSessionManager(
 		tf.fixtures.EncryptionKey,
 		false,
@@ -303,7 +293,6 @@ func (tf *TestFramework) CreateAuthenticatedRequest(method, path string) (*http.
 		tf.t.Fatalf("Error: %v", err)
 	}
 
-	// Copy cookies to request
 	for _, cookie := range rw.Result().Cookies() {
 		req.AddCookie(cookie)
 	}
@@ -311,7 +300,6 @@ func (tf *TestFramework) CreateAuthenticatedRequest(method, path string) (*http.
 	return req, httptest.NewRecorder()
 }
 
-// CreateCallbackRequest creates an OAuth callback request
 func (tf *TestFramework) CreateCallbackRequest() *http.Request {
 	values := url.Values{
 		"code":  {tf.fixtures.AuthCode},
@@ -421,7 +409,6 @@ func (tf *TestFramework) Cleanup() {
 // RunSubtest runs a subtest with the framework
 func (tf *TestFramework) RunSubtest(name string, fn func()) {
 	tf.t.Run(name, func(t *testing.T) {
-		// Create sub-framework with shared resources
 		subTF := &TestFramework{
 			t:          t,
 			server:     tf.server,
@@ -436,7 +423,6 @@ func (tf *TestFramework) RunSubtest(name string, fn func()) {
 
 		defer subTF.Cleanup()
 
-		// Set the current test framework for the function
 		currentTestFramework = subTF
 		fn()
 		currentTestFramework = nil
@@ -449,11 +435,6 @@ var currentTestFramework *TestFramework
 func GetTestFramework() *TestFramework {
 	return currentTestFramework
 }
-
-// Mock implementations are defined in main_test.go and other test files
-// The test framework uses the existing mock types
-
-// TestScenarios provides common test scenarios
 
 // TestScenario represents a test scenario
 type TestScenario struct {
@@ -469,19 +450,15 @@ type TestScenario struct {
 func (tf *TestFramework) RunScenarios(scenarios []TestScenario) {
 	for _, scenario := range scenarios {
 		tf.RunSubtest(scenario.Name, func() {
-			// Setup
 			if scenario.Setup != nil {
 				scenario.Setup(tf)
 			}
 
-			// Create request
 			req := scenario.Request(tf)
 			rw := httptest.NewRecorder()
 
-			// Execute
 			tf.oidc.ServeHTTP(rw, req)
 
-			// Validate
 			if scenario.ExpectedStatus > 0 {
 				tf.AssertResponse(rw, scenario.ExpectedStatus)
 			}

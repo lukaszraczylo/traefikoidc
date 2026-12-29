@@ -5,16 +5,12 @@ import (
 	"testing"
 )
 
-// TestConcurrentGetResourceManagerVsReset stresses GetResourceManager against
-// resetResourceManagerForTesting under -race. GetResourceManager returns the
-// process-global via an unprotected read unless the caller holds
-// resourceManagerMutex (regression: a live background task reading the
-// singleton while a shuffled test resets it was a data race). Run with -race;
-// this fails (race) before the mutex fix and passes after.
+// GetResourceManager reads the singleton under resourceManagerMutex, so a reset by
+// resetResourceManagerForTesting cannot race it. Needs -race.
 func TestConcurrentGetResourceManagerVsReset(t *testing.T) {
 	var wg sync.WaitGroup
 
-	// Readers constantly re-fetch the global, as a background task would.
+	// readers, like a background task
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
 		go func() {
@@ -27,8 +23,7 @@ func TestConcurrentGetResourceManagerVsReset(t *testing.T) {
 		}()
 	}
 
-	// Resetter repeatedly pins/unpins the singleton with the test helper,
-	// mirroring resetResourceManagerForTesting's writes in a shuffled suite.
+	// resetter, like resetResourceManagerForTesting
 	wg.Add(1)
 	go func() {
 		defer wg.Done()

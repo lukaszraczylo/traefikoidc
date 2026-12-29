@@ -15,10 +15,8 @@ import (
 	"time"
 )
 
-// TestSingletonResourceManager tests the singleton resource manager implementation
 func TestSingletonResourceManager(t *testing.T) {
 	t.Run("SingletonInstance", func(t *testing.T) {
-		// Test that GetResourceManager returns the same instance
 		rm1 := GetResourceManager()
 		rm2 := GetResourceManager()
 
@@ -28,7 +26,6 @@ func TestSingletonResourceManager(t *testing.T) {
 	})
 
 	t.Run("ThreadSafeInitialization", func(t *testing.T) {
-		// Reset singleton for test
 		resetResourceManagerForTesting()
 
 		const numGoroutines = 100
@@ -45,7 +42,6 @@ func TestSingletonResourceManager(t *testing.T) {
 
 		wg.Wait()
 
-		// Verify all instances are the same
 		first := instances[0]
 		for i := 1; i < numGoroutines; i++ {
 			if instances[i] != first {
@@ -85,16 +81,13 @@ func TestSingletonResourceManager(t *testing.T) {
 		rm := GetResourceManager()
 
 		err := rm.RegisterBackgroundTask("test-task", 1*time.Second, func() {
-			// Test task
 		})
 
 		if err != nil {
 			t.Errorf("Failed to register task: %v", err)
 		}
 
-		// Try to register same task again - should return existing
 		err = rm.RegisterBackgroundTask("test-task", 1*time.Second, func() {
-			// Duplicate task
 		})
 
 		if err != nil {
@@ -103,32 +96,27 @@ func TestSingletonResourceManager(t *testing.T) {
 	})
 
 	t.Run("MultiRealmMetadataRefreshTaskNaming", func(t *testing.T) {
-		// This test verifies that different provider URLs generate different task names
-		// which is critical for multi-realm Keycloak support (PR #88)
+		// Different provider URLs (Keycloak realms) get distinct metadata-refresh task names (PR
+		// #88).
 
-		// Reset singletons for clean test state
 		resetResourceManagerForTesting()
 		ResetGlobalTaskRegistry()
 		defer ResetGlobalTaskRegistry()
 		rm := GetResourceManager()
 
-		// Simulate different Keycloak realms
 		providerURL1 := "https://keycloak.example.com/realms/realm1"
 		providerURL2 := "https://keycloak.example.com/realms/realm2"
 
-		// Generate task names using the same logic as startMetadataRefresh
 		hash1 := sha256.Sum256([]byte(providerURL1))
 		taskName1 := "singleton-metadata-refresh-" + hex.EncodeToString(hash1[:])[0:6]
 
 		hash2 := sha256.Sum256([]byte(providerURL2))
 		taskName2 := "singleton-metadata-refresh-" + hex.EncodeToString(hash2[:])[0:6]
 
-		// Verify task names are different
 		if taskName1 == taskName2 {
 			t.Errorf("Task names should be different for different provider URLs: %s vs %s", taskName1, taskName2)
 		}
 
-		// Register both tasks
 		task1Called := int32(0)
 		task2Called := int32(0)
 
@@ -146,14 +134,11 @@ func TestSingletonResourceManager(t *testing.T) {
 			t.Errorf("Failed to register task 2: %v", err)
 		}
 
-		// Start both tasks
 		_ = rm.StartBackgroundTask(taskName1)
 		_ = rm.StartBackgroundTask(taskName2)
 
-		// Wait for tasks to execute
 		time.Sleep(250 * time.Millisecond)
 
-		// Verify both tasks are running independently
 		if !rm.IsTaskRunning(taskName1) {
 			t.Error("Task 1 should be running")
 		}
@@ -161,7 +146,6 @@ func TestSingletonResourceManager(t *testing.T) {
 			t.Error("Task 2 should be running")
 		}
 
-		// Verify both tasks were called (at least once)
 		if atomic.LoadInt32(&task1Called) == 0 {
 			t.Error("Task 1 should have been called at least once")
 		}
@@ -169,11 +153,9 @@ func TestSingletonResourceManager(t *testing.T) {
 			t.Error("Task 2 should have been called at least once")
 		}
 
-		// Stop both tasks
 		_ = rm.StopBackgroundTask(taskName1)
 		_ = rm.StopBackgroundTask(taskName2)
 
-		// Verify tasks are stopped
 		time.Sleep(50 * time.Millisecond)
 		if rm.IsTaskRunning(taskName1) {
 			t.Error("Task 1 should be stopped")
@@ -188,27 +170,22 @@ func TestSingletonResourceManager(t *testing.T) {
 	t.Run("ReferenceCountingCleanup", func(t *testing.T) {
 		rm := GetResourceManager()
 
-		// Add reference
 		rm.AddReference("test-instance-1")
 
-		// Get reference count
 		if rm.GetReferenceCount("test-instance-1") != 1 {
 			t.Error("Reference count should be 1")
 		}
 
-		// Add another reference
 		rm.AddReference("test-instance-1")
 		if rm.GetReferenceCount("test-instance-1") != 2 {
 			t.Error("Reference count should be 2")
 		}
 
-		// Remove reference
 		rm.RemoveReference("test-instance-1")
 		if rm.GetReferenceCount("test-instance-1") != 1 {
 			t.Error("Reference count should be 1 after removal")
 		}
 
-		// Remove last reference
 		rm.RemoveReference("test-instance-1")
 		if rm.GetReferenceCount("test-instance-1") != 0 {
 			t.Error("Reference count should be 0 after removing all references")
@@ -218,7 +195,6 @@ func TestSingletonResourceManager(t *testing.T) {
 	t.Run("GracefulShutdown", func(t *testing.T) {
 		rm := GetResourceManager()
 
-		// Register a task with atomic variable to avoid race condition
 		var taskExecuted int32
 		err := rm.RegisterBackgroundTask("shutdown-test-task", 100*time.Millisecond, func() {
 			atomic.StoreInt32(&taskExecuted, 1)
@@ -228,17 +204,14 @@ func TestSingletonResourceManager(t *testing.T) {
 			t.Errorf("Failed to register task: %v", err)
 		}
 
-		// Start the task
 		rm.StartBackgroundTask("shutdown-test-task")
 
-		// Wait for task to execute at least once
 		time.Sleep(150 * time.Millisecond)
 
 		if atomic.LoadInt32(&taskExecuted) == 0 {
 			t.Error("Task was not executed")
 		}
 
-		// Shutdown
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
@@ -247,14 +220,13 @@ func TestSingletonResourceManager(t *testing.T) {
 			t.Errorf("Shutdown failed: %v", err)
 		}
 
-		// Verify task is stopped
 		if rm.IsTaskRunning("shutdown-test-task") {
 			t.Error("Task should be stopped after shutdown")
 		}
 	})
 }
 
-// createMockOIDCServer creates a mock OIDC server for testing
+// createMockOIDCServer is a mock OIDC server.
 func createMockOIDCServer() *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -278,15 +250,12 @@ func createMockOIDCServer() *httptest.Server {
 	}))
 }
 
-// TestContextAwareGoroutineManagement tests context-aware goroutine management
 func TestContextAwareGoroutineManagement(t *testing.T) {
 	t.Run("GoroutineCleanupOnContextCancel", func(t *testing.T) {
-		// Reset singletons to ensure clean state
 		resetResourceManagerForTesting()
 		ResetUniversalCacheManagerForTesting()
 		defer ResetUniversalCacheManagerForTesting()
 
-		// Create mock OIDC server
 		mockServer := createMockOIDCServer()
 		defer mockServer.Close()
 
@@ -294,7 +263,6 @@ func TestContextAwareGoroutineManagement(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 
-		// Create a TraefikOidc instance with context
 		config := &Config{
 			ProviderURL:          mockServer.URL,
 			ClientID:             "test-client",
@@ -309,7 +277,6 @@ func TestContextAwareGoroutineManagement(t *testing.T) {
 			t.Fatalf("Failed to create plugin: %v", err)
 		}
 
-		// Wait for goroutines to start
 		time.Sleep(100 * time.Millisecond)
 
 		midGoroutines := runtime.NumGoroutine()
@@ -317,19 +284,15 @@ func TestContextAwareGoroutineManagement(t *testing.T) {
 			t.Error("No goroutines were created")
 		}
 
-		// Cancel context
 		cancel()
 
-		// Close the plugin to trigger cleanup
 		plugin.Close()
 
-		// Wait for cleanup
 		time.Sleep(500 * time.Millisecond)
 
 		finalGoroutines := runtime.NumGoroutine()
 
-		// Allow for some singleton background goroutines (caches, pools, etc.)
-		// These are shared across all instances and persist for the test duration
+		// Shared singleton goroutines (caches, pools) persist for the test run.
 		tolerance := 10
 		if finalGoroutines > initialGoroutines+tolerance {
 			t.Errorf("Goroutine leak detected: initial=%d, final=%d", initialGoroutines, finalGoroutines)
@@ -337,12 +300,10 @@ func TestContextAwareGoroutineManagement(t *testing.T) {
 	})
 
 	t.Run("NoGoroutineLeakOnMultipleInstances", func(t *testing.T) {
-		// Reset singletons to ensure clean state
 		resetResourceManagerForTesting()
 		ResetUniversalCacheManagerForTesting()
 		defer ResetUniversalCacheManagerForTesting()
 
-		// Create mock OIDC servers
 		mockServer1 := createMockOIDCServer()
 		defer mockServer1.Close()
 		mockServer2 := createMockOIDCServer()
@@ -361,7 +322,6 @@ func TestContextAwareGoroutineManagement(t *testing.T) {
 		var plugins []*TraefikOidc
 		var cancels []context.CancelFunc
 
-		// Create multiple instances
 		for i, config := range configs {
 			ctx, cancel := context.WithCancel(context.Background())
 			cancels = append(cancels, cancel)
@@ -373,27 +333,22 @@ func TestContextAwareGoroutineManagement(t *testing.T) {
 			plugins = append(plugins, plugin)
 		}
 
-		// Wait for all goroutines to start
 		time.Sleep(200 * time.Millisecond)
 
 		midGoroutines := runtime.NumGoroutine()
 
-		// Cancel all contexts
 		for _, cancel := range cancels {
 			cancel()
 		}
 
-		// Close all plugins
 		for _, plugin := range plugins {
 			plugin.Close()
 		}
 
-		// Wait for cleanup
 		time.Sleep(500 * time.Millisecond)
 
 		finalGoroutines := runtime.NumGoroutine()
 
-		// Check for leaks
 		tolerance := 5
 		if finalGoroutines > initialGoroutines+tolerance {
 			t.Errorf("Goroutine leak with multiple instances: initial=%d, mid=%d, final=%d",
@@ -402,13 +357,11 @@ func TestContextAwareGoroutineManagement(t *testing.T) {
 	})
 
 	t.Run("SingletonTasksAcrossInstances", func(t *testing.T) {
-		// Reset singletons to ensure clean state
-		ResetGlobalTaskRegistry() // Reset circuit breaker and task registry
+		ResetGlobalTaskRegistry()
 		resetResourceManagerForTesting()
 		ResetUniversalCacheManagerForTesting()
 		defer ResetUniversalCacheManagerForTesting()
 
-		// Create mock OIDC servers
 		mockServers := make([]*httptest.Server, 3)
 		for i := 0; i < 3; i++ {
 			mockServers[i] = createMockOIDCServer()
@@ -417,7 +370,6 @@ func TestContextAwareGoroutineManagement(t *testing.T) {
 
 		rm := GetResourceManager()
 
-		// Register singleton cleanup task
 		var cleanupCount int32
 		err := rm.RegisterBackgroundTask("singleton-cleanup", 100*time.Millisecond, func() {
 			atomic.AddInt32(&cleanupCount, 1)
@@ -427,10 +379,8 @@ func TestContextAwareGoroutineManagement(t *testing.T) {
 			t.Fatalf("Failed to register singleton task: %v", err)
 		}
 
-		// Start the task
 		rm.StartBackgroundTask("singleton-cleanup")
 
-		// Create multiple plugin instances
 		var plugins []*TraefikOidc
 		for i := 0; i < 3; i++ {
 			ctx := context.Background()
@@ -450,9 +400,7 @@ func TestContextAwareGoroutineManagement(t *testing.T) {
 			plugins = append(plugins, plugin)
 		}
 
-		// Wait for cleanup to run at least 2 times with adaptive timeout
-		// This handles race detector overhead which can slow goroutine scheduling significantly
-		// When running as part of full test suite, CPU contention is even higher, so use generous timeout
+		// Generous timeout: the race detector and full-suite CPU contention slow scheduling.
 		const minExpectedCount = 2
 		const maxExpectedCount = 5
 		timeout := time.After(5 * time.Second)
@@ -466,7 +414,6 @@ func TestContextAwareGoroutineManagement(t *testing.T) {
 			case <-ticker.C:
 				count = atomic.LoadInt32(&cleanupCount)
 				if count >= minExpectedCount {
-					// Success: reached minimum threshold
 					break waitLoop
 				}
 			case <-timeout:
@@ -476,12 +423,10 @@ func TestContextAwareGoroutineManagement(t *testing.T) {
 			}
 		}
 
-		// Verify count is within expected range (should be singleton, not running excessively)
 		if count > maxExpectedCount {
 			t.Errorf("Cleanup count too high: %d (expected max %d for singleton)", count, maxExpectedCount)
 		}
 
-		// Cleanup
 		for _, plugin := range plugins {
 			plugin.Close()
 		}
@@ -490,19 +435,17 @@ func TestContextAwareGoroutineManagement(t *testing.T) {
 	})
 }
 
-// TestResourcePooling tests resource pooling implementation
+// Resource pool limits and reuse.
 func TestResourcePooling(t *testing.T) {
 	t.Run("GoroutinePoolLimiting", func(t *testing.T) {
 		rm := GetResourceManager()
 
-		// Configure pool with max workers
 		pool := rm.GetGoroutinePool("test-pool", 5) // Max 5 workers
 
 		if pool == nil {
 			t.Fatal("Failed to get goroutine pool")
 		}
 
-		// Submit more tasks than pool size
 		var taskCount int32
 		var runningCount int32
 		maxRunning := int32(0)
@@ -512,7 +455,6 @@ func TestResourcePooling(t *testing.T) {
 				atomic.AddInt32(&taskCount, 1)
 				current := atomic.AddInt32(&runningCount, 1)
 
-				// Track max concurrent tasks
 				for {
 					oldMax := atomic.LoadInt32(&maxRunning)
 					if current <= oldMax || atomic.CompareAndSwapInt32(&maxRunning, oldMax, current) {
@@ -529,15 +471,12 @@ func TestResourcePooling(t *testing.T) {
 			}
 		}
 
-		// Wait for all tasks to complete
 		pool.Wait()
 
-		// Verify all tasks executed
 		if atomic.LoadInt32(&taskCount) != 20 {
 			t.Errorf("Expected 20 tasks to execute, got %d", taskCount)
 		}
 
-		// Verify concurrency was limited
 		if atomic.LoadInt32(&maxRunning) > 5 {
 			t.Errorf("Max concurrent tasks exceeded pool size: %d > 5", maxRunning)
 		}
@@ -547,7 +486,6 @@ func TestResourcePooling(t *testing.T) {
 		rm := GetResourceManager()
 		pool := rm.GetGoroutinePool("shutdown-pool", 3)
 
-		// Submit tasks
 		var completed int32
 		for i := 0; i < 10; i++ {
 			pool.Submit(func() {
@@ -556,7 +494,6 @@ func TestResourcePooling(t *testing.T) {
 			})
 		}
 
-		// Shutdown pool
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 
@@ -565,7 +502,6 @@ func TestResourcePooling(t *testing.T) {
 			t.Errorf("Pool shutdown failed: %v", err)
 		}
 
-		// Try to submit after shutdown - should fail
 		err = pool.Submit(func() {
 			t.Error("Task should not execute after shutdown")
 		})
@@ -578,7 +514,6 @@ func TestResourcePooling(t *testing.T) {
 	t.Run("ResourceReuse", func(t *testing.T) {
 		rm := GetResourceManager()
 
-		// Get same pool multiple times
 		pool1 := rm.GetGoroutinePool("reuse-pool", 3)
 		pool2 := rm.GetGoroutinePool("reuse-pool", 3)
 
@@ -586,7 +521,6 @@ func TestResourcePooling(t *testing.T) {
 			t.Error("Expected same pool instance for same key")
 		}
 
-		// Get HTTP client multiple times
 		client1 := rm.GetHTTPClient("reuse-client")
 		client2 := rm.GetHTTPClient("reuse-client")
 
@@ -596,10 +530,8 @@ func TestResourcePooling(t *testing.T) {
 	})
 }
 
-// TestBackwardCompatibility verifies the changes maintain backward compatibility
 func TestBackwardCompatibility(t *testing.T) {
 	t.Run("LegacyNewFunction", func(t *testing.T) {
-		// Test that the original New function still works
 		config := &Config{
 			ProviderURL:          "https://example.com",
 			ClientID:             "test-client",
@@ -618,7 +550,6 @@ func TestBackwardCompatibility(t *testing.T) {
 			t.Fatal("Handler should not be nil")
 		}
 
-		// Cleanup - cast to TraefikOidc if needed
 		if plugin, ok := handler.(*TraefikOidc); ok {
 			plugin.Close()
 		}
@@ -636,26 +567,22 @@ func TestBackwardCompatibility(t *testing.T) {
 
 		handler, _ := New(context.Background(), nil, config, "test")
 
-		// Test that the handler works
 		if handler == nil {
 			t.Error("Handler should not be nil")
 		}
 
-		// Cleanup - cast to TraefikOidc if needed
 		if plugin, ok := handler.(*TraefikOidc); ok {
 			plugin.Close()
 		}
 	})
 }
 
-// TestGoroutinePoolConditionVariable tests the condition variable-based Wait implementation
 func TestGoroutinePoolConditionVariable(t *testing.T) {
 	t.Run("WaitDoesNotBusyPoll", func(t *testing.T) {
-		// This test verifies that Wait() uses condition variable instead of busy-polling
+		// Wait blocks until the slow task finishes.
 		pool := NewGoroutinePool(2, nil)
 		defer pool.Shutdown(context.Background())
 
-		// Submit a slow task
 		var taskStarted, taskFinished int32
 		pool.Submit(func() {
 			atomic.StoreInt32(&taskStarted, 1)
@@ -663,25 +590,19 @@ func TestGoroutinePoolConditionVariable(t *testing.T) {
 			atomic.StoreInt32(&taskFinished, 1)
 		})
 
-		// Give task time to start
 		time.Sleep(10 * time.Millisecond)
 
-		// Measure CPU-time before Wait
 		startCPU := time.Now()
 
-		// Wait should block efficiently without consuming CPU
 		pool.Wait()
 
 		elapsed := time.Since(startCPU)
 
-		// Verify task completed
 		if atomic.LoadInt32(&taskFinished) != 1 {
 			t.Error("Task should have finished")
 		}
 
-		// Wait should have taken ~90ms (task was already running for ~10ms)
-		// If it was busy-polling, we would see much higher CPU usage
-		// This is a sanity check - the real proof is in profiling
+		// The task has run about 10ms, so Wait takes about 90ms.
 		if elapsed < 50*time.Millisecond {
 			t.Errorf("Wait returned too quickly: %v", elapsed)
 		}
@@ -691,12 +612,10 @@ func TestGoroutinePoolConditionVariable(t *testing.T) {
 		pool := NewGoroutinePool(2, nil)
 		defer pool.Shutdown(context.Background())
 
-		// Wait on empty pool should return immediately
 		start := time.Now()
 		pool.Wait()
 		elapsed := time.Since(start)
 
-		// Should return almost immediately
 		if elapsed > 10*time.Millisecond {
 			t.Errorf("Wait on empty pool took too long: %v", elapsed)
 		}
@@ -709,7 +628,6 @@ func TestGoroutinePoolConditionVariable(t *testing.T) {
 		var completed int32
 		const numTasks = 100
 
-		// Submit tasks concurrently
 		var wg sync.WaitGroup
 		for i := 0; i < numTasks; i++ {
 			wg.Add(1)
@@ -722,9 +640,8 @@ func TestGoroutinePoolConditionVariable(t *testing.T) {
 			}()
 		}
 
-		wg.Wait() // Wait for all submissions
+		wg.Wait() // wait for all submissions
 
-		// Wait for all tasks to complete
 		pool.Wait()
 
 		if atomic.LoadInt32(&completed) != numTasks {
@@ -740,7 +657,6 @@ func TestGoroutinePoolConditionVariable(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		})
 
-		// Should complete within timeout
 		success := pool.WaitWithTimeout(1 * time.Second)
 		if !success {
 			t.Error("WaitWithTimeout should have succeeded")
@@ -755,27 +671,24 @@ func TestGoroutinePoolConditionVariable(t *testing.T) {
 			time.Sleep(500 * time.Millisecond)
 		})
 
-		// Should timeout
 		success := pool.WaitWithTimeout(50 * time.Millisecond)
 		if success {
 			t.Error("WaitWithTimeout should have timed out")
 		}
 
-		// Wait for actual completion to avoid goroutine leak in test
 		pool.Wait()
 	})
 
 	t.Run("PendingTasksCounter", func(t *testing.T) {
-		// Use pool with larger buffer (maxWorkers=2, buffer=4)
+		// maxWorkers=2 gives a buffer of 4
 		pool := NewGoroutinePool(2, nil)
 		defer pool.Shutdown(context.Background())
 
-		// Initially no pending tasks
 		if pool.PendingTasks() != 0 {
 			t.Errorf("Expected 0 pending tasks, got %d", pool.PendingTasks())
 		}
 
-		// Block both workers with signals that tasks have started
+		// Block both workers.
 		blocker1 := make(chan struct{})
 		blocker2 := make(chan struct{})
 		started1 := make(chan struct{})
@@ -790,31 +703,25 @@ func TestGoroutinePoolConditionVariable(t *testing.T) {
 			<-blocker2
 		})
 
-		// Wait for both blocking tasks to actually start
 		<-started1
 		<-started2
 
-		// Submit 2 more tasks that will queue up (buffer can hold 4)
 		for i := 0; i < 2; i++ {
 			pool.Submit(func() {
 				time.Sleep(1 * time.Millisecond)
 			})
 		}
 
-		// Should have pending tasks (2 running + 2 queued = 4)
 		pending := pool.PendingTasks()
 		if pending != 4 {
 			t.Errorf("Expected 4 pending tasks, got %d", pending)
 		}
 
-		// Release blockers
 		close(blocker1)
 		close(blocker2)
 
-		// Wait for completion
 		pool.Wait()
 
-		// Should have no pending tasks
 		if pool.PendingTasks() != 0 {
 			t.Errorf("Expected 0 pending tasks after Wait, got %d", pool.PendingTasks())
 		}
@@ -824,12 +731,10 @@ func TestGoroutinePoolConditionVariable(t *testing.T) {
 		pool := NewGoroutinePool(2, nil)
 		defer pool.Shutdown(context.Background())
 
-		// Submit a slow task
 		pool.Submit(func() {
 			time.Sleep(100 * time.Millisecond)
 		})
 
-		// Multiple goroutines waiting
 		var waiters sync.WaitGroup
 		var waitCount int32
 		for i := 0; i < 5; i++ {
@@ -841,7 +746,6 @@ func TestGoroutinePoolConditionVariable(t *testing.T) {
 			}()
 		}
 
-		// All waiters should complete
 		waiters.Wait()
 
 		if atomic.LoadInt32(&waitCount) != 5 {
@@ -852,16 +756,13 @@ func TestGoroutinePoolConditionVariable(t *testing.T) {
 	t.Run("SubmitFailureDoesNotIncrementPending", func(t *testing.T) {
 		pool := NewGoroutinePool(1, nil)
 
-		// Shutdown the pool
 		pool.Shutdown(context.Background())
 
-		// Submit should fail
 		err := pool.Submit(func() {})
 		if err == nil {
 			t.Error("Submit should fail on shutdown pool")
 		}
 
-		// Pending tasks should still be 0
 		if pool.PendingTasks() != 0 {
 			t.Errorf("Pending tasks should be 0 after failed submit, got %d", pool.PendingTasks())
 		}
@@ -871,46 +772,41 @@ func TestGoroutinePoolConditionVariable(t *testing.T) {
 		pool := NewGoroutinePool(2, nil)
 		defer pool.Shutdown(context.Background())
 
-		// Submit a task that panics
+		// A panicking task must not stall Wait.
 		pool.Submit(func() {
 			panic("test panic")
 		})
 
-		// Submit a normal task
 		var normalCompleted int32
 		pool.Submit(func() {
 			atomic.StoreInt32(&normalCompleted, 1)
 		})
 
-		// Wait should still work (panic is recovered)
 		pool.Wait()
 
-		// Normal task should have completed
 		if atomic.LoadInt32(&normalCompleted) != 1 {
 			t.Error("Normal task should have completed despite panic in other task")
 		}
 
-		// Pending should be 0
 		if pool.PendingTasks() != 0 {
 			t.Errorf("Pending tasks should be 0 after Wait, got %d", pool.PendingTasks())
 		}
 	})
 }
 
-// BenchmarkGoroutinePoolWait benchmarks the Wait implementation
+// BenchmarkGoroutinePoolWait measures Wait.
 func BenchmarkGoroutinePoolWait(b *testing.B) {
 	pool := NewGoroutinePool(4, nil)
 	defer pool.Shutdown(context.Background())
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		// Submit a quick task
 		pool.Submit(func() {})
 		pool.Wait()
 	}
 }
 
-// BenchmarkGoroutinePoolHighThroughput benchmarks high throughput scenario
+// BenchmarkGoroutinePoolHighThroughput measures submit throughput.
 func BenchmarkGoroutinePoolHighThroughput(b *testing.B) {
 	pool := NewGoroutinePool(8, nil)
 	defer pool.Shutdown(context.Background())
@@ -919,7 +815,6 @@ func BenchmarkGoroutinePoolHighThroughput(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		for j := 0; j < 100; j++ {
 			pool.Submit(func() {
-				// Minimal work
 				_ = 1 + 1
 			})
 		}
@@ -927,7 +822,7 @@ func BenchmarkGoroutinePoolHighThroughput(b *testing.B) {
 	}
 }
 
-// Helper function to reset singleton for testing
+// resetResourceManagerForTesting replaces the singleton.
 func resetResourceManagerForTesting() {
 	resourceManagerMutex.Lock()
 	defer resourceManagerMutex.Unlock()

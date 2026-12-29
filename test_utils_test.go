@@ -6,18 +6,15 @@ import (
 	"testing"
 )
 
-// generateRandomString generates a random string of the specified length
-// This is used in tests to create unique identifiers
 func generateRandomString(length int) string {
 	bytes := make([]byte, length/2)
 	if _, err := rand.Read(bytes); err != nil {
-		// In tests, fallback to a predictable string if random fails
+		// Fall back to a fixed string if random fails.
 		return "random-string-fallback"
 	}
 	return hex.EncodeToString(bytes)
 }
 
-// Test createCaseInsensitiveStringMap function
 func TestCreateCaseInsensitiveStringMap(t *testing.T) {
 	tests := []struct {
 		expected map[string]struct{}
@@ -70,7 +67,6 @@ func TestCreateCaseInsensitiveStringMap(t *testing.T) {
 	}
 }
 
-// Test keysFromMap function
 func TestKeysFromMap(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -109,7 +105,7 @@ func TestKeysFromMap(t *testing.T) {
 				return
 			}
 
-			// Convert to map for comparison since order doesn't matter
+			// order does not matter
 			resultMap := make(map[string]bool)
 			for _, key := range result {
 				resultMap[key] = true
@@ -124,7 +120,6 @@ func TestKeysFromMap(t *testing.T) {
 	}
 }
 
-// Test TraefikOidc provider detection methods
 func TestTraefikOidcProviderDetection(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -178,7 +173,6 @@ func TestTraefikOidcProviderDetection(t *testing.T) {
 	}
 }
 
-// Test buildFullURL function
 func TestBuildFullURL(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -255,7 +249,6 @@ func TestBuildFullURL(t *testing.T) {
 	}
 }
 
-// Test validateURL function
 func TestValidateURL(t *testing.T) {
 	traefik := &TraefikOidc{
 		logger: NewLogger("debug"),
@@ -305,26 +298,23 @@ func TestValidateURL(t *testing.T) {
 	}
 }
 
-// Test TraefikOidc helper logging methods
 func TestTraefikOidcHelperMethods(t *testing.T) {
 	traefik := &TraefikOidc{
 		logger: NewLogger("debug"),
 	}
 
-	// Test safe logging methods (they just delegate to logger, but increase coverage)
 	traefik.safeLogDebug("test debug message")
 	traefik.safeLogDebugf("test debug with %s", "param")
 	traefik.safeLogError("test error message")
 	traefik.safeLogErrorf("test error with %s", "param")
 	traefik.safeLogInfo("test info message")
 
-	// These methods should not panic with nil logger either
+	// A nil logger must not panic.
 	traefikNilLogger := &TraefikOidc{}
 	traefikNilLogger.safeLogDebug("test with nil logger")
 	traefikNilLogger.safeLogInfo("test info with nil logger")
 }
 
-// Test CreateDefaultHTTPClient function
 func TestCreateDefaultHTTPClient(t *testing.T) {
 	client := CreateDefaultHTTPClient()
 
@@ -336,7 +326,6 @@ func TestCreateDefaultHTTPClient(t *testing.T) {
 		t.Error("Expected non-zero timeout")
 	}
 
-	// Verify it has some reasonable timeout
 	expectedTimeout := 30000000000 // 30 seconds in nanoseconds
 	if client.Timeout.Nanoseconds() != int64(expectedTimeout) {
 		t.Logf("Client timeout: %v (expected 30s, but this may vary)", client.Timeout)

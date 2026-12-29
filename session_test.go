@@ -18,11 +18,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// ============================================================================
-// SESSION TEST FRAMEWORK
-// ============================================================================
-
-// SessionTestCase represents a comprehensive session test scenario
 type SessionTestCase struct {
 	setup       func(*SessionTestFramework)
 	execute     func(*SessionTestFramework) error
@@ -37,7 +32,6 @@ type SessionTestCase struct {
 	concurrent  bool
 }
 
-// SessionTestFramework provides shared test infrastructure for session tests
 type SessionTestFramework struct {
 	t            *testing.T
 	mockProvider *httptest.Server
@@ -51,7 +45,6 @@ type SessionTestFramework struct {
 	mu           sync.RWMutex
 }
 
-// SessionTestMetrics tracks test performance metrics
 type SessionTestMetrics struct {
 	SessionsCreated   int64
 	SessionsDestroyed int64
@@ -63,7 +56,6 @@ type SessionTestMetrics struct {
 	Duration          time.Duration
 }
 
-// SessionTestConfig holds test configuration
 type SessionTestConfig struct {
 	CookieDomain      string
 	EncryptionKey     string
@@ -74,7 +66,6 @@ type SessionTestConfig struct {
 	EnableCompression bool
 }
 
-// NewSessionTestFramework creates a new test framework instance
 func NewSessionTestFramework(t *testing.T) *SessionTestFramework {
 	framework := &SessionTestFramework{
 		t:            t,
@@ -95,19 +86,15 @@ func NewSessionTestFramework(t *testing.T) *SessionTestFramework {
 		},
 	}
 
-	// Setup mock OIDC provider
 	framework.setupMockProvider()
 
 	return framework
 }
 
-// generateTestKey generates a test encryption key
 func generateTestKey() string {
-	// 48 bytes = 384 bits for testing
 	return "0123456789abcdef0123456789abcdef0123456789abcdef"
 }
 
-// setupMockProvider sets up a mock OIDC provider for testing
 func (f *SessionTestFramework) setupMockProvider() {
 	f.mockProvider = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -141,11 +128,9 @@ func (f *SessionTestFramework) setupMockProvider() {
 	f.cleanupFuncs = append(f.cleanupFuncs, f.mockProvider.Close)
 }
 
-// generateTestToken generates a test token
 func (f *SessionTestFramework) generateTestToken(tokenType string, expiresIn int) string {
 	atomic.AddInt64(&f.metrics.TokensGenerated, 1)
 
-	// Create a realistic JWT-like token for testing
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
 
 	claims := map[string]interface{}{
@@ -160,14 +145,12 @@ func (f *SessionTestFramework) generateTestToken(tokenType string, expiresIn int
 	claimsJSON, _ := json.Marshal(claims)
 	payload := base64.RawURLEncoding.EncodeToString(claimsJSON)
 
-	// Generate a fake signature
 	signature := make([]byte, 64)
 	rand.Read(signature)
 	sig := base64.RawURLEncoding.EncodeToString(signature)
 
 	token := fmt.Sprintf("%s.%s.%s", header, payload, sig)
 
-	// Thread-safe write to map
 	f.mu.Lock()
 	f.testTokens[tokenType] = token
 	f.mu.Unlock()
@@ -175,23 +158,19 @@ func (f *SessionTestFramework) generateTestToken(tokenType string, expiresIn int
 	return token
 }
 
-// generateLargeToken generates a token of specified size for testing chunking
 func (f *SessionTestFramework) generateLargeToken(size int) string {
 	atomic.AddInt64(&f.metrics.TokensGenerated, 1)
 
-	// Create base JWT structure
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
 
-	// Calculate how much padding we need in claims
-	baseSize := len(header) + 2                          // for the dots
-	signatureSize := 86                                  // approximate base64 encoded signature size
+	baseSize := len(header) + 2
+	signatureSize := 86                                  // approximate encoded signature size
 	paddingSize := size - baseSize - signatureSize - 100 // leave room for other claims
 
 	if paddingSize < 0 {
 		paddingSize = 0
 	}
 
-	// Create large padding data
 	padding := make([]byte, paddingSize)
 	for i := range padding {
 		padding[i] = byte('A' + (i % 26))
@@ -209,7 +188,6 @@ func (f *SessionTestFramework) generateLargeToken(size int) string {
 	claimsJSON, _ := json.Marshal(claims)
 	payload := base64.RawURLEncoding.EncodeToString(claimsJSON)
 
-	// Generate signature
 	signature := make([]byte, 64)
 	rand.Read(signature)
 	sig := base64.RawURLEncoding.EncodeToString(signature)
@@ -217,18 +195,13 @@ func (f *SessionTestFramework) generateLargeToken(size int) string {
 	return fmt.Sprintf("%s.%s.%s", header, payload, sig)
 }
 
-// Cleanup performs framework cleanup
 func (f *SessionTestFramework) Cleanup() {
 	for _, cleanup := range f.cleanupFuncs {
 		cleanup()
 	}
 }
 
-// ============================================================================
-// SESSION CHUNK MANAGER TESTS
-// ============================================================================
-
-// Helper function to create a mock HTTP request for session creation
+// createMockRequest is a minimal request for store.New.
 func createMockRequest() *http.Request {
 	req := httptest.NewRequest("GET", "http://example.com", nil)
 	return req
@@ -247,7 +220,6 @@ func TestNewSessionChunkManager(t *testing.T) {
 }
 
 func TestNewSessionChunkManagerDefaultLimit(t *testing.T) {
-	// Test with 0 maxChunks (should use default)
 	manager := NewSessionChunkManager(0)
 
 	if manager.maxChunks != 20 {
@@ -256,7 +228,6 @@ func TestNewSessionChunkManagerDefaultLimit(t *testing.T) {
 }
 
 func TestNewSessionChunkManagerNegativeLimit(t *testing.T) {
-	// Test with negative maxChunks (should use default)
 	manager := NewSessionChunkManager(-5)
 
 	if manager.maxChunks != 20 {
@@ -270,14 +241,12 @@ func TestCleanupChunksWithoutWriter(t *testing.T) {
 	chunks := make(map[int]*sessions.Session)
 	store := sessions.NewCookieStore([]byte("test-secret"))
 
-	// Add some chunks
 	for i := 0; i < 5; i++ {
 		session, _ := store.New(createMockRequest(), "chunk")
 		session.Values["token_chunk"] = "chunk-data"
 		chunks[i] = session
 	}
 
-	// Cleanup without writer (should just clear map)
 	manager.CleanupChunks(chunks, nil)
 
 	if len(chunks) != 0 {
@@ -291,7 +260,6 @@ func TestCleanupChunksWithWriter(t *testing.T) {
 	chunks := make(map[int]*sessions.Session)
 	store := sessions.NewCookieStore([]byte("test-secret"))
 
-	// Add some chunks
 	for i := 0; i < 3; i++ {
 		session, _ := store.New(createMockRequest(), "chunk")
 		session.Values["token_chunk"] = "chunk-data"
@@ -299,11 +267,9 @@ func TestCleanupChunksWithWriter(t *testing.T) {
 		chunks[i] = session
 	}
 
-	// Create response writer
 	w := httptest.NewRecorder()
 
-	// Note: We can't fully test the Save behavior without a proper HTTP request
-	// but we can verify the cleanup clears the map
+	// Without a real request Save cannot be checked, only that the map is cleared.
 	manager.CleanupChunks(chunks, w)
 
 	if len(chunks) != 0 {
@@ -320,7 +286,6 @@ func TestCleanupChunksNilSession(t *testing.T) {
 
 	w := httptest.NewRecorder()
 
-	// Should handle nil sessions gracefully
 	manager.CleanupChunks(chunks, w)
 
 	if len(chunks) != 0 {
@@ -333,7 +298,6 @@ func TestCleanupChunksEmptyMap(t *testing.T) {
 
 	chunks := make(map[int]*sessions.Session)
 
-	// Should handle empty map gracefully
 	manager.CleanupChunks(chunks, nil)
 
 	if len(chunks) != 0 {
@@ -347,7 +311,6 @@ func TestValidateAndCleanChunksWithinLimit(t *testing.T) {
 	chunks := make(map[int]*sessions.Session)
 	store := sessions.NewCookieStore([]byte("test-secret"))
 
-	// Add chunks within limit
 	for i := 0; i < 5; i++ {
 		session, _ := store.New(createMockRequest(), "chunk")
 		chunks[i] = session
@@ -370,7 +333,6 @@ func TestValidateAndCleanChunksExceedLimit(t *testing.T) {
 	chunks := make(map[int]*sessions.Session)
 	store := sessions.NewCookieStore([]byte("test-secret"))
 
-	// Add more chunks than limit
 	for i := 0; i < 10; i++ {
 		session, _ := store.New(createMockRequest(), "chunk")
 		chunks[i] = session
@@ -393,7 +355,6 @@ func TestValidateAndCleanChunksAtLimit(t *testing.T) {
 	chunks := make(map[int]*sessions.Session)
 	store := sessions.NewCookieStore([]byte("test-secret"))
 
-	// Add chunks exactly at limit
 	for i := 0; i < 5; i++ {
 		session, _ := store.New(createMockRequest(), "chunk")
 		chunks[i] = session
@@ -470,17 +431,15 @@ func TestSafeSetChunkExceedingLimit(t *testing.T) {
 	chunks := make(map[int]*sessions.Session)
 	store := sessions.NewCookieStore([]byte("test-secret"))
 
-	// Fill up to limit
 	for i := 0; i < 5; i++ {
 		session, _ := store.New(createMockRequest(), "chunk")
 		chunks[i] = session
 	}
 
-	// Try to add a new chunk at new index (should fail)
 	session, _ := store.New(createMockRequest(), "chunk")
 	result := manager.SafeSetChunk(chunks, 2, session)
 
-	// This should succeed because index 2 already exists
+	// Index 2 exists, so it succeeds.
 	if !result {
 		t.Error("Expected SafeSetChunk to succeed for existing index")
 	}
@@ -495,10 +454,8 @@ func TestSafeSetChunkReplaceExisting(t *testing.T) {
 	session1, _ := store.New(createMockRequest(), "chunk1")
 	session2, _ := store.New(createMockRequest(), "chunk2")
 
-	// Set initial session
 	manager.SafeSetChunk(chunks, 3, session1)
 
-	// Replace with new session
 	result := manager.SafeSetChunk(chunks, 3, session2)
 
 	if !result {
@@ -516,7 +473,6 @@ func TestGetChunkCount(t *testing.T) {
 	chunks := make(map[int]*sessions.Session)
 	store := sessions.NewCookieStore([]byte("test-secret"))
 
-	// Add some chunks
 	for i := 0; i < 7; i++ {
 		session, _ := store.New(createMockRequest(), "chunk")
 		chunks[i] = session
@@ -547,7 +503,6 @@ func TestCompactChunksNoGaps(t *testing.T) {
 	chunks := make(map[int]*sessions.Session)
 	store := sessions.NewCookieStore([]byte("test-secret"))
 
-	// Add sequential chunks
 	for i := 0; i < 5; i++ {
 		session, _ := store.New(createMockRequest(), "chunk")
 		session.Values["index"] = i
@@ -560,7 +515,6 @@ func TestCompactChunksNoGaps(t *testing.T) {
 		t.Errorf("Expected 5 compacted chunks, got %d", len(compacted))
 	}
 
-	// Verify order
 	for i := 0; i < 5; i++ {
 		if compacted[i] == nil {
 			t.Errorf("Expected chunk at index %d", i)
@@ -574,7 +528,6 @@ func TestCompactChunksWithGaps(t *testing.T) {
 	chunks := make(map[int]*sessions.Session)
 	store := sessions.NewCookieStore([]byte("test-secret"))
 
-	// Add chunks with gaps
 	indices := []int{0, 2, 5, 7}
 	for _, idx := range indices {
 		session, _ := store.New(createMockRequest(), "chunk")
@@ -588,7 +541,6 @@ func TestCompactChunksWithGaps(t *testing.T) {
 		t.Errorf("Expected 4 compacted chunks, got %d", len(compacted))
 	}
 
-	// Verify chunks are reindexed sequentially
 	for i := 0; i < 4; i++ {
 		if compacted[i] == nil {
 			t.Errorf("Expected chunk at compacted index %d", i)
@@ -602,7 +554,6 @@ func TestCompactChunksWithNilEntries(t *testing.T) {
 	chunks := make(map[int]*sessions.Session)
 	store := sessions.NewCookieStore([]byte("test-secret"))
 
-	// Add chunks and nil entries
 	session1, _ := store.New(createMockRequest(), "chunk1")
 	session2, _ := store.New(createMockRequest(), "chunk2")
 	session3, _ := store.New(createMockRequest(), "chunk3")
@@ -619,7 +570,6 @@ func TestCompactChunksWithNilEntries(t *testing.T) {
 		t.Errorf("Expected 3 compacted chunks (nil entries removed), got %d", len(compacted))
 	}
 
-	// Verify non-nil chunks are compacted
 	for i := 0; i < 3; i++ {
 		if compacted[i] == nil {
 			t.Errorf("Expected non-nil chunk at compacted index %d", i)
@@ -647,7 +597,6 @@ func TestSessionChunkManagerConcurrentOperations(t *testing.T) {
 
 	var wg sync.WaitGroup
 
-	// Concurrent SafeSetChunk
 	for i := 0; i < 20; i++ {
 		wg.Add(1)
 		go func(index int) {
@@ -657,7 +606,6 @@ func TestSessionChunkManagerConcurrentOperations(t *testing.T) {
 		}(i)
 	}
 
-	// Concurrent GetChunkCount
 	for i := 0; i < 10; i++ {
 		wg.Add(1)
 		go func() {
@@ -666,7 +614,6 @@ func TestSessionChunkManagerConcurrentOperations(t *testing.T) {
 		}()
 	}
 
-	// Concurrent ValidateAndCleanChunks (reads)
 	for i := 0; i < 5; i++ {
 		wg.Add(1)
 		go func() {
@@ -677,7 +624,6 @@ func TestSessionChunkManagerConcurrentOperations(t *testing.T) {
 
 	wg.Wait()
 
-	// Verify manager is still functional
 	count := manager.GetChunkCount(chunks)
 	if count < 0 || count > 50 {
 		t.Errorf("Unexpected chunk count after concurrent operations: %d", count)
@@ -690,7 +636,6 @@ func TestSessionChunkManagerLargeChunkCount(t *testing.T) {
 	chunks := make(map[int]*sessions.Session)
 	store := sessions.NewCookieStore([]byte("test-secret"))
 
-	// Add many chunks
 	for i := 0; i < 500; i++ {
 		session, _ := store.New(createMockRequest(), "chunk")
 		chunks[i] = session
@@ -741,11 +686,6 @@ func TestSessionChunkManagerBoundaryConditions(t *testing.T) {
 	}
 }
 
-// ============================================================================
-// SESSION HELPER TESTS
-// ============================================================================
-
-// TestSetCodeVerifier_NoChange tests the branch where the code verifier value doesn't change
 func TestSetCodeVerifier_NoChange(t *testing.T) {
 	logger := NewLogger("debug")
 	sm, err := NewSessionManager("0123456789abcdef0123456789abcdef0123456789abcdef", false, "", "", 0, logger)
@@ -761,7 +701,6 @@ func TestSetCodeVerifier_NoChange(t *testing.T) {
 	}
 	defer session.ReturnToPool()
 
-	// Set initial code verifier
 	initialVerifier := "test-code-verifier-12345"
 	session.SetCodeVerifier(initialVerifier)
 
@@ -769,24 +708,19 @@ func TestSetCodeVerifier_NoChange(t *testing.T) {
 		t.Error("Session should be dirty after first SetCodeVerifier")
 	}
 
-	// Mark clean to test the no-change branch
 	session.dirty = false
 
-	// Set the same code verifier again - this should hit the uncovered branch
 	session.SetCodeVerifier(initialVerifier)
 
-	// Verify that dirty flag remains false (no change occurred)
 	if session.IsDirty() {
 		t.Error("Session should not be dirty when setting same code verifier value")
 	}
 
-	// Verify the code verifier value is still correct
 	if got := session.GetCodeVerifier(); got != initialVerifier {
 		t.Errorf("Expected code verifier %q, got %q", initialVerifier, got)
 	}
 }
 
-// TestClearTokenChunks_EmptyChunks tests the branch where the chunks map is empty
 func TestClearTokenChunks_EmptyChunks(t *testing.T) {
 	logger := NewLogger("debug")
 	sm, err := NewSessionManager("0123456789abcdef0123456789abcdef0123456789abcdef", false, "", "", 0, logger)
@@ -802,29 +736,22 @@ func TestClearTokenChunks_EmptyChunks(t *testing.T) {
 	}
 	defer session.ReturnToPool()
 
-	// Test with empty chunks map - this should hit the uncovered branch where the loop body doesn't execute
 	emptyChunks := make(map[int]*sessions.Session)
 
-	// This should not panic and should handle empty map gracefully
 	session.clearTokenChunks(req, emptyChunks)
 
-	// Verify that no errors occurred and the session is still valid
 	if session == nil {
 		t.Fatal("Session should still be valid after clearing empty chunks")
 	}
 
-	// Additional test: clear already-empty chunk maps in the session
 	session.clearTokenChunks(req, session.accessTokenChunks)
 	session.clearTokenChunks(req, session.refreshTokenChunks)
 	session.clearTokenChunks(req, session.idTokenChunks)
 
-	// Verify session is still valid
 	if session.GetAuthenticated() {
-		// This is fine - session can be authenticated even with no chunks
 	}
 }
 
-// TestClearTokenChunks_WithSessions tests the branch where the chunks map contains actual sessions
 func TestClearTokenChunks_WithSessions(t *testing.T) {
 	logger := NewLogger("debug")
 	sm, err := NewSessionManager("0123456789abcdef0123456789abcdef0123456789abcdef", false, "", "", 0, logger)
@@ -840,22 +767,18 @@ func TestClearTokenChunks_WithSessions(t *testing.T) {
 	}
 	defer session.ReturnToPool()
 
-	// Create chunks map with actual sessions
 	chunksWithSessions := make(map[int]*sessions.Session)
 
-	// Create a few test sessions and add them to the chunks map
 	for i := 0; i < 3; i++ {
 		chunkSession, err := sm.store.Get(req, fmt.Sprintf("test_chunk_%d", i))
 		if err != nil {
 			t.Fatalf("Failed to create test chunk session: %v", err)
 		}
-		// Add some test data to the session
 		chunkSession.Values["test_data"] = fmt.Sprintf("chunk_%d_data", i)
 		chunkSession.Values["chunk_index"] = i
 		chunksWithSessions[i] = chunkSession
 	}
 
-	// Verify chunks have data before clearing
 	if len(chunksWithSessions) != 3 {
 		t.Errorf("Expected 3 chunks, got %d", len(chunksWithSessions))
 	}
@@ -866,26 +789,19 @@ func TestClearTokenChunks_WithSessions(t *testing.T) {
 		}
 	}
 
-	// Call clearTokenChunks - this should hit the loop body and clear all sessions
 	session.clearTokenChunks(req, chunksWithSessions)
 
-	// Verify that the sessions were cleared
 	for i, chunkSession := range chunksWithSessions {
 		if len(chunkSession.Values) != 0 {
 			t.Errorf("Chunk %d should have no values after clearing, but has %d values", i, len(chunkSession.Values))
 		}
-		// Verify MaxAge was set to -1 (expired)
 		if chunkSession.Options.MaxAge != -1 {
 			t.Errorf("Chunk %d should have MaxAge=-1 (expired), but has MaxAge=%d", i, chunkSession.Options.MaxAge)
 		}
 	}
 }
 
-// ============================================================================
-// SESSION POOL AND MEMORY TESTS
-// ============================================================================
-
-// TestSessionPoolMemoryLeak tests that session objects are properly returned to the pool
+// Sessions return to the pool.
 func TestSessionPoolMemoryLeak(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeLeakDetection) {
@@ -936,7 +852,6 @@ func TestSessionPoolMemoryLeak(t *testing.T) {
 		},
 	}
 
-	// Custom test execution since we need to test memory behavior
 	for _, test := range tests {
 		t.Run(test.Name, func(t *testing.T) {
 			if test.Setup != nil {
@@ -993,7 +908,7 @@ func TestSessionPoolMemoryLeak(t *testing.T) {
 	_ = edgeGen
 }
 
-// TestSessionErrorHandling tests comprehensive error scenarios using table-driven tests
+// Error scenarios for session handling.
 func TestSessionErrorHandling(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeQuick) {
@@ -1003,7 +918,6 @@ func TestSessionErrorHandling(t *testing.T) {
 	edgeGen := NewEdgeCaseGenerator()
 	runner := NewTestSuiteRunner()
 
-	// Generate edge case strings for cookie values
 	edgeCases := edgeGen.GenerateStringEdgeCases()
 
 	tests := []TableTestCase{
@@ -1027,14 +941,13 @@ func TestSessionErrorHandling(t *testing.T) {
 		},
 	}
 
-	// Add edge cases dynamically
 	for i, edgeCase := range edgeCases {
-		if len(edgeCase) > 0 && !strings.ContainsAny(edgeCase, "\x00\x01\x02") { // Skip binary data for cookie tests
+		if len(edgeCase) > 0 && !strings.ContainsAny(edgeCase, "\x00\x01\x02") { // skip binary data in cookie values
 			tests = append(tests, TableTestCase{
 				Name:        fmt.Sprintf("Edge case %d", i),
 				Description: fmt.Sprintf("Test edge case string: %q", edgeCase[:minInt(20, len(edgeCase))]),
 				Input:       edgeCase,
-				Expected:    "", // Most edge cases should be handled gracefully
+				Expected:    "", // handled gracefully
 			})
 		}
 	}
@@ -1065,7 +978,6 @@ func TestSessionErrorHandling(t *testing.T) {
 					t.Errorf("Unexpected error message: %v", err)
 				}
 			} else {
-				// For empty expected, we allow either success or specific failures
 				if err != nil {
 					t.Logf("Got expected error for edge case: %v", err)
 				}
@@ -1076,7 +988,7 @@ func TestSessionErrorHandling(t *testing.T) {
 	_ = runner
 }
 
-// TestSessionClearAlwaysReturnsToPool tests that sessions are always returned to pool even on errors
+// Sessions return to the pool even when Clear fails.
 func TestSessionClearAlwaysReturnsToPool(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeQuick) {
@@ -1101,7 +1013,6 @@ func TestSessionClearAlwaysReturnsToPool(t *testing.T) {
 					return fmt.Errorf("failed to create session manager: %w", err)
 				}
 
-				// Ensure proper cleanup by calling Shutdown
 				defer func() {
 					if shutdownErr := sm.Shutdown(); shutdownErr != nil {
 						logger.Errorf("Failed to shutdown SessionManager: %v", shutdownErr)
@@ -1119,7 +1030,7 @@ func TestSessionClearAlwaysReturnsToPool(t *testing.T) {
 				w := httptest.NewRecorder()
 				clearErr := session.Clear(req, w)
 
-				// We expect an error due to the X-Test-Error header, but the session should still be returned
+				// The X-Test-Error header forces an error; the session is still returned.
 				if clearErr == nil {
 					return fmt.Errorf("expected error from Clear with X-Test-Error header")
 				}
@@ -1131,7 +1042,6 @@ func TestSessionClearAlwaysReturnsToPool(t *testing.T) {
 
 	runner.RunMemoryLeakTests(t, memoryTests)
 
-	// Additional verification test
 	t.Run("Verify pool still works after errors", func(t *testing.T) {
 		logger := NewLogger("debug")
 		sm, err := NewSessionManager("0123456789abcdef0123456789abcdef0123456789abcdef", false, "", "", 0, logger)
@@ -1139,7 +1049,6 @@ func TestSessionClearAlwaysReturnsToPool(t *testing.T) {
 			t.Fatalf("Failed to create session manager: %v", err)
 		}
 
-		// Ensure proper cleanup
 		defer func() {
 			if shutdownErr := sm.Shutdown(); shutdownErr != nil {
 				t.Errorf("Failed to shutdown SessionManager: %v", shutdownErr)
@@ -1157,7 +1066,7 @@ func TestSessionClearAlwaysReturnsToPool(t *testing.T) {
 	})
 }
 
-// TestSessionObjectTracking tests session object tracking and pool behavior
+// Pool behavior with a session in a bad state.
 func TestSessionObjectTracking(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeQuick) {
@@ -1224,7 +1133,7 @@ func TestSessionObjectTracking(t *testing.T) {
 					t.Fatalf("GetSession failed: %v", err)
 				}
 
-				session.mainSession = nil // Deliberately cause bad state
+				session.mainSession = nil // force a bad state
 				session.ReturnToPool()
 			}
 
@@ -1237,11 +1146,7 @@ func TestSessionObjectTracking(t *testing.T) {
 	_ = runner
 }
 
-// ============================================================================
-// TOKEN COMPRESSION AND CHUNKING TESTS
-// ============================================================================
-
-// TestTokenCompressionIntegrity tests token compression using comprehensive test cases
+// Token compression round-trips and rejects what it cannot compress.
 func TestTokenCompressionIntegrity(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeExtended) {
@@ -1252,7 +1157,6 @@ func TestTokenCompressionIntegrity(t *testing.T) {
 	edgeGen := NewEdgeCaseGenerator()
 	runner := NewTestSuiteRunner()
 
-	// Create comprehensive test cases using edge case generator and test tokens
 	testCases := []TableTestCase{
 		{
 			Name:     "Valid JWT Small",
@@ -1296,7 +1200,6 @@ func TestTokenCompressionIntegrity(t *testing.T) {
 		},
 	}
 
-	// Add string edge cases as additional test inputs
 	stringEdgeCases := edgeGen.GenerateStringEdgeCases()
 	for i, edgeCase := range stringEdgeCases {
 		if len(edgeCase) > 0 && len(edgeCase) < 1000 { // Reasonable size for testing
@@ -1316,21 +1219,18 @@ func TestTokenCompressionIntegrity(t *testing.T) {
 			compressed := compressToken(token)
 
 			if !expectValid {
-				// For invalid tokens, compression should return original
 				if compressed != token {
 					t.Errorf("Expected compression to return original for invalid token, got different result")
 				}
 				return
 			}
 
-			// For valid tokens, test round-trip integrity
 			decompressed := decompressToken(compressed)
 			if decompressed != token {
 				t.Errorf("Token integrity lost: original=%q, compressed=%q, decompressed=%q",
 					token, compressed, decompressed)
 			}
 
-			// Test that decompression is idempotent
 			decompressed2 := decompressToken(decompressed)
 			if decompressed2 != token {
 				t.Errorf("Decompression not idempotent: %q != %q", decompressed2, token)
@@ -1341,7 +1241,6 @@ func TestTokenCompressionIntegrity(t *testing.T) {
 	_ = runner
 }
 
-// TestTokenCompressionCorruptionDetection tests corruption detection using table-driven approach
 func TestTokenCompressionCorruptionDetection(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeExtended) {
@@ -1386,7 +1285,6 @@ func TestTokenCompressionCorruptionDetection(t *testing.T) {
 		})
 	}
 
-	// Test that valid compression still works
 	t.Run("Valid compression verification", func(t *testing.T) {
 		validJWT := testTokens.GetValidTokenSet().AccessToken
 		compressed := compressToken(validJWT)
@@ -1399,7 +1297,6 @@ func TestTokenCompressionCorruptionDetection(t *testing.T) {
 	_ = runner
 }
 
-// TestTokenChunkingIntegrity tests token chunking using comprehensive test patterns
 func TestTokenChunkingIntegrity(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeExtended) {
@@ -1458,7 +1355,6 @@ func TestTokenChunkingIntegrity(t *testing.T) {
 				expectChunked bool
 			})
 
-			// Create token based on expectation
 			var token string
 			if params.expectChunked {
 				token = testTokens.CreateIncompressibleToken(params.size)
@@ -1472,18 +1368,14 @@ func TestTokenChunkingIntegrity(t *testing.T) {
 				t.Fatalf("Failed to get session: %v", err)
 			}
 
-			// Store the token
 			session.SetAccessToken(token)
 
-			// Retrieve the token
 			retrievedToken := session.GetAccessToken()
 
-			// Verify integrity
 			if retrievedToken != token {
 				t.Errorf("Token integrity lost:\nOriginal:  %q\nRetrieved: %q", token, retrievedToken)
 			}
 
-			// Check if chunking occurred as expected
 			hasChunks := len(session.accessTokenChunks) > 0
 			if params.expectChunked != hasChunks {
 				t.Errorf("Chunking expectation mismatch: expected chunked=%v, has chunks=%v",
@@ -1498,7 +1390,6 @@ func TestTokenChunkingIntegrity(t *testing.T) {
 	_ = runner
 }
 
-// TestTokenChunkingCorruptionResistance tests chunking corruption resistance using table patterns
 func TestTokenChunkingCorruptionResistance(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeExtended) {
@@ -1508,7 +1399,6 @@ func TestTokenChunkingCorruptionResistance(t *testing.T) {
 	testTokens := NewTestTokens()
 	runner := NewTestSuiteRunner()
 
-	// Define corruption scenarios as test cases
 	corruptionTests := []TableTestCase{
 		{
 			Name:        "Missing chunk in sequence",
@@ -1535,7 +1425,7 @@ func TestTokenChunkingCorruptionResistance(t *testing.T) {
 			Description: "Test handling when chunk contains wrong data type",
 			Input: func(chunks map[int]*sessions.Session) {
 				if chunk, exists := chunks[0]; exists {
-					chunk.Values["token_chunk"] = 123 // Should be string
+					chunk.Values["token_chunk"] = 123 // wrong type
 				}
 			},
 			Expected: true,
@@ -1560,7 +1450,6 @@ func TestTokenChunkingCorruptionResistance(t *testing.T) {
 				t.Fatalf("Failed to create session manager: %v", err)
 			}
 
-			// Create a large token that will be chunked
 			largeToken := testTokens.CreateIncompressibleToken(8000)
 
 			req := httptest.NewRequest("GET", "http://example.com/foo", nil)
@@ -1569,17 +1458,14 @@ func TestTokenChunkingCorruptionResistance(t *testing.T) {
 				t.Fatalf("Failed to get session: %v", err)
 			}
 
-			// Store the token (this should create chunks)
 			session.SetAccessToken(largeToken)
 			if len(session.accessTokenChunks) == 0 {
 				t.Skip("Token was not chunked, skipping corruption test")
 			}
 
-			// Apply corruption using the test input function
 			corruptFunc := test.Input.(func(map[int]*sessions.Session))
 			corruptFunc(session.accessTokenChunks)
 
-			// Try to retrieve the token
 			retrievedToken := session.GetAccessToken()
 
 			expectEmpty := test.Expected.(bool)
@@ -1630,7 +1516,6 @@ func TestTokenSizeLimits(t *testing.T) {
 		},
 	}
 
-	// Add integer edge cases for token sizes
 	intEdgeCases := edgeGen.GenerateIntegerEdgeCases()
 	for _, size := range intEdgeCases {
 		if size > 0 && size < 100000 {
@@ -1667,10 +1552,8 @@ func TestTokenSizeLimits(t *testing.T) {
 				token = testTokens.CreateIncompressibleToken(tokenSize)
 			}
 
-			// Store the token
 			session.SetAccessToken(token)
 
-			// Try to retrieve it
 			retrievedToken := session.GetAccessToken()
 
 			if expectStored {
@@ -1688,7 +1571,6 @@ func TestTokenSizeLimits(t *testing.T) {
 	_ = runner
 }
 
-// TestConcurrentTokenOperations tests thread safety using structured test patterns
 func TestConcurrentTokenOperations(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeConcurrencyStress) {
@@ -1698,13 +1580,12 @@ func TestConcurrentTokenOperations(t *testing.T) {
 	testTokens := NewTestTokens()
 	runner := NewTestSuiteRunner()
 
-	// Test concurrent operations using memory leak test pattern
 	memoryTests := []MemoryLeakTestCase{
 		{
 			Name:               "Concurrent token operations",
 			Description:        "Test thread safety of concurrent token operations",
 			Iterations:         50,
-			MaxGoroutineGrowth: 5, // Allow some growth for goroutines
+			MaxGoroutineGrowth: 5, // allow some goroutine growth
 			MaxMemoryGrowthMB:  10.0,
 			GCBetweenRuns:      true,
 			Timeout:            60 * time.Second,
@@ -1731,30 +1612,25 @@ func TestConcurrentTokenOperations(t *testing.T) {
 						defer func() { done <- true }()
 
 						for j := 0; j < numOperations; j++ {
-							// Create unique tokens for each goroutine/operation
 							accessToken := testTokens.CreateUniqueValidJWT(fmt.Sprintf("%d_%d", id, j))
 							refreshToken := fmt.Sprintf("refresh_token_%d_%d", id, j)
 
-							// Concurrent operations
 							session.SetAccessToken(accessToken)
 							session.SetRefreshToken(refreshToken)
 
 							retrievedAccess := session.GetAccessToken()
 							retrievedRefresh := session.GetRefreshToken()
 
-							// Verify tokens are still valid (should be one of the tokens set by any goroutine)
+							// Concurrent writes: any stored token may win, so only its format is
+							// checked.
 							if retrievedAccess != "" && strings.Count(retrievedAccess, ".") != 2 {
-								// Note: In concurrent access, we can't guarantee exact token match
-								// but we can verify format is still valid
 							}
 							if retrievedRefresh != "" && len(retrievedRefresh) < 10 {
-								// Verify minimum reasonable length
 							}
 						}
 					}(i)
 				}
 
-				// Wait for all goroutines to complete
 				for i := 0; i < numGoroutines; i++ {
 					<-done
 				}
@@ -1769,7 +1645,6 @@ func TestConcurrentTokenOperations(t *testing.T) {
 	_ = testTokens
 }
 
-// TestSessionValidationAndCleanup tests session validation using comprehensive patterns
 func TestSessionValidationAndCleanup(t *testing.T) {
 	config := GetTestConfig()
 	if config.ShouldSkipTest(t, TestTypeExtended) {
@@ -1813,35 +1688,29 @@ func TestSessionValidationAndCleanup(t *testing.T) {
 
 			switch test.Name {
 			case "Session creation and token storage":
-				// Test with normal tokens
 				tokenSet := testTokens.GetValidTokenSet()
 				session.SetAccessToken(tokenSet.AccessToken)
 				session.SetRefreshToken(tokenSet.RefreshToken)
 
 			case "Large token chunking validation":
-				// Set tokens that will create chunks
 				largeTokenSet := testTokens.GetLargeTokenSet()
 				session.SetAccessToken(largeTokenSet.AccessToken)
 				session.SetRefreshToken(largeTokenSet.RefreshToken)
 
 			case "Session cleanup verification":
-				// Set tokens and then clear them
 				session.SetAccessToken(testTokens.GetValidTokenSet().AccessToken)
 				session.SetRefreshToken("refresh_token_test")
 			}
 
-			// Save session to create cookies
 			if err := session.Save(req, rw); err != nil {
 				t.Fatalf("Failed to save session: %v", err)
 			}
 
-			// For cleanup test, verify clearing works
 			if test.Name == "Session cleanup verification" {
 				if err := session.Clear(req, rw); err != nil {
 					t.Logf("Clear returned error (may be expected): %v", err)
 				}
 
-				// Verify tokens are cleared
 				if token := session.GetAccessToken(); token != "" {
 					t.Errorf("Access token should be empty after clear, got: %q", token)
 				}
@@ -1891,38 +1760,31 @@ func TestLargeIDTokenChunking(t *testing.T) {
 			tokenSize := test.Input.(int)
 			minExpectedChunks := test.Expected.(int)
 
-			// Create a large ID token
 			largeIDToken := createLargeIDToken(tokenSize)
 			t.Logf("Created large ID token with length: %d", len(largeIDToken))
 
-			// Create a request and response recorder
 			req := httptest.NewRequest("GET", "http://example.com/foo", nil)
 			rr := httptest.NewRecorder()
 
-			// Get session and set large ID token
 			session, err := sm.GetSession(req)
 			if err != nil {
 				t.Fatalf("Failed to get session: %v", err)
 			}
 
-			// Set the large ID token
 			session.SetIDToken(largeIDToken)
 			t.Logf("Set large ID token in session")
 
-			// Save the session to trigger chunking
 			err = session.Save(req, rr)
 			if err != nil {
 				t.Fatalf("Failed to save session: %v", err)
 			}
 
-			// Verify token retrieval integrity
 			retrievedToken := session.GetIDToken()
 			t.Logf("Retrieved ID token length: %d", len(retrievedToken))
 			if len(retrievedToken) != len(largeIDToken) {
 				t.Errorf("Token length mismatch: expected %d, got %d", len(largeIDToken), len(retrievedToken))
 			}
 
-			// Verify that chunked cookies were created
 			cookies := rr.Result().Cookies()
 			t.Logf("Total cookies in response: %d", len(cookies))
 
@@ -1934,12 +1796,10 @@ func TestLargeIDTokenChunking(t *testing.T) {
 				}
 			}
 
-			// Verify minimum expected chunks
 			if len(chunkCookies) < minExpectedChunks {
 				t.Fatalf("Expected at least %d chunk cookies, got %d", minExpectedChunks, len(chunkCookies))
 			}
 
-			// Test token retrieval from chunked cookies
 			newReq := httptest.NewRequest("GET", "http://example.com/foo", nil)
 			for _, cookie := range cookies {
 				newReq.AddCookie(cookie)
@@ -1952,13 +1812,11 @@ func TestLargeIDTokenChunking(t *testing.T) {
 
 			retrievedToken2 := retrievedSession.GetIDToken()
 
-			// Verify the retrieved token matches the original
 			if retrievedToken2 != largeIDToken {
 				t.Errorf("Retrieved ID token doesn't match original. Expected length: %d, got: %d",
 					len(largeIDToken), len(retrievedToken2))
 			}
 
-			// Test clearing the ID token removes all chunks
 			retrievedSession.SetIDToken("")
 
 			clearRR := httptest.NewRecorder()
@@ -1967,7 +1825,6 @@ func TestLargeIDTokenChunking(t *testing.T) {
 				t.Fatalf("Failed to save session after clearing ID token: %v", err)
 			}
 
-			// Verify chunks are expired (MaxAge = -1)
 			clearCookies := clearRR.Result().Cookies()
 			idTokenCookieName2 := defaultCookiePrefix + idTokenSuffix
 			for _, cookie := range clearCookies {
@@ -1984,21 +1841,15 @@ func TestLargeIDTokenChunking(t *testing.T) {
 	_ = runner
 }
 
-// ============================================================================
-// CONSOLIDATED SESSION TESTS
-// ============================================================================
-
 // TestSessionConsolidated runs all consolidated session tests
 func TestSessionConsolidated(t *testing.T) {
 	testCases := []SessionTestCase{
-		// Session Creation Tests
 		{
 			name:        "session_basic_creation",
 			scenario:    "creation",
 			sessionType: "user",
 			execute: func(f *SessionTestFramework) error {
 				atomic.AddInt64(&f.metrics.SessionsCreated, 1)
-				// Simulate session creation
 				req := httptest.NewRequest("GET", "http://example.com/", nil)
 				f.requests = append(f.requests, req)
 				return nil
@@ -2040,7 +1891,6 @@ func TestSessionConsolidated(t *testing.T) {
 					go func(id int) {
 						defer wg.Done()
 						atomic.AddInt64(&f.metrics.SessionsCreated, 1)
-						// Simulate concurrent session creation
 						req := httptest.NewRequest("GET", fmt.Sprintf("http://example.com/%d", id), nil)
 						f.mu.Lock()
 						f.requests = append(f.requests, req)
@@ -2064,7 +1914,6 @@ func TestSessionConsolidated(t *testing.T) {
 			},
 		},
 
-		// Session Validation Tests
 		{
 			name:        "session_token_validation",
 			scenario:    "validation",
@@ -2073,7 +1922,6 @@ func TestSessionConsolidated(t *testing.T) {
 				token := f.generateTestToken("access", 3600)
 				atomic.AddInt64(&f.metrics.TokensValidated, 1)
 
-				// Validate token format
 				parts := strings.Split(token, ".")
 				if len(parts) != 3 {
 					return fmt.Errorf("invalid token format")
@@ -2091,20 +1939,16 @@ func TestSessionConsolidated(t *testing.T) {
 			sessionType: "user",
 			execute: func(f *SessionTestFramework) error {
 				token := f.generateTestToken("access", 3600)
-				// Corrupt the token by modifying the signature
 				parts := strings.Split(token, ".")
 				if len(parts) != 3 {
 					return fmt.Errorf("invalid token format")
 				}
 
-				// Corrupt the signature part
 				corrupted := parts[0] + "." + parts[1] + ".corrupted!"
 				atomic.AddInt64(&f.metrics.TokensValidated, 1)
 
-				// Validate should detect corruption - corrupted tokens should fail validation
 				corruptedParts := strings.Split(corrupted, ".")
 				if len(corruptedParts) == 3 {
-					// Try to decode the corrupted signature
 					_, err := base64.RawURLEncoding.DecodeString(corruptedParts[2])
 					if err == nil {
 						return fmt.Errorf("corruption not detected")
@@ -2121,11 +1965,9 @@ func TestSessionConsolidated(t *testing.T) {
 			scenario:    "validation",
 			sessionType: "user",
 			execute: func(f *SessionTestFramework) error {
-				// Generate an expired token
 				token := f.generateTestToken("access", -3600) // negative expiry
 				atomic.AddInt64(&f.metrics.TokensValidated, 1)
 
-				// Parse and check expiry
 				parts := strings.Split(token, ".")
 				if len(parts) == 3 {
 					payload, _ := base64.RawURLEncoding.DecodeString(parts[1])
@@ -2135,7 +1977,7 @@ func TestSessionConsolidated(t *testing.T) {
 					if exp, ok := claims["exp"].(float64); ok {
 						if exp < float64(time.Now().Unix()) {
 							atomic.AddInt64(&f.metrics.ErrorCount, 1)
-							return nil // Expected behavior
+							return nil
 						}
 					}
 				}
@@ -2147,7 +1989,6 @@ func TestSessionConsolidated(t *testing.T) {
 			},
 		},
 
-		// Session Expiration Tests
 		{
 			name:        "session_ttl_expiration",
 			scenario:    "expiration",
@@ -2155,8 +1996,8 @@ func TestSessionConsolidated(t *testing.T) {
 			timeout:     3 * time.Second,
 			execute: func(f *SessionTestFramework) error {
 				atomic.AddInt64(&f.metrics.SessionsCreated, 1)
-				// Simulate session with short TTL
-				time.Sleep(100 * time.Millisecond) // Don't sleep for full timeout
+				// short sleep, not the full TTL
+				time.Sleep(100 * time.Millisecond)
 				atomic.AddInt64(&f.metrics.SessionsDestroyed, 1)
 				return nil
 			},
@@ -2173,7 +2014,6 @@ func TestSessionConsolidated(t *testing.T) {
 				refreshToken := f.generateTestToken("refresh", 86400)
 				atomic.AddInt64(&f.metrics.TokensValidated, 1)
 
-				// Check refresh token is valid for longer period
 				parts := strings.Split(refreshToken, ".")
 				if len(parts) == 3 {
 					payload, _ := base64.RawURLEncoding.DecodeString(parts[1])
@@ -2194,7 +2034,6 @@ func TestSessionConsolidated(t *testing.T) {
 			},
 		},
 
-		// Session Persistence Tests
 		{
 			name:        "session_cookie_persistence",
 			scenario:    "persistence",
@@ -2203,7 +2042,6 @@ func TestSessionConsolidated(t *testing.T) {
 				req := httptest.NewRequest("GET", "http://example.com/", nil)
 				w := httptest.NewRecorder()
 
-				// Set session cookie
 				http.SetCookie(w, &http.Cookie{
 					Name:     "session_id",
 					Value:    "test-session-123",
@@ -2216,7 +2054,6 @@ func TestSessionConsolidated(t *testing.T) {
 				f.requests = append(f.requests, req)
 				f.responses = append(f.responses, w)
 
-				// Verify cookie was set
 				cookies := w.Result().Cookies()
 				if len(cookies) == 0 {
 					return fmt.Errorf("no cookies set")
@@ -2234,14 +2071,12 @@ func TestSessionConsolidated(t *testing.T) {
 			scenario:    "persistence",
 			sessionType: "user",
 			execute: func(f *SessionTestFramework) error {
-				// Store state
 				state := map[string]interface{}{
 					"user_id": "test-user",
 					"email":   "test@example.com",
 					"roles":   []string{"user", "admin"},
 				}
 
-				// Serialize and deserialize to test persistence
 				data, err := json.Marshal(state)
 				if err != nil {
 					return err
@@ -2252,7 +2087,6 @@ func TestSessionConsolidated(t *testing.T) {
 					return err
 				}
 
-				// Verify state preserved
 				if restored["user_id"] != state["user_id"] {
 					return fmt.Errorf("state not preserved")
 				}
@@ -2264,20 +2098,17 @@ func TestSessionConsolidated(t *testing.T) {
 			},
 		},
 
-		// Session Cleanup Tests
 		{
 			name:        "session_proper_cleanup",
 			scenario:    "cleanup",
 			sessionType: "user",
 			execute: func(f *SessionTestFramework) error {
-				// Create and destroy sessions
 				for i := 0; i < 10; i++ {
 					atomic.AddInt64(&f.metrics.SessionsCreated, 1)
 					sessionID := fmt.Sprintf("session-%d", i)
 					f.sessionIDs = append(f.sessionIDs, sessionID)
 				}
 
-				// Cleanup all sessions
 				for range f.sessionIDs {
 					atomic.AddInt64(&f.metrics.SessionsDestroyed, 1)
 				}
@@ -2298,7 +2129,6 @@ func TestSessionConsolidated(t *testing.T) {
 			execute: func(f *SessionTestFramework) error {
 				initialGoroutines := runtime.NumGoroutine()
 
-				// Create sessions that might spawn goroutines
 				var wg sync.WaitGroup
 				for i := 0; i < 10; i++ {
 					wg.Add(1)
@@ -2326,20 +2156,16 @@ func TestSessionConsolidated(t *testing.T) {
 			},
 		},
 
-		// Session Chunking Tests
 		{
 			name:        "session_large_token_chunking",
 			scenario:    "chunking",
 			sessionType: "user",
 			execute: func(f *SessionTestFramework) error {
-				// Generate a large token that requires chunking
-				largeToken := f.generateLargeToken(10000) // 10KB token
+				largeToken := f.generateLargeToken(10000)
 
-				// Calculate expected chunks
 				chunkSize := f.config.MaxChunkSize
 				expectedChunks := (len(largeToken) + chunkSize - 1) / chunkSize
 
-				// Simulate chunking
 				chunks := make([]string, 0)
 				for i := 0; i < len(largeToken); i += chunkSize {
 					end := i + chunkSize
@@ -2354,7 +2180,6 @@ func TestSessionConsolidated(t *testing.T) {
 					return fmt.Errorf("expected %d chunks, got %d", expectedChunks, len(chunks))
 				}
 
-				// Simulate reconstruction
 				reconstructed := strings.Join(chunks, "")
 				if reconstructed != largeToken {
 					return fmt.Errorf("token reconstruction failed")
@@ -2374,7 +2199,6 @@ func TestSessionConsolidated(t *testing.T) {
 			scenario:    "chunking",
 			sessionType: "user",
 			execute: func(f *SessionTestFramework) error {
-				// Test exact boundary conditions
 				testSizes := []int{
 					f.config.MaxChunkSize - 1,
 					f.config.MaxChunkSize,
@@ -2407,13 +2231,11 @@ func TestSessionConsolidated(t *testing.T) {
 			},
 		},
 
-		// Session Security Tests
 		{
 			name:        "session_csrf_token_management",
 			scenario:    "security",
 			sessionType: "csrf",
 			execute: func(f *SessionTestFramework) error {
-				// Generate CSRF token
 				csrfToken := make([]byte, 32)
 				if _, err := rand.Read(csrfToken); err != nil {
 					return err
@@ -2421,10 +2243,8 @@ func TestSessionConsolidated(t *testing.T) {
 
 				csrfString := base64.RawURLEncoding.EncodeToString(csrfToken)
 
-				// Store in session
 				f.testTokens["csrf"] = csrfString
 
-				// Validate CSRF token
 				if len(csrfString) < 40 {
 					return fmt.Errorf("CSRF token too short")
 				}
@@ -2444,7 +2264,6 @@ func TestSessionConsolidated(t *testing.T) {
 			scenario:    "security",
 			sessionType: "user",
 			execute: func(f *SessionTestFramework) error {
-				// Test various injection attempts
 				maliciousInputs := []string{
 					`{"admin": true}`,
 					`<script>alert('xss')</script>`,
@@ -2454,7 +2273,6 @@ func TestSessionConsolidated(t *testing.T) {
 				}
 
 				for _, input := range maliciousInputs {
-					// Validate that input is properly sanitized
 					sanitized := base64.StdEncoding.EncodeToString([]byte(input))
 					decoded, err := base64.StdEncoding.DecodeString(sanitized)
 					if err != nil {
@@ -2481,7 +2299,6 @@ func TestSessionConsolidated(t *testing.T) {
 			execute: func(f *SessionTestFramework) error {
 				w := httptest.NewRecorder()
 
-				// Test secure cookie settings
 				cookie := &http.Cookie{
 					Name:     "session",
 					Value:    "test-session",
@@ -2494,7 +2311,6 @@ func TestSessionConsolidated(t *testing.T) {
 
 				http.SetCookie(w, cookie)
 
-				// Verify cookie attributes
 				cookies := w.Result().Cookies()
 				if len(cookies) == 0 {
 					return fmt.Errorf("no cookie set")
@@ -2515,7 +2331,6 @@ func TestSessionConsolidated(t *testing.T) {
 			},
 		},
 
-		// Session Stress Tests
 		{
 			name:        "session_high_concurrency_stress",
 			scenario:    "creation",
@@ -2527,7 +2342,6 @@ func TestSessionConsolidated(t *testing.T) {
 				var wg sync.WaitGroup
 				errors := make([]error, 0)
 
-				// Run high concurrency test
 				concurrency := 100
 				iterations := 10
 
@@ -2537,20 +2351,15 @@ func TestSessionConsolidated(t *testing.T) {
 						defer wg.Done()
 
 						for j := 0; j < iterations; j++ {
-							// Create session
 							atomic.AddInt64(&f.metrics.SessionsCreated, 1)
 
-							// Generate tokens
 							f.generateTestToken("access", 3600)
 							f.generateTestToken("refresh", 86400)
 
-							// Validate tokens
 							atomic.AddInt64(&f.metrics.TokensValidated, 2)
 
-							// Cleanup session
 							atomic.AddInt64(&f.metrics.SessionsDestroyed, 1)
 
-							// Small delay to simulate real usage
 							time.Sleep(time.Millisecond)
 						}
 					}(i)
@@ -2576,15 +2385,12 @@ func TestSessionConsolidated(t *testing.T) {
 			execute: func(f *SessionTestFramework) error {
 				maxSessions := f.config.MaxSessions
 
-				// Try to create more sessions than allowed
 				for i := 0; i < maxSessions+100; i++ {
 					sessionID := fmt.Sprintf("session-%d", i)
 					f.sessionIDs = append(f.sessionIDs, sessionID)
 					atomic.AddInt64(&f.metrics.SessionsCreated, 1)
 
-					// Enforce max sessions
 					if len(f.sessionIDs) > maxSessions {
-						// Remove oldest session
 						f.sessionIDs = f.sessionIDs[1:]
 						atomic.AddInt64(&f.metrics.SessionsDestroyed, 1)
 					}
@@ -2603,7 +2409,6 @@ func TestSessionConsolidated(t *testing.T) {
 		},
 	}
 
-	// Run all test cases
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.skipReason != "" {
@@ -2613,17 +2418,14 @@ func TestSessionConsolidated(t *testing.T) {
 			framework := NewSessionTestFramework(t)
 			defer framework.Cleanup()
 
-			// Setup
 			if tc.setup != nil {
 				tc.setup(framework)
 			}
 
-			// Cleanup
 			if tc.cleanup != nil {
 				defer tc.cleanup(framework)
 			}
 
-			// Set timeout if specified
 			if tc.timeout > 0 {
 				timer := time.NewTimer(tc.timeout)
 				done := make(chan bool)
@@ -2641,19 +2443,13 @@ func TestSessionConsolidated(t *testing.T) {
 					t.Fatal("Test timeout exceeded")
 				}
 			} else {
-				// Execute test
 				err := tc.execute(framework)
 
-				// Validate results
 				tc.validate(t, err, framework)
 			}
 		})
 	}
 }
-
-// ============================================================================
-// SESSION STATE PRESERVATION TESTS (6-HOUR TOKEN EXPIRY SCENARIOS)
-// ============================================================================
 
 // TestSessionStatePreservationWithExpiredTokens tests that session state is preserved
 // during token expiry scenarios
@@ -2666,7 +2462,6 @@ func TestSessionStatePreservationWithExpiredTokens(t *testing.T) {
 		t.Fatalf("Failed to create session manager: %v", err)
 	}
 
-	// Simulate real-world session data that should be preserved
 	originalUserData := map[string]interface{}{
 		"user_id":     "user-12345",
 		"email":       "test.user@company.com",
@@ -2677,7 +2472,6 @@ func TestSessionStatePreservationWithExpiredTokens(t *testing.T) {
 		"last_active": "2023-01-01T10:00:00Z",
 	}
 
-	// Create initial session with valid tokens
 	req1 := httptest.NewRequest("GET", "/initial", nil)
 	rr1 := httptest.NewRecorder()
 
@@ -2686,14 +2480,12 @@ func TestSessionStatePreservationWithExpiredTokens(t *testing.T) {
 		t.Fatalf("Failed to get initial session: %v", err)
 	}
 
-	// Set up initial session state (what user has when first logging in)
 	session1.SetAuthenticated(true)
 	session1.SetUserIdentifier(originalUserData["email"].(string))
 	session1.SetAccessToken("initial-valid-access-token-longer-than-20-chars")
 	session1.SetIDToken("initial-valid-id-token-longer-than-20-chars")
 	session1.SetRefreshToken("valid-refresh-token-should-last-30-days")
 
-	// Store additional user data in session - store individual values instead of map
 	for k, v := range originalUserData {
 		session1.mainSession.Values["user_data_"+k] = v
 	}
@@ -2709,15 +2501,13 @@ func TestSessionStatePreservationWithExpiredTokens(t *testing.T) {
 
 	t.Log("Initial session created with user data")
 
-	// Fast-forward 6 hours - tokens expire due to browser inactivity
-	time.Sleep(10 * time.Millisecond) // Simulate time passage in test
+	// short sleep in place of 6 hours
+	time.Sleep(10 * time.Millisecond)
 
-	// Create expired tokens (simulating what happens after 6 hours)
 	expiredTime := time.Now().Add(-6 * time.Hour)
 	expiredAccessToken := createExpiredJWTToken("user-12345", "test.user@company.com", expiredTime)
 	expiredIDToken := createExpiredJWTToken("user-12345", "test.user@company.com", expiredTime)
 
-	// User returns after inactivity and makes a request
 	req2 := httptest.NewRequest("GET", "/protected-resource", nil)
 	for _, cookie := range initialCookies {
 		req2.AddCookie(cookie)
@@ -2729,12 +2519,10 @@ func TestSessionStatePreservationWithExpiredTokens(t *testing.T) {
 	}
 	defer session2.ReturnToPool()
 
-	// Simulate what happens when middleware detects expired tokens
-	// It should preserve session state while attempting token refresh
+	// Expired tokens must not discard session state while a refresh is attempted.
 	originalAuth := session2.GetAuthenticated()
 	originalEmail := session2.GetUserIdentifier()
 
-	// Reconstruct user data from individual stored keys
 	originalUserDataStored := make(map[string]interface{})
 	for k := range originalUserData {
 		if storedValue, exists := session2.mainSession.Values["user_data_"+k]; exists {
@@ -2742,25 +2530,20 @@ func TestSessionStatePreservationWithExpiredTokens(t *testing.T) {
 		}
 	}
 
-	// Update session with expired tokens (what middleware does when tokens expire)
 	session2.SetAccessToken(expiredAccessToken)
 	session2.SetIDToken(expiredIDToken)
-	// Refresh token should still be valid
 
 	t.Log("Session loaded after 6-hour expiry, checking state preservation")
 
-	// Verify authentication state is preserved
 	if !originalAuth {
 		t.Error("Authentication state lost during session reload")
 	}
 
-	// Verify email is preserved
 	if originalEmail != originalUserData["email"].(string) {
 		t.Errorf("User email lost during session reload - Expected: %s, Got: %s",
 			originalUserData["email"], originalEmail)
 	}
 
-	// Verify custom user data is preserved
 	if len(originalUserDataStored) == 0 {
 		t.Error("All custom user data lost during session reload")
 	} else {
@@ -2781,28 +2564,25 @@ func TestSessionStatePreservationWithExpiredTokens(t *testing.T) {
 		}
 	}
 
-	// Note: System may reject invalid/expired tokens during storage, which is acceptable behavior
+	// Storage may reject invalid or expired tokens.
 	currentAccessToken := session2.GetAccessToken()
 	if currentAccessToken != expiredAccessToken {
 		t.Logf("INFO: Access token was not stored (possibly rejected due to expiry) - Expected: %s, Got: %s",
 			expiredAccessToken, currentAccessToken)
 	}
 
-	// Verify that session can be saved again after token expiry without losing data
 	rr2 := httptest.NewRecorder()
 	if err := session2.Save(req2, rr2); err != nil {
 		t.Errorf("Cannot save session after token expiry: %v", err)
 	} else {
 		t.Log("Session successfully saved after token expiry")
 
-		// Verify cookies are still set
 		newCookies := rr2.Result().Cookies()
 		if len(newCookies) == 0 {
 			t.Error("No session cookies set after saving expired token session")
 		}
 	}
 
-	// Test session recovery after token refresh simulation
 	newAccessToken := "refreshed-access-token-longer-than-20-chars"
 	newIDToken := "refreshed-id-token-longer-than-20-chars"
 	newRefreshToken := "new-refresh-token-after-successful-renewal"
@@ -2811,7 +2591,6 @@ func TestSessionStatePreservationWithExpiredTokens(t *testing.T) {
 	session2.SetIDToken(newIDToken)
 	session2.SetRefreshToken(newRefreshToken)
 
-	// Verify all session data is still intact after token refresh
 	postRefreshAuth := session2.GetAuthenticated()
 	postRefreshEmail := session2.GetUserIdentifier()
 	userDataPresent := true
@@ -2837,7 +2616,7 @@ func TestSessionStatePreservationWithExpiredTokens(t *testing.T) {
 	t.Log("Session state preservation test completed")
 }
 
-// TestSessionExpiryVsTokenExpiry tests the distinction between session expiry and token expiry
+// Session expiry and token expiry are distinct.
 func TestSessionExpiryVsTokenExpiry(t *testing.T) {
 	t.Log("Testing session expiry vs token expiry distinction")
 
@@ -2893,7 +2672,6 @@ func TestSessionExpiryVsTokenExpiry(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Logf("Testing: %s", scenario.expectedBehavior)
 
-			// Create session at specific "age"
 			sessionCreatedAt := time.Now().Add(-scenario.sessionAge)
 
 			req := httptest.NewRequest("GET", "/test", nil)
@@ -2905,12 +2683,10 @@ func TestSessionExpiryVsTokenExpiry(t *testing.T) {
 			}
 			defer session.ReturnToPool()
 
-			// Set up session with specific creation time
 			session.SetAuthenticated(true)
 			session.SetUserIdentifier("test@example.com")
 			session.mainSession.Values["created_at"] = sessionCreatedAt.Unix()
 
-			// Create tokens with specific expiry
 			tokenExpiredAt := time.Now().Add(scenario.tokenExpiry)
 			accessToken := createExpiredJWTToken("test-user", "test@example.com", tokenExpiredAt)
 
@@ -2921,7 +2697,6 @@ func TestSessionExpiryVsTokenExpiry(t *testing.T) {
 				t.Fatalf("Failed to save session: %v", err)
 			}
 
-			// Test session validity check
 			isSessionExpired := scenario.sessionAge > absoluteSessionTimeout
 			isTokenExpired := scenario.tokenExpiry < 0
 
@@ -2949,7 +2724,7 @@ func TestSessionExpiryVsTokenExpiry(t *testing.T) {
 				}
 			}
 
-			// Check for critical scenario: confusing session expiry with token expiry
+			// Must not treat token expiry as session expiry.
 			if !isSessionExpired && isTokenExpired {
 				t.Logf("CRITICAL SCENARIO: Valid session (%v old) but expired tokens (%v ago)",
 					scenario.sessionAge, -scenario.tokenExpiry)
@@ -2963,7 +2738,7 @@ func TestSessionExpiryVsTokenExpiry(t *testing.T) {
 	}
 }
 
-// TestSessionCleanupOnTokenExpiry tests that session cleanup happens correctly
+// Cleanup on token expiry preserves and removes the right data.
 func TestSessionCleanupOnTokenExpiry(t *testing.T) {
 	t.Log("Testing session cleanup on token expiry")
 
@@ -3016,7 +2791,6 @@ func TestSessionCleanupOnTokenExpiry(t *testing.T) {
 			}
 			defer session.ReturnToPool()
 
-			// Set up session with data that should be preserved or removed
 			session.SetAuthenticated(true)
 			session.SetUserIdentifier("cleanup@example.com")
 
@@ -3025,7 +2799,6 @@ func TestSessionCleanupOnTokenExpiry(t *testing.T) {
 			session.mainSession.Values["authentication"] = true
 			session.mainSession.Values["temp_data"] = "should-be-cleaned"
 
-			// Set expired tokens
 			expiredTime := time.Now().Add(scenario.tokenExpiry)
 			expiredToken := createExpiredJWTToken("user-123", "cleanup@example.com", expiredTime)
 			session.SetAccessToken(expiredToken)
@@ -3035,13 +2808,11 @@ func TestSessionCleanupOnTokenExpiry(t *testing.T) {
 				t.Fatalf("Failed to save session: %v", err)
 			}
 
-			// Simulate token expiry detection and cleanup logic
 			tokenExpired := scenario.tokenExpiry < 0
 			sessionTooOld := scenario.tokenExpiry < -absoluteSessionTimeout
 
 			t.Logf("Token expired: %t, Session too old: %t", tokenExpired, sessionTooOld)
 
-			// Check current session state before cleanup
 			preCleanupAuth := session.GetAuthenticated()
 			preCleanupData := session.mainSession.Values["user_data"]
 			preCleanupPrefs := session.mainSession.Values["preferences"]
@@ -3061,12 +2832,10 @@ func TestSessionCleanupOnTokenExpiry(t *testing.T) {
 				t.Log("Preserving session for token refresh")
 			}
 
-			// Check post-cleanup state
 			postCleanupAuth := session.GetAuthenticated()
 			postCleanupData := session.mainSession.Values["user_data"]
 			postCleanupPrefs := session.mainSession.Values["preferences"]
 
-			// Verify preservation expectations
 			for _, item := range scenario.shouldPreserve {
 				switch item {
 				case "authentication":
@@ -3084,7 +2853,6 @@ func TestSessionCleanupOnTokenExpiry(t *testing.T) {
 				}
 			}
 
-			// Verify removal expectations
 			for _, item := range scenario.shouldRemove {
 				switch item {
 				case "authentication":
@@ -3098,7 +2866,6 @@ func TestSessionCleanupOnTokenExpiry(t *testing.T) {
 				}
 			}
 
-			// Check the critical 6-hour scenario
 			if scenario.tokenExpiry == -6*time.Hour {
 				if !postCleanupAuth {
 					t.Error("6-hour token expiry caused session cleanup - session should be preserved for token refresh")
@@ -3112,11 +2879,7 @@ func TestSessionCleanupOnTokenExpiry(t *testing.T) {
 	}
 }
 
-// ============================================================================
-// HELPER FUNCTIONS
-// ============================================================================
-
-// Helper function to count objects in the session pool for a given manager
+// getPooledObjects counts objects in the manager's session pool.
 func getPooledObjects(sm *SessionManager) int {
 	var objects []*SessionData
 	maxAttempts := 100
@@ -3198,13 +2961,11 @@ func createExpiredJWTToken(userID, email string, expiredTime time.Time) string {
 	return header + "." + claimsEncoded + "." + signatureEncoded
 }
 
-// TestCookiePrefixIsolation tests that different cookie prefixes create isolated sessions
-// This addresses GitHub issue #87 where multiple middleware instances should not share sessions
+// Different cookie prefixes isolate sessions of multiple middleware instances (issue #87).
 func TestCookiePrefixIsolation(t *testing.T) {
 	logger := NewLogger("info")
 	encryptionKey := strings.Repeat("a", 32)
 
-	// Create two session managers with different cookie prefixes
 	sm1, err := NewSessionManager(encryptionKey, false, "", "_oidc_userauth_", 0, logger)
 	if err != nil {
 		t.Fatalf("Failed to create session manager 1: %v", err)
@@ -3215,7 +2976,6 @@ func TestCookiePrefixIsolation(t *testing.T) {
 		t.Fatalf("Failed to create session manager 2: %v", err)
 	}
 
-	// Verify cookie names are different
 	if sm1.mainCookieName() == sm2.mainCookieName() {
 		t.Errorf("Expected different main cookie names, got same: %s", sm1.mainCookieName())
 	}
@@ -3223,7 +2983,6 @@ func TestCookiePrefixIsolation(t *testing.T) {
 		t.Errorf("Expected different access token cookie names, got same: %s", sm1.accessTokenCookieName())
 	}
 
-	// Verify cookie names have the correct prefix
 	expectedPrefix1 := "_oidc_userauth_"
 	expectedPrefix2 := "_oidc_adminauth_"
 
@@ -3240,24 +2999,20 @@ func TestCookiePrefixIsolation(t *testing.T) {
 		sm2.mainCookieName(), sm2.accessTokenCookieName(), sm2.refreshTokenCookieName(), sm2.idTokenCookieName())
 }
 
-// TestCookiePrefixDefault tests that the default cookie prefix is applied when none is provided
 func TestCookiePrefixDefault(t *testing.T) {
 	logger := NewLogger("info")
 	encryptionKey := strings.Repeat("a", 32)
 
-	// Create session manager without cookie prefix (should use default)
 	sm, err := NewSessionManager(encryptionKey, false, "", "", 0, logger)
 	if err != nil {
 		t.Fatalf("Failed to create session manager: %v", err)
 	}
 
-	// Verify default prefix is used
 	expectedPrefix := defaultCookiePrefix
 	if !strings.HasPrefix(sm.mainCookieName(), expectedPrefix) {
 		t.Errorf("Expected default prefix %s, got cookie name %s", expectedPrefix, sm.mainCookieName())
 	}
 
-	// Verify full cookie names
 	expectedMain := defaultCookiePrefix + mainCookieSuffix
 	expectedAccess := defaultCookiePrefix + accessTokenSuffix
 	expectedRefresh := defaultCookiePrefix + refreshTokenSuffix
