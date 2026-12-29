@@ -21,10 +21,8 @@ func TestIssueRegressions(t *testing.T) {
 	t.Run("Issue148_Template_Whitespace_Tolerance", testIssue148TemplateWhitespace)
 }
 
-// testIssue148TemplateWhitespace tests that header template validation tolerates
-// whitespace inside Go template delimiters (e.g. "{{ get" with a leading space),
-// which Go's text/template treats identically to "{{get". v1.0.26 rejected the
-// spaced form, causing "invalid handler type: <nil>" at startup. See issue #148.
+// Template validation accepts spaces inside delimiters ("{{ get"), as text/template does (issue
+// #148).
 func testIssue148TemplateWhitespace(t *testing.T) {
 	baseConfig := func() *traefikoidc.Config {
 		c := traefikoidc.CreateConfig()
@@ -36,7 +34,7 @@ func testIssue148TemplateWhitespace(t *testing.T) {
 		return c
 	}
 
-	// Spaced delimiters must validate identically to the compact form.
+	// Spaced delimiters validate like the compact form.
 	validSpaced := []traefikoidc.TemplatedHeader{
 		{Name: "X-Get-Spaced", Value: "{{ get .Claims \"email\" }}"},
 		{Name: "X-Get-MultiSpace", Value: "{{  get .Claims \"email\"}}"},
@@ -51,7 +49,7 @@ func testIssue148TemplateWhitespace(t *testing.T) {
 			"Spaced template should validate: %s", header.Value)
 	}
 
-	// A leading space must NOT smuggle a dangerous pattern past validation.
+	// A leading space must not smuggle a dangerous pattern past validation.
 	dangerousSpaced := []traefikoidc.TemplatedHeader{
 		{Name: "X-Bad-Range", Value: "{{ range .Items }}{{.}}{{end}}"},
 		{Name: "X-Bad-Call", Value: "{{ call .Func }}"},
@@ -64,32 +62,21 @@ func testIssue148TemplateWhitespace(t *testing.T) {
 	}
 }
 
-// testIssue53CSRFRegression tests the specific issue reported in GitHub issue #53
-// where Azure OIDC authentication fails with "CSRF token missing in session"
-// This was caused by incorrect HTTPS detection in reverse proxy environments
+// Issue #53: behind a TLS-terminating proxy the CSRF token was lost because HTTPS was not detected
+// from X-Forwarded-Proto.
 func testIssue53CSRFRegression(t *testing.T) {
-	// This test reproduces the exact scenario from issue #53:
-	// 1. User accesses app via HTTPS through Traefik
-	// 2. Traefik terminates SSL and forwards HTTP internally
-	// 3. Session cookies must be properly configured for HTTPS
-	// 4. CSRF token must persist through the OAuth flow
-
 	sessionManager, err := traefikoidc.NewSessionManager("test-encryption-key-32-characters", false, "", "", 0, traefikoidc.NewLogger("debug"))
 	require.NoError(t, err)
 
-	// Step 1: Initial request to protected resource
-	// User accesses https://app.example.com/protected
-	// Traefik forwards as http://internal/protected with X-Forwarded-Proto: https
+	// The browser uses https; the proxy forwards http with X-Forwarded-Proto: https.
 	initReq := httptest.NewRequest("GET", "http://internal/protected", nil)
 	initReq.Header.Set("X-Forwarded-Proto", "https")
 	initReq.Header.Set("X-Forwarded-Host", "app.example.com")
 	initReq.Header.Set("User-Agent", "Mozilla/5.0") // Real browser
 
-	// Get session and set OAuth flow data
 	session, err := sessionManager.GetSession(initReq)
 	require.NoError(t, err)
 
-	// Set CSRF and other OAuth data
 	csrfToken := "csrf-token-for-azure"
 	nonce := "nonce-for-azure"
 	session.SetCSRF(csrfToken)
@@ -98,14 +85,11 @@ func testIssue53CSRFRegression(t *testing.T) {
 	session.SetIncomingPath("/protected")
 	session.MarkDirty()
 
-	// Save session - this is where the bug was
-	// Previously: used r.URL.Scheme which is always "http" behind proxy
-	// Now: uses X-Forwarded-Proto header
+	// Cookies must follow X-Forwarded-Proto: r.URL.Scheme is always http behind a proxy.
 	rec := httptest.NewRecorder()
 	err = session.Save(initReq, rec)
 	require.NoError(t, err)
 
-	// Verify cookies are secure
 	cookies := rec.Result().Cookies()
 	require.NotEmpty(t, cookies, "Cookies must be set")
 
@@ -118,38 +102,33 @@ func testIssue53CSRFRegression(t *testing.T) {
 	}
 	require.NotNil(t, mainCookie, "Main session cookie must be set")
 
-	// Critical assertions for issue #53
+	// Issue #53: the cookie must be Secure.
 	assert.True(t, mainCookie.Secure, "Cookie MUST have Secure flag for HTTPS (was the bug)")
 	assert.Equal(t, http.SameSiteLaxMode, mainCookie.SameSite, "MUST use Lax for OAuth callbacks to work")
 	assert.Equal(t, "/", mainCookie.Path, "Cookie path must be root")
 	assert.True(t, mainCookie.HttpOnly, "Cookie must be HttpOnly")
 	assert.Equal(t, "app.example.com", mainCookie.Domain, "Domain should use X-Forwarded-Host")
 
-	// Step 2: OAuth provider redirects back to callback
-	// Azure redirects to https://app.example.com/oidc/callback?code=...&state=...
-	// Traefik forwards as http://internal/oidc/callback with headers
+	// The provider redirects to the https callback; the proxy forwards http.
 	callbackReq := httptest.NewRequest("GET",
 		"http://internal/oidc/callback?code=azure-auth-code&state="+csrfToken, nil)
 	callbackReq.Header.Set("X-Forwarded-Proto", "https")
 	callbackReq.Header.Set("X-Forwarded-Host", "app.example.com")
 	callbackReq.Header.Set("User-Agent", "Mozilla/5.0")
 
-	// Add cookies from initial request
-	// Browser sends secure cookies because request is HTTPS
+	// The browser sends the Secure cookies, since its request is https.
 	for _, cookie := range cookies {
 		callbackReq.AddCookie(cookie)
 	}
 
-	// Get session in callback
 	callbackSession, err := sessionManager.GetSession(callbackReq)
 	require.NoError(t, err)
 
-	// Verify CSRF token is present (was missing in issue #53)
+	// The CSRF token survives.
 	retrievedCSRF := callbackSession.GetCSRF()
 	assert.Equal(t, csrfToken, retrievedCSRF,
 		"CSRF token MUST persist (was missing in issue #53)")
 
-	// Verify other session data also persists
 	assert.Equal(t, nonce, callbackSession.GetNonce(),
 		"Nonce must persist for security")
 	assert.Equal(t, "pkce-verifier", callbackSession.GetCodeVerifier(),
@@ -158,12 +137,11 @@ func testIssue53CSRFRegression(t *testing.T) {
 		"Original path must persist for redirect after auth")
 }
 
-// testIssue53ReverseProxyHTTPS tests HTTPS detection in reverse proxy setups
+// testIssue53ReverseProxyHTTPS checks HTTPS detection behind a reverse proxy.
 func testIssue53ReverseProxyHTTPS(t *testing.T) {
 	sessionManager, err := traefikoidc.NewSessionManager("test-encryption-key-32-characters", false, "", "", 0, traefikoidc.NewLogger("debug"))
 	require.NoError(t, err)
 
-	// Create authenticated session with Azure tokens
 	req := httptest.NewRequest("GET", "http://internal/api/data", nil)
 	req.Header.Set("X-Forwarded-Proto", "https")
 	req.Header.Set("X-Forwarded-Host", "app.example.com")
@@ -171,20 +149,17 @@ func testIssue53ReverseProxyHTTPS(t *testing.T) {
 	session, err := sessionManager.GetSession(req)
 	require.NoError(t, err)
 
-	// Simulate successful Azure authentication
 	session.SetAuthenticated(true)
 	session.SetUserIdentifier("user@example.com")
-	// Azure may use opaque access tokens
+	// Azure may use opaque access tokens.
 	session.SetAccessToken("opaque-azure-access-token")
 	session.SetIDToken("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiYWRtaW4iOnRydWUsImlhdCI6MTUxNjIzOTAyMn0.NHVaYe26MbtOYhSKkoKYdFVomg4i8ZJd8_-RU8VNbftc4TSMb4bXP3l3YlNWACwyXPGffz5aXHc6lty1Y2t4SWRqGteragsVdZufDn5BlnJl9pdR_kdVFUsra2rWKEofkZeIC4yWytE58sMIihvo9H1ScmmVwBcQP6XETqYd0aSHp1gOa9RdUPDvoXQ5oqygTqVtxaDr6wUFKrKItgBMzWIdNZ6y7O9E0DhEPTbE9rfBo6KTFsHAZnMg4k68CDp2woYIaXbmYTWcvbzIuHO7_37GT79XdIwkm95QJ7hYC9RiwrV7mesbY4PAahERJawntho0my942XheVLmGwLMBkQ") // trufflehog:ignore
 	session.SetRefreshToken("azure-refresh-token")
 
-	// Save with proper security
 	rec := httptest.NewRecorder()
 	err = session.Save(req, rec)
 	require.NoError(t, err)
 
-	// Verify session can be retrieved and tokens are intact
 	cookies := rec.Result().Cookies()
 	req2 := httptest.NewRequest("GET", "http://internal/api/data", nil)
 	req2.Header.Set("X-Forwarded-Proto", "https")
@@ -201,23 +176,19 @@ func testIssue53ReverseProxyHTTPS(t *testing.T) {
 	assert.NotEmpty(t, session2.GetIDToken(), "ID token should persist")
 	assert.NotEmpty(t, session2.GetRefreshToken(), "Refresh token should persist")
 
-	// Test redirect loop prevention
 	for i := 0; i < 3; i++ {
 		session2.IncrementRedirectCount()
 	}
 
-	// Verify redirect count is tracked
 	count := session2.GetRedirectCount()
 	assert.Equal(t, 3, count, "Redirect count should be tracked")
 
-	// After successful auth, count should be reset
 	session2.SetAuthenticated(true)
 	session2.ResetRedirectCount()
 	assert.Equal(t, 0, session2.GetRedirectCount(), "Count should reset after auth")
 }
 
-// testIssue53SameSiteCookies tests SameSite cookie attribute handling
-// in different reverse proxy scenarios
+// testIssue53SameSiteCookies checks SameSite across reverse proxy setups.
 func testIssue53SameSiteCookies(t *testing.T) {
 	testCases := []struct {
 		name             string
@@ -273,7 +244,7 @@ func testIssue53SameSiteCookies(t *testing.T) {
 	}
 }
 
-// testIssue60MissingClaimFields tests handling of missing claim fields (GitHub issue #60)
+// Missing claim fields (issue #60).
 func testIssue60MissingClaimFields(t *testing.T) {
 	config := traefikoidc.CreateConfig()
 	config.ProviderURL = "https://example.com"
@@ -336,7 +307,7 @@ func testIssue60MissingClaimFields(t *testing.T) {
 	}
 }
 
-// testIssue60SafeTemplateFunctions tests safe template functions for handling missing fields
+// Safe template functions handle missing fields (issue #60).
 func testIssue60SafeTemplateFunctions(t *testing.T) {
 	config := traefikoidc.CreateConfig()
 	config.ProviderURL = "https://example.com"
@@ -345,7 +316,6 @@ func testIssue60SafeTemplateFunctions(t *testing.T) {
 	config.CallbackURL = "/callback"
 	config.SessionEncryptionKey = "test-encryption-key-32-characters"
 
-	// Templates using safe functions for missing fields
 	config.Headers = []traefikoidc.TemplatedHeader{
 		{Name: "X-User-Email", Value: "{{.Claims.email}}"},
 		{Name: "X-User-Role", Value: "{{get .Claims \"internal_role\"}}"},
@@ -353,11 +323,10 @@ func testIssue60SafeTemplateFunctions(t *testing.T) {
 		{Name: "X-User-Groups", Value: "{{with .Claims.groups}}{{.}}{{end}}"},
 	}
 
-	// Configuration should validate successfully
 	err := config.Validate()
 	assert.NoError(t, err, "Config with safe template functions should validate")
 
-	// Test that dangerous templates are rejected
+	// Dangerous templates are rejected.
 	dangerousTemplates := []traefikoidc.TemplatedHeader{
 		{Name: "X-Bad-1", Value: "{{call .SomeFunc}}"},
 		{Name: "X-Bad-2", Value: "{{range .Items}}{{.}}{{end}}"},
@@ -369,21 +338,14 @@ func testIssue60SafeTemplateFunctions(t *testing.T) {
 		config.Headers = []traefikoidc.TemplatedHeader{header}
 		err := config.Validate()
 		require.Error(t, err, "Dangerous template should be rejected: %s", header.Value)
-		// The template validator (template_validation.go) rejects these; Config.Validate
-		// wraps the reason with this stable prefix. Assert the behavior (rejected by
-		// the security validator) rather than a specific message word.
+		// Assert the stable "failed security" prefix, not the specific reason.
 		assert.Contains(t, err.Error(), "failed security validation", "should be rejected by the template security validator")
 	}
 
-	// Test all safe patterns from the documentation
 	safePatterns := []traefikoidc.TemplatedHeader{
-		// Basic field access
 		{Name: "X-User-Role", Value: "{{.Claims.internal_role}}"},
-		// Using the get function
 		{Name: "X-User-Role-Get", Value: "{{get .Claims \"internal_role\"}}"},
-		// Using the default function
 		{Name: "X-User-Role-Default", Value: "{{default \"guest\" .Claims.role}}"},
-		// Nested fields with 'with'
 		{Name: "X-User-Admin", Value: "{{with .Claims.groups}}{{.admin}}{{end}}"},
 	}
 
@@ -392,31 +354,24 @@ func testIssue60SafeTemplateFunctions(t *testing.T) {
 	assert.NoError(t, err, "All safe patterns from guide should validate")
 }
 
-// testIssue60DoubleProcessing tests the user's concern about double processing of templates
+// Templates must not be processed twice (issue #60): config keeps them as raw strings.
 func testIssue60DoubleProcessing(t *testing.T) {
-	// The user was concerned that templates might be processed twice:
-	// 1. Once when Traefik parses the config
-	// 2. Once when the plugin executes the template
-
-	// This test verifies that templates are stored as strings during config parsing
 	config := &traefikoidc.Config{
 		Headers: []traefikoidc.TemplatedHeader{
 			{Name: "X-Test", Value: "{{.Claims.test}}"},
 		},
 	}
 
-	// The template should still be a raw string after config creation
 	assert.Equal(t, "{{.Claims.test}}", config.Headers[0].Value,
 		"Template should remain as raw string in config")
 
-	// Test that our custom function syntax survives config marshaling/unmarshaling
 	originalValue := `{{get .Claims "internal_role"}}`
 	header := traefikoidc.TemplatedHeader{
 		Name:  "X-Role",
 		Value: originalValue,
 	}
 
-	// Even after any marshaling/unmarshaling, the template string should be preserved
+	// The template string survives marshaling.
 	assert.Equal(t, originalValue, header.Value,
 		"Template with functions should be preserved exactly")
 }

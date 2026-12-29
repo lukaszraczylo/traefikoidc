@@ -13,13 +13,8 @@ import (
 	"time"
 )
 
-// ============================================================================
-// End-to-End Integration Tests
-// ============================================================================
-
 func TestE2EAuthenticationFlow(t *testing.T) {
 	t.Run("CompleteAuthFlow", func(t *testing.T) {
-		// Set up mock OIDC server
 		testServer := setupMockOIDCServer(t)
 		defer testServer.Close()
 
@@ -33,20 +28,17 @@ func TestE2EAuthenticationFlow(t *testing.T) {
 			scopes:               []string{"openid", "profile", "email"},
 		}
 
-		// Create a simple protected handler
 		protectedHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			w.Write([]byte("Protected content"))
 		})
 
-		// Test authentication flow by checking the server endpoints
 		client := &http.Client{
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
 		}
 
-		// Test well-known endpoint
 		resp, err := client.Get(testServer.URL + "/.well-known/openid-configuration")
 		if err != nil {
 			t.Fatalf("Failed to get well-known config: %v", err)
@@ -56,7 +48,6 @@ func TestE2EAuthenticationFlow(t *testing.T) {
 		}
 		resp.Body.Close()
 
-		// Test authorization endpoint redirect
 		authorizeURL := testServer.URL + "/authorize?response_type=code&client_id=test-client&redirect_uri=" +
 			url.QueryEscape(config.callbackURL) + "&state=test-state"
 		resp, err = client.Get(authorizeURL)
@@ -68,7 +59,6 @@ func TestE2EAuthenticationFlow(t *testing.T) {
 		}
 		resp.Body.Close()
 
-		// Verify the protected handler works
 		testReq := httptest.NewRequest("GET", "/protected", nil)
 		testRec := httptest.NewRecorder()
 		protectedHandler(testRec, testReq)
@@ -84,7 +74,6 @@ func TestE2EAuthenticationFlow(t *testing.T) {
 		testServer := setupMockOIDCServer(t)
 		defer testServer.Close()
 
-		// Test session lifecycle with mock session data
 		session := &MockSession{
 			id:       "test-session-123",
 			userID:   "test-user",
@@ -93,7 +82,6 @@ func TestE2EAuthenticationFlow(t *testing.T) {
 			data:     make(map[string]interface{}),
 		}
 
-		// Test session creation
 		session.data["authenticated"] = true
 		session.data["email"] = "test@example.com"
 		session.data["access_token"] = "mock-access-token"
@@ -108,8 +96,7 @@ func TestE2EAuthenticationFlow(t *testing.T) {
 			t.Errorf("Expected email 'test@example.com', got %s", session.data["email"])
 		}
 
-		// Test session expiry check
-		session.lastUsed = time.Now().Add(-25 * time.Hour) // Older than 24h
+		session.lastUsed = time.Now().Add(-25 * time.Hour) // older than 24h
 		if time.Since(session.lastUsed) < 24*time.Hour {
 			t.Error("Expected session to be considered expired")
 		}
@@ -119,7 +106,6 @@ func TestE2EAuthenticationFlow(t *testing.T) {
 		testServer := setupMockOIDCServer(t)
 		defer testServer.Close()
 
-		// Test token validation using mock token endpoint
 		client := &http.Client{}
 		resp, err := client.Post(testServer.URL+"/token", "application/x-www-form-urlencoded",
 			strings.NewReader("grant_type=authorization_code&code=test-code&client_id=test-client"))
@@ -132,14 +118,12 @@ func TestE2EAuthenticationFlow(t *testing.T) {
 			t.Errorf("Expected status 200, got %d", resp.StatusCode)
 		}
 
-		// Parse response to verify token structure
 		var tokenResp map[string]interface{}
 		err = json.NewDecoder(resp.Body).Decode(&tokenResp)
 		if err != nil {
 			t.Fatalf("Failed to decode token response: %v", err)
 		}
 
-		// Verify required fields exist
 		requiredFields := []string{"access_token", "id_token", "token_type"}
 		for _, field := range requiredFields {
 			if _, exists := tokenResp[field]; !exists {
@@ -152,7 +136,6 @@ func TestE2EAuthenticationFlow(t *testing.T) {
 		testServer := setupMockOIDCServer(t)
 		defer testServer.Close()
 
-		// Test invalid token endpoint request
 		client := &http.Client{}
 		resp, err := client.Post(testServer.URL+"/token", "application/x-www-form-urlencoded",
 			strings.NewReader("invalid_request=true"))
@@ -161,7 +144,6 @@ func TestE2EAuthenticationFlow(t *testing.T) {
 		}
 		resp.Body.Close()
 
-		// Test authorization endpoint without redirect_uri
 		authorizeURL := testServer.URL + "/authorize?response_type=code&client_id=test-client"
 		resp, err = client.Get(authorizeURL)
 		if err != nil {
@@ -172,7 +154,6 @@ func TestE2EAuthenticationFlow(t *testing.T) {
 		}
 		resp.Body.Close()
 
-		// Test nonexistent endpoint
 		resp, err = client.Get(testServer.URL + "/nonexistent")
 		if err != nil {
 			t.Fatalf("Failed to call nonexistent endpoint: %v", err)
@@ -183,10 +164,6 @@ func TestE2EAuthenticationFlow(t *testing.T) {
 		resp.Body.Close()
 	})
 }
-
-// ============================================================================
-// Provider Compatibility Tests
-// ============================================================================
 
 func TestProviderCompatibility(t *testing.T) {
 	providers := []struct {
@@ -228,7 +205,6 @@ func TestProviderCompatibility(t *testing.T) {
 				sessionEncryptionKey: "test-encryption-key-32-bytes-long",
 			}
 
-			// Test provider-specific well-known endpoint
 			client := &http.Client{}
 			resp, err := client.Get(config.providerURL)
 			if err != nil {
@@ -240,14 +216,12 @@ func TestProviderCompatibility(t *testing.T) {
 				t.Errorf("Expected status 200 for %s, got %d", provider.name, resp.StatusCode)
 			}
 
-			// Parse and verify provider-specific configuration
 			var wellKnownResp map[string]interface{}
 			err = json.NewDecoder(resp.Body).Decode(&wellKnownResp)
 			if err != nil {
 				t.Fatalf("Failed to decode %s well-known response: %v", provider.name, err)
 			}
 
-			// Verify required OIDC endpoints exist
 			requiredEndpoints := []string{"issuer", "authorization_endpoint", "token_endpoint", "jwks_uri"}
 			for _, endpoint := range requiredEndpoints {
 				if _, exists := wellKnownResp[endpoint]; !exists {
@@ -255,14 +229,11 @@ func TestProviderCompatibility(t *testing.T) {
 				}
 			}
 
-			// Test userinfo endpoint if configured
 			if userinfoURL, exists := wellKnownResp["userinfo_endpoint"]; exists {
-				// Create a request with mock authorization header
 				req, _ := http.NewRequest("GET", userinfoURL.(string), nil)
 				req.Header.Set("Authorization", "Bearer mock-token")
 
-				// This would normally require proper auth, but we're just testing the endpoint exists
-				// and responds (even with error due to invalid token)
+				// Without auth the userinfo endpoint only has to respond.
 				userResp, userErr := client.Do(req)
 				if userErr == nil {
 					userResp.Body.Close()
@@ -273,18 +244,12 @@ func TestProviderCompatibility(t *testing.T) {
 	}
 }
 
-// ============================================================================
-// Load and Stress Tests
-// ============================================================================
-
 func TestLoadHandling(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping load tests in short mode")
 	}
 
 	t.Run("ConcurrentAuthentications", func(t *testing.T) {
-		// Run the actual load test
-
 		testServer := setupMockOIDCServer(t)
 		defer testServer.Close()
 
@@ -310,21 +275,18 @@ func TestLoadHandling(t *testing.T) {
 					StartTime: time.Now(),
 				}
 
-				// Simulate authentication flow
 				client := &http.Client{
 					CheckRedirect: func(req *http.Request, via []*http.Request) error {
 						return http.ErrUseLastResponse
 					},
 				}
 
-				// Test authentication flow with client and config
 				if client != nil && config != nil {
-					// Both client and config are available for testing
 				}
 
 				result.EndTime = time.Now()
 				result.Duration = result.EndTime.Sub(result.StartTime)
-				result.Success = true // Would be determined by actual test
+				result.Success = true // placeholder: always succeeds
 
 				results <- result
 			}(i)
@@ -333,7 +295,6 @@ func TestLoadHandling(t *testing.T) {
 		wg.Wait()
 		close(results)
 
-		// Analyze results
 		successCount := 0
 		totalDuration := time.Duration(0)
 		maxDuration := time.Duration(0)
@@ -363,8 +324,6 @@ func TestLoadHandling(t *testing.T) {
 	})
 
 	t.Run("SessionScaling", func(t *testing.T) {
-		// Run the actual session scaling test
-
 		testServer := setupMockOIDCServer(t)
 		defer testServer.Close()
 
@@ -382,18 +341,15 @@ func TestLoadHandling(t *testing.T) {
 
 			activeSessions = append(activeSessions, session)
 
-			// Simulate session operations
 			session.data["authenticated"] = true
 			session.data["email"] = fmt.Sprintf("user%d@example.com", i)
 		}
 
 		t.Logf("Created %d active sessions", len(activeSessions))
 
-		// Measure memory usage
 		var m1, m2 runtime.MemStats
 		runtime.ReadMemStats(&m1)
 
-		// Simulate session cleanup
 		for i := len(activeSessions) - 1; i >= 0; i-- {
 			activeSessions[i] = nil
 			activeSessions = activeSessions[:i]
@@ -407,21 +363,15 @@ func TestLoadHandling(t *testing.T) {
 	})
 }
 
-// ============================================================================
-// Security and Edge Case Tests
-// ============================================================================
-
 func TestSecurityScenarios(t *testing.T) {
 	t.Run("CSRFProtection", func(t *testing.T) {
 		testServer := setupMockOIDCServer(t)
 		defer testServer.Close()
 
-		// Test CSRF protection by checking state parameter handling
 		client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		}}
 
-		// Test without state parameter (should handle gracefully)
 		authorizeURL := testServer.URL + "/authorize?response_type=code&client_id=test-client&redirect_uri=/callback"
 		resp, err := client.Get(authorizeURL)
 		if err != nil {
@@ -430,7 +380,6 @@ func TestSecurityScenarios(t *testing.T) {
 		resp.Body.Close()
 		t.Logf("Authorize without state returned status: %d", resp.StatusCode)
 
-		// Test with state parameter
 		authorizeURLWithState := testServer.URL + "/authorize?response_type=code&client_id=test-client&redirect_uri=/callback&state=test-csrf-state"
 		resp, err = client.Get(authorizeURLWithState)
 		if err != nil {
@@ -446,12 +395,10 @@ func TestSecurityScenarios(t *testing.T) {
 		testServer := setupMockOIDCServer(t)
 		defer testServer.Close()
 
-		// Test state parameter validation
 		client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		}}
 
-		// Test with valid state parameter
 		testState := "valid-state-parameter-123"
 		authorizeURL := testServer.URL + "/authorize?response_type=code&client_id=test-client&redirect_uri=/callback&state=" + testState
 		resp, err := client.Get(authorizeURL)
@@ -459,7 +406,6 @@ func TestSecurityScenarios(t *testing.T) {
 			t.Fatalf("Failed to call authorize endpoint: %v", err)
 		}
 
-		// Check that redirect includes the same state parameter
 		if resp.StatusCode == http.StatusFound {
 			location := resp.Header.Get("Location")
 			if !strings.Contains(location, "state="+testState) {
@@ -473,13 +419,10 @@ func TestSecurityScenarios(t *testing.T) {
 		testServer := setupMockOIDCServer(t)
 		defer testServer.Close()
 
-		// Test token replay protection by attempting to use the same authorization code twice
 		client := &http.Client{}
 
-		// Use the same authorization code twice
 		tokenData := "grant_type=authorization_code&code=test-replay-code&client_id=test-client"
 
-		// First request should work
 		resp1, err := client.Post(testServer.URL+"/token", "application/x-www-form-urlencoded", strings.NewReader(tokenData))
 		if err != nil {
 			t.Fatalf("First token request failed: %v", err)
@@ -487,7 +430,6 @@ func TestSecurityScenarios(t *testing.T) {
 		resp1.Body.Close()
 		t.Logf("First token request returned status: %d", resp1.StatusCode)
 
-		// Second request with same code (replay attempt)
 		resp2, err := client.Post(testServer.URL+"/token", "application/x-www-form-urlencoded", strings.NewReader(tokenData))
 		if err != nil {
 			t.Fatalf("Second token request failed: %v", err)
@@ -495,7 +437,7 @@ func TestSecurityScenarios(t *testing.T) {
 		resp2.Body.Close()
 		t.Logf("Second token request (replay) returned status: %d", resp2.StatusCode)
 
-		// Both succeed in mock, but in real implementation the second should fail
+		// The mock accepts the reused code; a real provider must reject it.
 		if resp1.StatusCode != http.StatusOK {
 			t.Errorf("First token request should succeed, got %d", resp1.StatusCode)
 		}
@@ -505,8 +447,6 @@ func TestSecurityScenarios(t *testing.T) {
 		testServer := setupMockOIDCServer(t)
 		defer testServer.Close()
 
-		// Test session hijacking protection by simulating different client scenarios
-		// Create two mock sessions with different characteristics
 		session1 := &MockSession{
 			id:       "session-user1-123",
 			userID:   "user1",
@@ -527,7 +467,7 @@ func TestSecurityScenarios(t *testing.T) {
 		session2.data["ip_address"] = "10.0.0.50"                      // Different IP
 		session2.data["user_agent"] = "Mozilla/5.0 (Attacker Browser)" // Different UA
 
-		// In a real implementation, session2 should be rejected due to different IP/UA
+		// The test does not check that a different IP or user agent is rejected.
 		if session1.data["ip_address"] != session2.data["ip_address"] {
 			t.Logf("Detected potential session hijacking: IP changed from %s to %s",
 				session1.data["ip_address"], session2.data["ip_address"])
@@ -542,20 +482,16 @@ func TestSecurityScenarios(t *testing.T) {
 
 func TestEdgeCases(t *testing.T) {
 	t.Run("NetworkInterruption", func(t *testing.T) {
-		// Test network interruption handling with client timeouts
-		client := &http.Client{Timeout: 100 * time.Millisecond} // Very short timeout
+		client := &http.Client{Timeout: 100 * time.Millisecond} // very short timeout
 
-		// Try to connect to a non-existent server to simulate network issues
-		_, err := client.Get("http://192.0.2.0:12345/.well-known/openid-configuration") // RFC3330 test IP
+		_, err := client.Get("http://192.0.2.0:12345/.well-known/openid-configuration") // reserved TEST-NET address
 		if err == nil {
 			t.Error("Expected network error for unreachable server")
 		}
 
-		// Test with proper server but simulate timeout
 		testServer := setupMockOIDCServer(t)
 		defer testServer.Close()
 
-		// This should succeed with reasonable timeout
 		client.Timeout = 5 * time.Second
 		resp, err := client.Get(testServer.URL + "/.well-known/openid-configuration")
 		if err != nil {
@@ -566,10 +502,9 @@ func TestEdgeCases(t *testing.T) {
 	})
 
 	t.Run("ProviderDowntime", func(t *testing.T) {
-		// Test provider downtime by attempting to reach stopped server
 		testServer := setupMockOIDCServer(t)
 		testURL := testServer.URL
-		testServer.Close() // Simulate provider downtime
+		testServer.Close()
 
 		client := &http.Client{Timeout: 1 * time.Second}
 		_, err := client.Get(testURL + "/.well-known/openid-configuration")
@@ -577,7 +512,6 @@ func TestEdgeCases(t *testing.T) {
 			t.Error("Expected error when provider is down")
 		}
 
-		// Test that error is handled gracefully
 		if strings.Contains(err.Error(), "connection refused") ||
 			strings.Contains(err.Error(), "no such host") ||
 			strings.Contains(err.Error(), "timeout") {
@@ -588,8 +522,6 @@ func TestEdgeCases(t *testing.T) {
 	})
 
 	t.Run("MalformedTokens", func(t *testing.T) {
-		// Test malformed token handling
-
 		malformedTokens := []string{
 			"",                        // Empty token
 			"invalid-jwt",             // Invalid format
@@ -599,18 +531,16 @@ func TestEdgeCases(t *testing.T) {
 
 		for _, token := range malformedTokens {
 			t.Run(fmt.Sprintf("Token: %s", token), func(t *testing.T) {
-				// Test would validate error handling for malformed tokens
+				// Nothing validates these tokens here.
 				_ = token
 			})
 		}
 	})
 
 	t.Run("ExpiredTokens", func(t *testing.T) {
-		// Test expired token handling
 		testServer := setupMockOIDCServer(t)
 		defer testServer.Close()
 
-		// Create a mock expired token (this is just for testing structure)
 		expiredToken := &MockSession{
 			id:       "expired-session",
 			userID:   "test-user",
@@ -620,7 +550,6 @@ func TestEdgeCases(t *testing.T) {
 		}
 		expiredToken.data["expires_at"] = time.Now().Add(-1 * time.Hour).Unix() // Expired 1 hour ago
 
-		// Check if token is expired
 		expiresAt := expiredToken.data["expires_at"].(int64)
 		if time.Unix(expiresAt, 0).After(time.Now()) {
 			t.Error("Token should be detected as expired")
@@ -628,20 +557,15 @@ func TestEdgeCases(t *testing.T) {
 			t.Logf("Token correctly identified as expired (expired at %v)", time.Unix(expiresAt, 0))
 		}
 
-		// Check session age
 		if time.Since(expiredToken.lastUsed) > 24*time.Hour {
 			t.Logf("Session correctly identified as stale (last used %v)", expiredToken.lastUsed)
 		}
 	})
 }
 
-// ============================================================================
-// Performance and Resource Tests
-// ============================================================================
-
 func TestResourceManagement(t *testing.T) {
 	t.Run("MemoryLeaks", func(t *testing.T) {
-		// Test for memory leaks during session lifecycle
+		// Session create and destroy must not grow memory.
 
 		testServer := setupMockOIDCServer(t)
 		defer testServer.Close()
@@ -649,22 +573,18 @@ func TestResourceManagement(t *testing.T) {
 		var m1, m2 runtime.MemStats
 		runtime.ReadMemStats(&m1)
 
-		// Simulate multiple authentication cycles
 		for i := 0; i < 100; i++ {
-			// Create and destroy sessions
 			session := &MockSession{
 				id:   fmt.Sprintf("session-%d", i),
 				data: make(map[string]interface{}),
 			}
 
-			// Simulate session lifecycle
 			session.data["authenticated"] = true
 			session.data["tokens"] = map[string]string{
 				"access_token": "mock-token",
 				"id_token":     "mock-id-token",
 			}
 
-			// Cleanup
 			session.data = nil
 			session = nil
 		}
@@ -676,27 +596,23 @@ func TestResourceManagement(t *testing.T) {
 		if m2.Alloc >= m1.Alloc {
 			memoryGrowth = int64(m2.Alloc - m1.Alloc)
 		} else {
-			memoryGrowth = -int64(m1.Alloc - m2.Alloc) // Memory decreased
+			memoryGrowth = -int64(m1.Alloc - m2.Alloc) // memory shrank
 		}
 		t.Logf("Memory growth after 100 cycles: %d bytes", memoryGrowth)
 
-		// Allow some memory growth, but not excessive
-		if memoryGrowth > 1024*1024 { // 1MB threshold
+		// Allow up to 1MB growth.
+		if memoryGrowth > 1024*1024 { // 1MB
 			t.Errorf("Excessive memory growth detected: %d bytes", memoryGrowth)
 		}
 	})
 
 	t.Run("GoroutineLeaks", func(t *testing.T) {
-		// Test for goroutine leaks
-
 		initialGoroutines := runtime.NumGoroutine()
 
-		// Simulate operations that might create goroutines
 		for i := 0; i < 10; i++ {
-			// Mock operations would go here
 		}
 
-		time.Sleep(100 * time.Millisecond) // Allow goroutines to finish
+		time.Sleep(100 * time.Millisecond) // let goroutines finish
 		runtime.GC()
 
 		finalGoroutines := runtime.NumGoroutine()
@@ -705,15 +621,11 @@ func TestResourceManagement(t *testing.T) {
 		t.Logf("Goroutine count - Initial: %d, Final: %d, Growth: %d",
 			initialGoroutines, finalGoroutines, goroutineGrowth)
 
-		if goroutineGrowth > 2 { // Allow small variance
+		if goroutineGrowth > 2 { // small variance
 			t.Errorf("Potential goroutine leak detected: %d new goroutines", goroutineGrowth)
 		}
 	})
 }
-
-// ============================================================================
-// Mock Implementations
-// ============================================================================
 
 type MockConfig struct {
 	providerURL          string
@@ -742,10 +654,6 @@ type TestResult struct {
 	Success   bool
 }
 
-// ============================================================================
-// Mock Server Setup Functions
-// ============================================================================
-
 func setupMockOIDCServer(t *testing.T) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -771,7 +679,6 @@ func setupGenericOIDCServer(t *testing.T) *httptest.Server {
 
 func setupAzureADServer(t *testing.T) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Azure AD specific mock responses
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
 			handleAzureWellKnownEndpoint(w, r)
@@ -783,7 +690,6 @@ func setupAzureADServer(t *testing.T) *httptest.Server {
 
 func setupGoogleServer(t *testing.T) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Google specific mock responses
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
 			handleGoogleWellKnownEndpoint(w, r)
@@ -792,10 +698,6 @@ func setupGoogleServer(t *testing.T) *httptest.Server {
 		}
 	}))
 }
-
-// ============================================================================
-// Mock Endpoint Handlers
-// ============================================================================
 
 func handleWellKnownEndpoint(w http.ResponseWriter, r *http.Request) {
 	response := map[string]interface{}{
@@ -846,7 +748,6 @@ func handleGoogleWellKnownEndpoint(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAuthorizeEndpoint(w http.ResponseWriter, r *http.Request) {
-	// Mock authorization endpoint
 	state := r.URL.Query().Get("state")
 	redirectURI := r.URL.Query().Get("redirect_uri")
 
@@ -855,13 +756,11 @@ func handleAuthorizeEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Simulate successful authorization
 	callbackURL := fmt.Sprintf("%s?code=mock-auth-code&state=%s", redirectURI, state)
 	http.Redirect(w, r, callbackURL, http.StatusFound)
 }
 
 func handleTokenEndpoint(w http.ResponseWriter, r *http.Request) {
-	// Mock token endpoint
 	response := map[string]interface{}{
 		"access_token":  "mock-access-token",
 		"id_token":      "mock.id.token",
@@ -875,7 +774,6 @@ func handleTokenEndpoint(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleUserInfoEndpoint(w http.ResponseWriter, r *http.Request) {
-	// Mock userinfo endpoint
 	response := map[string]interface{}{
 		"sub":   "mock-user-id",
 		"email": "test@example.com",
@@ -887,7 +785,6 @@ func handleUserInfoEndpoint(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleJWKSEndpoint(w http.ResponseWriter, r *http.Request) {
-	// Mock JWKS endpoint
 	response := map[string]interface{}{
 		"keys": []interface{}{},
 	}
