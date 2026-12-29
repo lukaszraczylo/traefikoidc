@@ -7,17 +7,7 @@ import (
 	"time"
 )
 
-// ============================================================================
-// R189: the global health-check pass is single-threaded
-// ---------------------------------------------------------------------------
-// globalPerformHealthChecks runs from more than one goroutine — the shared
-// singleton task's run loop AND the once-guarded StartBackgroundTask path —
-// so a health check registered via the public RegisterHealthCheck API could
-// be invoked concurrently (a latent production race, and the source of an
-// intermittent full-suite race once tests register a health check that
-// mutates a captured value). The global pass is now serialized.
-// Fail-on-old: a slow health check, invoked from many goroutines at once,
-// sees concurrent (overlapping) invocations.
+// globalPerformHealthChecks can run from several goroutines, so the pass must be serialized.
 func TestR189_GlobalHealthCheckPassIsSerialized(t *testing.T) {
 	logger := GetSingletonNoOpLogger()
 	config := DefaultGracefulDegradationConfig()
@@ -28,21 +18,19 @@ func TestR189_GlobalHealthCheckPassIsSerialized(t *testing.T) {
 	var active, maxActive int64
 	gd.RegisterHealthCheck("svc", func() bool {
 		cur := atomic.AddInt64(&active, 1)
-		// Record peak concurrency.
 		for {
 			m := atomic.LoadInt64(&maxActive)
 			if cur <= m || atomic.CompareAndSwapInt64(&maxActive, m, cur) {
 				break
 			}
 		}
-		// Widen the window so an unsynchronized implementation overlaps.
+		// Widen the window for overlap.
 		time.Sleep(2 * time.Millisecond)
 		atomic.AddInt64(&active, -1)
 		return true
 	})
 
-	// Ensure the instance is visible to the global pass regardless of the
-	// async startHealthCheckRoutine registration timing.
+	// Register directly: async registration timing does not matter.
 	gdInstances.Lock()
 	gdInstances.set[gd] = struct{}{}
 	gdInstances.Unlock()

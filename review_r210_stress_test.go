@@ -8,12 +8,7 @@ import (
 	"testing"
 )
 
-// TestServeHTTPConcurrentLive is a concurrency hammer on the REAL middleware
-// instance: many goroutines drive ServeHTTP through the shared hot path
-// (security headers, session pool, shouldBypass, limiter, requestState
-// capture) while others hit the callback branch, run under -race. Catches
-// shared-state races (session-pool bleed, limiter, header applier) that
-// sequential tests miss (R210).
+// Concurrency test of the real ServeHTTP hot path and callback branch. Run with -race.
 func TestServeHTTPConcurrentLive(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

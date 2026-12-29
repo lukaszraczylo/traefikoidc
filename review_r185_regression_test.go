@@ -7,19 +7,8 @@ import (
 	"testing"
 )
 
-// ============================================================================
-// R185: per-source rate limiting at the OIDC gate
-// ---------------------------------------------------------------------------
-// Previously the only rate limit was the shared token-origin bucket, so a
-// single external host hammering the login gate (initiate-auth redirects or
-// authorization-code callbacks) consumed the shared bucket and degraded
-// every user's callback to a 429/500. A per-external-source throttle
-// (PerSourceLoginRateLimit, auth events per minute) now isolates a burst:
-// one external source roughly exceeding the rate gets 429 + Retry-After,
-// while internal / loopback / link-local sources (reverse proxies,
-// in-cluster callers) are trusted and never throttled.
-// Fail-on-old: no per-source limiter existed, so repeated callbacks from
-// the same external source were never throttled (never a 429).
+// One external source flooding the login gate is throttled per source (429 with Retry-After) and
+// cannot drain the shared limiter. Internal and loopback sources are exempt.
 func TestR185_ExternalSourceIsThrottled(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -43,7 +32,7 @@ func TestR185_ExternalSourceIsThrottled(t *testing.T) {
 		rw := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/callback?state=s&code=c", nil)
 		req.Header.Set("Accept", "text/html")
-		req.Header.Set("X-Forwarded-For", "8.8.8.8") // external source
+		req.Header.Set("X-Forwarded-For", "8.8.8.8") // spoofed header
 		oidc.ServeHTTP(rw, req)
 		if rw.Code == http.StatusTooManyRequests {
 			throttled = true
@@ -58,7 +47,7 @@ func TestR185_ExternalSourceIsThrottled(t *testing.T) {
 	}
 }
 
-// Internal / loopback sources are trusted and must never be throttled.
+// Internal and loopback sources are never throttled.
 func TestR185_InternalSourceNeverThrottled(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -82,10 +71,7 @@ func TestR185_InternalSourceNeverThrottled(t *testing.T) {
 			rw := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, "/callback?state=s&code=c", nil)
 			req.Header.Set("Accept", "text/html")
-			// RemoteAddr, not X-Forwarded-For, is what PerSourceLoginRateLimit
-			// keys and classifies on (FIX-11): X-Forwarded-For is
-			// attacker-controlled and must never decide "internal". IPv6
-			// RemoteAddr needs bracketing for SplitHostPort.
+			// Keyed on RemoteAddr, never X-Forwarded-For. IPv6 needs brackets for SplitHostPort.
 			if strings.Contains(src, ":") {
 				req.RemoteAddr = "[" + src + "]:54321"
 			} else {

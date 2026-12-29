@@ -10,18 +10,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// TestR179_CallbackRateLimitReturns429 regresses auth_flow.go/how the
-// shared rate limiter is surfaced during the OIDC callback. When the
-// global token-origin limiter is exhausted, verifyTokenWithOpts returns
-// ErrRateLimitExceeded; handleCallback must answer 429 (a rate limit), not
-// a generic 500. Fail-on-old: 500.
-//
-// FIX-32 removed the Retry-After header this 429 used to carry: by the
-// time it is sent, clearOneTimeAuthState has already destroyed the
-// csrf/nonce/code_verifier and the authorization code has already been
-// redeemed at the IdP, so a client that honors Retry-After and retries
-// this exact callback URL is guaranteed to hit "CSRF token missing in
-// session" instead of a successful retry. The user must restart login.
+// An exhausted rate limiter during the callback answers 429, not 500, without Retry-After: the
+// one-time state is gone, so the user restarts login.
 func TestR179_CallbackRateLimitReturns429(t *testing.T) {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -42,14 +32,13 @@ func TestR179_CallbackRateLimitReturns429(t *testing.T) {
 		userIdentifierClaim: "email",
 		authURL:             "https://auth.example.com/authorize",
 		sessionManager:      sessionManager,
-		tokenVerifier:       nil, // set to self below so verify hits the limiter
+		tokenVerifier:       nil, // set to self below, so verification hits the limiter
 	}
 	oidc.tokenVerifier = oidc
-	// Exhausted limiter: burst 0, so every Allow() is false.
+	// Burst 0 denies every Allow().
 	oidc.limiter = rate.NewLimiter(rate.Every(time.Hour), 0)
 
-	// Exchange succeeds (valid access + id token); the rate limit fires
-	// at verifyToken.
+	// The exchange succeeds; the limit applies at verification.
 	ts := NewTestSuite(t)
 	ts.Setup()
 	idToken, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
@@ -101,10 +90,7 @@ func TestR179_CallbackRateLimitReturns429(t *testing.T) {
 	}
 }
 
-// TestR179_PanicRecoverySetsNoStore regresses middleware.go: a handler
-// panic recovered by ServeHTTP must answer a 500 with Cache-Control:
-// no-store (consistent with every other auth-failure response), so an
-// intermediary cannot cache a bug-induced 500.
+// A recovered handler panic answers 500 with Cache-Control: no-store.
 func TestR179_PanicRecoverySetsNoStore(t *testing.T) {
 	oidc := &TraefikOidc{
 		logger: NewLogger("error"),

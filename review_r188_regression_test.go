@@ -8,19 +8,9 @@ import (
 	"github.com/gorilla/sessions"
 )
 
-// ============================================================================
-// R188: cross-chunk integrity binds chunked-token chunks to one another
-// ---------------------------------------------------------------------------
-// Each chunk is individually authenticated by its own securecookie MAC, so a
-// forged chunk is impossible; but an authentic-but-mixed set (a stale chunk
-// from an earlier session combined with the current session's chunks, where
-// counts still match) previously assembled silently into a wrong token that
-// only surfaced as a downstream JWT validation failure (→ forced re-auth).
-// New writes now store a SHA-256 of the assembled chunk string on every
-// chunk; processChunkedToken verifies it on read. Absent (old sessions) →
-// skipped, preserving backward compatibility.
-// Fail-on-old: a mixed set with matching count returns the reassembled
-// token; the integrity check now rejects it with an error.
+// Each chunk has its own MAC, but an authentic mix of chunks from two writes would reassemble
+// silently. A SHA-256 of the whole string on every chunk detects it; old sessions without it are
+// accepted.
 func TestR188_ChunkIntegrityDetectsMixedChunks(t *testing.T) {
 	cm := NewChunkManager(NewLogger(DefaultLogLevel))
 	config := TokenConfig{
@@ -31,9 +21,7 @@ func TestR188_ChunkIntegrityDetectsMixedChunks(t *testing.T) {
 		MaxChunkSize: maxCookieSize,
 	}
 
-	// Reassembled chunks form the opaque token "aaabbb"; but chunk 0's
-	// stored integrity was computed over a DIFFERENT string (a stale chunk
-	// from another session), so the set is mixed despite counts matching.
+	// Chunk 0's integrity value belongs to a different string: a mixed set with matching count.
 	chunks := map[int]*sessions.Session{
 		0: {Values: map[interface{}]interface{}{
 			"token_chunk":     "aaa",
@@ -52,7 +40,7 @@ func TestR188_ChunkIntegrityDetectsMixedChunks(t *testing.T) {
 	}
 }
 
-// A consistent set with a matching integrity value must still assemble.
+// A consistent set assembles.
 func TestR188_ChunkIntegrityValidSetStillSucceeds(t *testing.T) {
 	cm := NewChunkManager(NewLogger(DefaultLogLevel))
 	config := TokenConfig{

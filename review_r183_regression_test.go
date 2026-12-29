@@ -11,17 +11,7 @@ import (
 	"github.com/gorilla/sessions"
 )
 
-// ============================================================================
-// R183: chunked-token read scan is bounded
-// ---------------------------------------------------------------------------
-// getTokenChunkSessions iterated "for i := 0; ; i++" until the first gap,
-// doing one securecookie decrypt per candidate chunk cookie, bounded only by
-// the ~8KB Cookie header. processChunkedToken only ever uses up to
-// MaxChunks (50) and errors above that, so scanning past 50 was pure
-// wasted decrypt work (a modest attacker-amplification vector). The scan is
-// now capped at MaxChunks; the overflow → error result is unchanged.
-// Fail-on-old: with 200 valid chunk cookies the unbounded loop performs
-// 201 Get calls; the bounded loop performs at most 51.
+// The chunk read scan stops at MaxChunks (50), so junk chunk cookies cannot amplify decrypt work.
 func TestR183_ChunkReadScanIsBounded(t *testing.T) {
 	spy := &chunkSpyStore{}
 	sm := createTestSessionManager(t)
@@ -39,8 +29,7 @@ func TestR183_ChunkReadScanIsBounded(t *testing.T) {
 	}
 }
 
-// The bound must not suppress the >MaxChunks overflow signal: with 200
-// valid chunks present, processChunkedToken still sees >50 and errors.
+// The bound must not hide the overflow error.
 func TestR183_ChunkReadStillDetectsOverflow(t *testing.T) {
 	spy := &chunkSpyStore{}
 	sm := createTestSessionManager(t)
@@ -48,7 +37,7 @@ func TestR183_ChunkReadStillDetectsOverflow(t *testing.T) {
 
 	chunks := make(map[int]*sessions.Session)
 	sm.getTokenChunkSessions(httptest.NewRequest(http.MethodGet, "/", nil), "_t", chunks)
-	if len(chunks) != 51 { // indices 0..50: 51 entries, still > MaxChunks=50
+	if len(chunks) != 51 { // indices 0..50: 51 entries, still over MaxChunks=50
 		t.Fatalf("expected 51 loaded chunk sessions for overflow detection, got %d", len(chunks))
 	}
 }
@@ -59,7 +48,7 @@ type chunkSpyStore struct {
 
 func (s *chunkSpyStore) Get(_ *http.Request, name string) (*sessions.Session, error) {
 	s.gets.Add(1)
-	// Valid chunk cookies for indices 0..200, then a gap.
+	// Valid chunks 0..200, then a gap.
 	idx := -1
 	if i := strings.LastIndexByte(name, '_'); i >= 0 {
 		_, _ = fmt.Sscanf(name[i+1:], "%d", &idx)

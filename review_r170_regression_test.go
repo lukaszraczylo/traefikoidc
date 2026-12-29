@@ -7,19 +7,8 @@ import (
 	"testing"
 )
 
-// TestR170_PreservesChunkedOldAccessTokenOnNewTooLarge regresses a gap in the
-// R122 fix to SetAccessToken (session.go): R122 covered the case where the
-// PREVIOUS access token was stored inline (accessSession.Values["token"]),
-// but NOT the case where the previous token was itself large enough to be
-// stored as CHUNKS (sd.accessTokenChunks). The early
-//
-//	for k := range sd.accessTokenChunks { delete }
-//
-// still ran before the new token's chunk validation, so when a new token's
-// compressed size lands in the (70KB, 100KB] band (splitIntoChunks yields
-// >50 chunks at maxCookieSize=1400) the write aborts after already wiping
-// the previous chunked access token — the user keeps a session whose valid
-// access token is gone, forcing an unnecessary re-authentication.
+// SetAccessToken must not delete the previous chunked token before the new one's chunks are
+// validated: a new token needing more than 50 chunks aborts.
 func TestR170_PreservesChunkedOldAccessTokenOnNewTooLarge(t *testing.T) {
 	sm, err := NewSessionManager("test-encryption-key-32-characters", false, "", "", 0, NewLogger("error"))
 	if err != nil {
@@ -32,8 +21,7 @@ func TestR170_PreservesChunkedOldAccessTokenOnNewTooLarge(t *testing.T) {
 	}
 	t.Cleanup(sess.returnToPoolSafely)
 
-	// A previous access token large enough to be stored as chunks (> maxCookieSize)
-	// but under the 50-chunk cap: ~30KB of incompressible data.
+	// About 30KB: chunked, under the 50-chunk cap.
 	oldRaw := make([]byte, 30*1024)
 	if _, err := cryptorand.Read(oldRaw); err != nil {
 		t.Fatal(err)
@@ -48,9 +36,7 @@ func TestR170_PreservesChunkedOldAccessTokenOnNewTooLarge(t *testing.T) {
 		t.Fatal("precondition: old access token should be stored as chunks")
 	}
 
-	// A new incompressible token whose compressed size lands between
-	// 50*maxCookieSize (70KB) and the 100KB cap, so the chunked branch
-	// splits into >50 chunks and aborts after too-many-chunks.
+	// Compresses to between 70KB and the 100KB cap, so it needs more than 50 chunks.
 	newRaw := make([]byte, 60*1024)
 	if _, err := cryptorand.Read(newRaw); err != nil {
 		t.Fatal(err)

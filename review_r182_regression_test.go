@@ -6,17 +6,8 @@ import (
 	"testing"
 )
 
-// ============================================================================
-// R182: OIDC callback must be HTTP GET only (RFC 6749 §3.1.2)
-// ---------------------------------------------------------------------------
-// The callback branch dispatched handleCallback on any method matched by
-// path. handleCallback reads code/state/error only from the query string
-// (form_post is not supported), so a HEAD or other non-GET probe reached
-// the full exchange logic and consumed one-time state, or failed
-// confusingly ("No authorization code received in callback"). The branch
-// now rejects non-GET with 405 + no-store.
-// Fail-on-old: POST to the callback reached handleCallback and returned
-// 400 ("CSRF token missing" on a fresh session) instead of 405.
+// The OIDC callback accepts GET only: other methods get 405 and no-store, and consume no one-time
+// state.
 func TestR182_CallbackRejectsNonGetMethod(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -51,9 +42,7 @@ func TestR182_CallbackRejectsNonGetMethod(t *testing.T) {
 	}
 }
 
-// A legitimate GET that reaches the callback still proceeds (does not hit
-// the method gate). With no session CSRF it returns 400 for the missing
-// CSRF rather than 405.
+// A GET passes the method gate and returns 400 for the missing CSRF.
 func TestR182_GetCallbackNotRejectedByMethodGate(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

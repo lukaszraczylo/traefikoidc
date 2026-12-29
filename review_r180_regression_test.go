@@ -12,25 +12,15 @@ import (
 	"time"
 )
 
-// ============================================================================
-// R180-1: OIDC env fallback
-// ---------------------------------------------------------------------------
-// The example deployment (examples/complete-traefik-config.yaml) documents
-// OIDC_CLIENT_ID / OIDC_CLIENT_SECRET / OIDC_PROVIDER_URL as optional env
-// fallbacks ("Plugin configuration takes precedence!"), but Config had no
-// ApplyEnvFallbacks and zero code read those vars — an operator following the
-// docs got a silent no-op and then "providerURL is required". Config now
-// applies them before the required-field guards in Validate.
-// Fail-on-old: providerURL is required → Validate returns error, fields
-// stay empty.
+// OIDC_CLIENT_ID, OIDC_CLIENT_SECRET and OIDC_PROVIDER_URL are env fallbacks applied before
+// Validate's required-field checks.
 func TestR180_OIDCEnvFallback_PopulatesEmptyFields(t *testing.T) {
 	t.Setenv("OIDC_PROVIDER_URL", "https://auth.example.com")
 	t.Setenv("OIDC_CLIENT_ID", "env-client")
 	t.Setenv("OIDC_CLIENT_SECRET", "env-secret")
 
 	config := CreateConfig()
-	// The three OIDC fields are intentionally left empty so the env
-	// fallback must supply them.
+	// Left empty so the env fallback supplies them.
 	config.CallbackURL = "/callback"
 	config.SessionEncryptionKey = strings.Repeat("a", MinSessionEncryptionKeyLength)
 
@@ -48,8 +38,7 @@ func TestR180_OIDCEnvFallback_PopulatesEmptyFields(t *testing.T) {
 	}
 }
 
-// Config (dynamic) must take precedence over env: an explicitly-set field
-// is never overwritten by an env fallback.
+// Explicit config wins over env.
 func TestR180_OIDCEnvFallback_ConfigTakesPrecedence(t *testing.T) {
 	t.Setenv("OIDC_CLIENT_ID", "env-client")
 	t.Setenv("OIDC_PROVIDER_URL", "https://env.example.com")
@@ -69,20 +58,10 @@ func TestR180_OIDCEnvFallback_ConfigTakesPrecedence(t *testing.T) {
 	}
 }
 
-// ============================================================================
-// R180-2: main circuit breaker counts open-rejects as failures
-// ---------------------------------------------------------------------------
-// ExecuteWithContext returned "circuit breaker is open" after only
-// RecordRequest(); a request rejected while open was never recorded as a
-// failure, so GetBaseMetrics success_rate (successes/total_requests) and
-// total_failures understated actual admission (inconsistent with the
-// internal/recovery circuit breaker). Open-rejects now call RecordFailure.
-// Fail-on-old: total_failures stays 0 after an open-reject.
+// A request rejected by an open circuit breaker counts as a failure in GetBaseMetrics.
 func TestR180_CircuitBreakerOpenRejectionCountedAsFailure(t *testing.T) {
 	cb := NewCircuitBreaker(DefaultCircuitBreakerConfig(), NewLogger("error"))
-	// Force the circuit open and keep it open (openedAt now, so the
-	// open→half-open timer has not elapsed; see FIX-01, which moved the
-	// open timer off the promoted lastFailureTime field).
+	// Open, with the open timer not elapsed.
 	cb.state = CircuitBreakerOpen
 	cb.openedAt = time.Now()
 
@@ -97,7 +76,7 @@ func TestR180_CircuitBreakerOpenRejectionCountedAsFailure(t *testing.T) {
 	totalRequests := metrics["total_requests"].(int64)
 	totalFailures := metrics["total_failures"].(int64)
 
-	if totalRequests != 1 { // the single ExecuteWithContext below
+	if totalRequests != 1 {
 		t.Errorf("total_requests = %d, want 1", totalRequests)
 	}
 	if totalFailures != 1 {
@@ -105,16 +84,8 @@ func TestR180_CircuitBreakerOpenRejectionCountedAsFailure(t *testing.T) {
 	}
 }
 
-// ============================================================================
-// R180-3: DCR clientAssertion write must hold metadataMu (data race)
-// ---------------------------------------------------------------------------
-// The R162 private_key_jwt reconcile wrote t.clientAssertion AFTER
-// metadataMu.Unlock(), but every reader (clientCredentials) snapshots it
-// under metadataMu.RLock — a lock-mismatch data race with the request
-// path (performDynamicClientRegistration runs in the metadata-refresh and
-// recovery goroutines). The write is now folded under the lock.
-// Fail-on-old: go test -race reports a DATA RACE between the unlocked
-// R162 write and concurrent clientCredentials reads.
+// The DCR write of clientAssertion holds metadataMu, which readers (clientCredentials) use. Needs
+// -race.
 func TestR180_DCRAssertionWriteHoldsMetadataLock(t *testing.T) {
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -148,8 +119,7 @@ func TestR180_DCRAssertionWriteHoldsMetadataLock(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	// Continuous readers: mirror the request path that snapshots client
-	// credentials (and clientAssertion) under metadataMu.RLock.
+	// Readers snapshot client credentials under RLock.
 	for r := 0; r < 4; r++ {
 		wg.Add(1)
 		go func() {
@@ -160,8 +130,7 @@ func TestR180_DCRAssertionWriteHoldsMetadataLock(t *testing.T) {
 		}()
 	}
 	for i := 0; i < 300; i++ {
-		// Re-arm the R162 reconcile while holding the lock (so this reset
-		// itself is not the source of any race).
+		// Reset under the lock so the reset is not the race.
 		tObj.metadataMu.Lock()
 		tObj.clientAssertion = nil
 		tObj.metadataMu.Unlock()

@@ -6,13 +6,8 @@ import (
 	"time"
 )
 
-// TestR178_StopMonitoringActuallyStopsGlobalTask regresses memory_monitor.go:
-// StopMonitoring looked up the "memory-monitor" task via
-// GetGlobalTaskRegistry().GetTask, but CreateSingletonTask stores the task in
-// the ResourceManager's registry, NOT in TaskRegistry.tasks (the R88 split).
-// So GetTask always returned not-exists, Stop was never called, the monitor's
-// ticker goroutine ran on past shutdown, and globalMonitoringStarted stayed
-// true. StopMonitoring must actually stop the task and clear the flag.
+// StopMonitoring must stop the "memory-monitor" task in the ResourceManager, where
+// CreateSingletonTask stores it, and clear globalMonitoringStarted.
 func TestR178_StopMonitoringActuallyStopsGlobalTask(t *testing.T) {
 	ResetGlobalMemoryMonitor()
 	ResetGlobalTaskRegistry()

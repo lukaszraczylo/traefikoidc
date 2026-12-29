@@ -1,17 +1,7 @@
 package traefikoidc
 
-// Round-2 verifier regression for FIX-17: UniversalCache.SetIfAbsent's
-// cross-replica guarantee must hold when the shared Redis backend is
-// wrapped by resilience.CircuitBreakerBackend or resilience.HealthCheckBackend
-// — the configuration docs/REDIS.md and examples/redis-config.yaml recommend
-// running in production. At round-1 HEAD neither wrapper implements SetNX,
-// so the c.backend.(backendSetNXer) type assertion in
-// UniversalCache.SetIfAbsent silently fails and every call falls back to
-// setIfAbsentLocal, which only ever looks at and writes THIS process's
-// in-memory map: two replicas sharing the same wrapped Redis backend both
-// see "absent" and both claim, and the key is never written to Redis at
-// all. See review_fix17_setifabsent_test.go for the primitive's unwrapped
-// contract.
+// SetIfAbsent must reach Redis through CircuitBreakerBackend and HealthCheckBackend wrappers, or
+// each replica claims locally.
 
 import (
 	"testing"
@@ -24,12 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// twoReplicaSetIfAbsentWinner drives SetIfAbsent for the same key on two
-// separate UniversalCache instances that share one wrapped backend
-// (simulating two Traefik replicas behind the same Redis). It asserts
-// exactly one claims the key AND that the write actually reached the shared
-// miniredis instance — the two properties setIfAbsentLocal cannot deliver
-// together across replicas.
+// twoReplicaSetIfAbsentWinner asserts that exactly one of two replicas claims the key and that the
+// write reached Redis.
 func twoReplicaSetIfAbsentWinner(t *testing.T, wrap func(backends.CacheBackend) backends.CacheBackend) {
 	t.Helper()
 
@@ -69,18 +55,14 @@ func twoReplicaSetIfAbsentWinner(t *testing.T, wrap func(backends.CacheBackend) 
 	assert.NotEmpty(t, keys, "SetIfAbsent's claim must be written to the shared Redis backend, not kept process-local")
 }
 
-// TestFIX17R2_UniversalCacheSetIfAbsent_CircuitBreakerWrappedRedis_CrossReplica
-// pins the case docs/REDIS.md and examples/redis-config.yaml recommend
-// (enableCircuitBreaker: true).
+// Circuit breaker wrapper.
 func TestFIX17R2_UniversalCacheSetIfAbsent_CircuitBreakerWrappedRedis_CrossReplica(t *testing.T) {
 	twoReplicaSetIfAbsentWinner(t, func(b backends.CacheBackend) backends.CacheBackend {
 		return resilience.NewCircuitBreakerBackend(b, nil)
 	})
 }
 
-// TestFIX17R2_UniversalCacheSetIfAbsent_HealthCheckWrappedRedis_CrossReplica
-// pins the case docs/REDIS.md and examples/redis-config.yaml recommend
-// (enableHealthCheck: true).
+// Health check wrapper.
 func TestFIX17R2_UniversalCacheSetIfAbsent_HealthCheckWrappedRedis_CrossReplica(t *testing.T) {
 	twoReplicaSetIfAbsentWinner(t, func(b backends.CacheBackend) backends.CacheBackend {
 		hc := resilience.NewHealthCheckBackend(b, nil)
@@ -89,12 +71,7 @@ func TestFIX17R2_UniversalCacheSetIfAbsent_HealthCheckWrappedRedis_CrossReplica(
 	})
 }
 
-// TestFIX17R2_UniversalCacheSetIfAbsent_HealthCheckThenCircuitBreakerWrappedRedis_CrossReplica
-// pins the production wiring order in initializeCachesWithRedis
-// (universal_cache_singleton.go): circuit breaker wraps the raw backend
-// first, then health check wraps the circuit breaker, when both are
-// enabled (both default to true — see internal/cache/backends/config.go
-// DefaultRedisConfig).
+// Both wrappers in initializeCachesWithRedis order: circuit breaker inside health check.
 func TestFIX17R2_UniversalCacheSetIfAbsent_HealthCheckThenCircuitBreakerWrappedRedis_CrossReplica(t *testing.T) {
 	twoReplicaSetIfAbsentWinner(t, func(b backends.CacheBackend) backends.CacheBackend {
 		cb := resilience.NewCircuitBreakerBackend(b, nil)

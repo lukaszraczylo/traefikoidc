@@ -2,10 +2,7 @@ package traefikoidc
 
 import "testing"
 
-// FuzzParseJWTFuzz verifies parseJWT (used on attacker-controlled cookies /
-// bearer tokens) never panics on arbitrary input — no slice OOB, no
-// unbounded alloc, no JSON-engine surprise. It must return an error or a
-// valid JWT, never panic (R193).
+// parseJWT reads attacker-controlled input and must never panic.
 func FuzzParseJWTFuzz(f *testing.F) {
 	seeds := []string{
 		"",

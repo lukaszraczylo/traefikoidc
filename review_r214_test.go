@@ -6,17 +6,8 @@ import (
 	"time"
 )
 
-// TestBearerFailureTrackerSweepBoundsMemory guards the R117 sweep, as
-// refined by FIX-28: under a flood of distinct source IPs, the tracker's
-// memory is bounded once entries age past the counting window — not
-// instantly at the threshold. FIX-28 found that sweeping ANY untripped
-// entry once the map crossed the threshold (ignoring how recently it
-// started) let an attacker flood many other source IPs to force a sweep
-// that discarded every OTHER source's genuinely in-progress, still-fresh
-// counter, resetting them before they could ever trip. So a fresh flood
-// within the window is now expected to grow past the threshold — that is
-// the fix, not a regression — while entries that age past the window still
-// get swept, which this test verifies in a second phase.
+// The failure tracker is bounded once entries age past the window. A fresh flood may exceed the
+// sweep threshold, so in-progress counters are not discarded.
 func TestBearerFailureTrackerSweepBoundsMemory(t *testing.T) {
 	bt := newBearerFailureTracker(20, time.Minute, time.Minute)
 
@@ -33,8 +24,7 @@ func TestBearerFailureTrackerSweepBoundsMemory(t *testing.T) {
 		t.Fatalf("a flood of fresh (within-window) sources must NOT be swept — that would let an attacker evict other sources' in-progress counters (FIX-28); got size=%d, want=%d", freshSize, n)
 	}
 
-	// Age every existing entry past the counting window, simulating time
-	// passing with no further failures from any of these sources.
+	// Age all entries past the window.
 	bt.mu.Lock()
 	past := time.Now().Add(-2 * time.Minute)
 	staleKeys := make([]string, 0, len(bt.entries))
@@ -46,15 +36,8 @@ func TestBearerFailureTrackerSweepBoundsMemory(t *testing.T) {
 	sweepsBefore := bt.sweepPasses
 	bt.mu.Unlock()
 
-	// The sweep is now amortized (FIX-28): it only runs once len(entries)
-	// crosses bt.nextSweepAt, not on every call past the static threshold.
-	// Record fresh, distinct failures until that next sweep actually fires
-	// (sweepPasses advances), then assert the aged (stale) keys captured
-	// above are gone. Do NOT assert a total-size bound here — a fresh flood
-	// legitimately grows the map past defaultBearerEntrySweepThreshold+16
-	// while it accumulates toward the next amortized sweep point; that
-	// growth is expected, not a regression (see the freshSize assertion
-	// above).
+	// The sweep runs only at nextSweepAt, so record new failures until it fires, then check the
+	// aged keys are gone. Total size is not bounded here.
 	for i := 0; ; i++ {
 		bt.recordFailure(fmt.Sprintf("phase2-filler-%d", i))
 		bt.mu.Lock()
@@ -77,16 +60,8 @@ func TestBearerFailureTrackerSweepBoundsMemory(t *testing.T) {
 	}
 }
 
-// TestBearerFailureTrackerSweepAmortized guards the FIX-28 amortization: the
-// static `len > defaultBearerEntrySweepThreshold` gate made recordFailure
-// re-scan the ENTIRE map on every call once the map crossed 1024 entries,
-// turning a flood of distinct attacker-controlled source IPs into O(n^2)
-// work (and, combined with the FIX-28 predicate fix, a full scan that
-// deletes nothing). nextSweepAt doubles after each sweep
-// (max(defaultBearerEntrySweepThreshold, 2*len(entries))), so the number of
-// full-map scans grows only logarithmically with the flood size. At HEAD
-// (before this amortization), 30,000 fresh distinct sources trigger a sweep
-// on very nearly all ~29,000 calls above the threshold.
+// nextSweepAt doubles after each sweep, so full-map scans grow logarithmically with a flood of
+// sources.
 func TestBearerFailureTrackerSweepAmortized(t *testing.T) {
 	bt := newBearerFailureTracker(20, time.Minute, time.Minute)
 

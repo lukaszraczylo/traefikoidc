@@ -7,12 +7,8 @@ import (
 	"testing"
 )
 
-// TestRefreshCoordinatorStressCoordinated is a concurrency hammer on the
-// refresh coordinator's dedup path: many goroutines call CoordinateRefresh
-// with the SAME session+token (force collision on the sync.Map
-// in-flight/session trackers and leader gates) while a concurrent
-// Shutdown tears it down — the WaitGroup-balance + sync.Map race surface
-// (R211). Run under -race.
+// Concurrency test of CoordinateRefresh dedup on one session and token during Shutdown. Run with
+// -race.
 func TestRefreshCoordinatorStressCoordinated(t *testing.T) {
 	rc := NewRefreshCoordinator(DefaultRefreshCoordinatorConfig(), GetSingletonNoOpLogger())
 	defer rc.Shutdown()

@@ -1,15 +1,7 @@
 package traefikoidc
 
-// Round-2 verifier regression (minor): when the distributed jti-claim write
-// reaches Redis but its reply is lost, UniversalCache.SetIfAbsent (through
-// RedisBackend.SetNX) now reports backends.ErrSetNXAmbiguous rather than
-// (false, nil) — see internal/cache/backends'
-// review_r2_fix17_setnx_reply_dropped_test.go for that half of the fix.
-// checkAndMarkLogoutJTIProcessed must treat that specific error as "this
-// call's own write may already be in the shared backend" and accept the
-// token, NOT fall through to the backchannelLogoutJTIMu-guarded Get+Set
-// fallback: that fallback's Get would find the ambiguous write's own key
-// already present and misreport a first-ever logout token as a replay.
+// ErrSetNXAmbiguous (reply lost) means this call's write may be in Redis, so the logout token is
+// accepted: a Get fallback would see its own key and report a replay.
 
 import (
 	"sync"
@@ -21,10 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ambiguousFirstClaimCache simulates a cache whose SetIfAbsent's underlying
-// SET NX applied (the key is now present) but whose reply was lost, so it
-// reports (false, backends.ErrSetNXAmbiguous) — exactly what
-// RedisBackend.SetNX now returns for a dropped SET NX reply.
+// ambiguousFirstClaimCache applies the claim but returns ErrSetNXAmbiguous.
 type ambiguousFirstClaimCache struct {
 	mu       sync.Mutex
 	data     map[string]interface{}
@@ -72,11 +61,7 @@ func (c *ambiguousFirstClaimCache) Cleanup()                         {}
 func (c *ambiguousFirstClaimCache) Close()                           {}
 func (c *ambiguousFirstClaimCache) GetStats() map[string]interface{} { return nil }
 
-// TestFIX17R2_CheckAndMarkLogoutJTIProcessed_AmbiguousSetNX_AcceptsWithoutGetFallback
-// pins that an ambiguous SetIfAbsent result is accepted as a successful
-// claim, and that the Get+Set fallback is never consulted for it — falling
-// through to Get would see this call's own possibly-applied write and
-// reject a first-ever logout token as a replay.
+// The ambiguous result is accepted without the Get fallback.
 func TestFIX17R2_CheckAndMarkLogoutJTIProcessed_AmbiguousSetNX_AcceptsWithoutGetFallback(t *testing.T) {
 	cache := &ambiguousFirstClaimCache{}
 	oidc := &TraefikOidc{

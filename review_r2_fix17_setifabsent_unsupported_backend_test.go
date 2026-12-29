@@ -1,18 +1,7 @@
 package traefikoidc
 
-// Round-2 verifier regression for FIX-17 (defense in depth): a distributed
-// backend that does not implement backendSetNXer at all — not only the
-// CircuitBreakerBackend/HealthCheckBackend case fixed in
-// review_r2_fix17_setifabsent_wrapped_backend_test.go, but any future or
-// custom backends.CacheBackend implementer — must not let
-// UniversalCache.SetIfAbsent silently degrade to the local-only path.
-// Silently degrading means two UniversalCache instances sharing that
-// backend (two Traefik replicas) each observe only their own in-process
-// map and both report "claimed", exactly the double-accept FIX-17 exists to
-// close. SetIfAbsent must instead report an error so a caller like
-// checkAndMarkLogoutJTIProcessed falls through to its own
-// backchannelLogoutJTIMu-guarded Get+Set, which does read and write the
-// shared backend.
+// A backend without SetNX must make SetIfAbsent return an error, not claim in the local map: two
+// replicas would both accept the jti. The caller then falls back to its mutex-guarded Get and Set.
 
 import (
 	"context"
@@ -25,9 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// noSetNXBackend is a minimal backends.CacheBackend that deliberately does
-// NOT implement SetNX, standing in for a backend implementer that has not
-// (or cannot) add the optional check-and-set primitive.
+// noSetNXBackend deliberately lacks SetNX.
 type noSetNXBackend struct {
 	mu   sync.Mutex
 	data map[string][]byte
@@ -82,11 +69,7 @@ func (b *noSetNXBackend) Ping(_ context.Context) error     { return nil }
 
 var _ backends.CacheBackend = (*noSetNXBackend)(nil)
 
-// TestFIX17R2_UniversalCacheSetIfAbsent_UnsupportedBackend_ReportsErrorNotSilentLocalClaim
-// pins that SetIfAbsent never falls back to setIfAbsentLocal for a backend
-// it cannot reach atomically. Two UniversalCache instances share one
-// noSetNXBackend (simulated replicas); both must fail with the same error,
-// and neither may silently claim the key using only its own in-process map.
+// Two replicas on noSetNXBackend both get an error.
 func TestFIX17R2_UniversalCacheSetIfAbsent_UnsupportedBackend_ReportsErrorNotSilentLocalClaim(t *testing.T) {
 	backend := newNoSetNXBackend()
 

@@ -13,22 +13,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestR171_IntrospectionEndsBasicKeform tests that the RFC 7662 introspection
-// path (introtoken in token_introspection.go) authenticates the client with
-// the SAME RFC 6749 §2.3.1 basic-auth encoding as the token and revocation
-// endpoints (setOAuthBasicAuth): client_id and client_secret are
-// form-urlencoded individually before the base64 step. Previously it used
-// http.Request.SetBasicAuth (which base64s client_id:client_secret raw with
-// no escaping), so for credentials containing reserved characters (":", "+",
-// "@", "/", "=") the three outbound provider calls sent different wire
-// credentials and an RFC 6749-strict provider rejected introspection with
-// invalid_client while token exchange succeeded.
+// Introspection form-urlencodes client_id and client_secret before base64 (RFC 6749 2.3.1), like
+// the token and revocation calls.
 func TestR171_IntrospectionUsesOAuthBasicAuthNotRawSetBasicAuth(t *testing.T) {
 	var capturedAuth string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		capturedAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
-		// active=false keeps this free of introspection-cache state.
+		// active=false avoids introspection-cache state.
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"active": false, "token_type": "Bearer"})
 	}))
 	defer server.Close()

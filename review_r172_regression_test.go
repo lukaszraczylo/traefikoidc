@@ -8,14 +8,7 @@ import (
 	"testing"
 )
 
-// TestR172_LogoutResponsesAreNoStore verifies the R147 cache-directive contract
-// ("every auth response must be no-store") is honored for the two logout
-// surfaces that previously wrote responses without Cache-Control: no-store:
-//   - handleLogout's RP-side redirect (helpers.go): a heuristic-caching proxy
-//     replaying the 302 would re-trigger logout for an already-logged-out
-//     session.
-//   - handleBackchannelLogout's 200 OK acknowledgement (logout.go): a stale
-//     replayable 200 could be cached and re-delivered.
+// The logout redirect and the back-channel 200 carry Cache-Control: no-store.
 func TestR172_LogoutResponsesAreNoStore(t *testing.T) {
 	t.Run("handleLogout redirect is no-store", func(t *testing.T) {
 		oidc := &TraefikOidc{

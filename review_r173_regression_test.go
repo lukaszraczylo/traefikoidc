@@ -7,13 +7,8 @@ import (
 	"testing"
 )
 
-// TestR173_MinimalHeadersAlsoGatesGroupRoleHeaders verifies that
-// minimalHeaders (documented to shrink forwarded headers so group-heavy users
-// don't hit backend HTTP 431, issue #64) also gates X-User-Groups and
-// X-User-Roles — the largest variably-sized forward headers — exactly like
-// the X-Auth-Request-* family. Identity (X-Forwarded-User) and the
-// allowedRolesAndGroups gate remain unconditional, so authorization is not
-// weakened; only the forwarding of the bulky group/role headers is dropped.
+// minimalHeaders also drops X-User-Groups and X-User-Roles (issue #64). X-Forwarded-User and the
+// allowedRolesAndGroups gate stay.
 func TestR173_MinimalHeadersAlsoGatesGroupRoleHeaders(t *testing.T) {
 	tests := []struct {
 		name            string
@@ -64,8 +59,7 @@ func TestR173_MinimalHeadersAlsoGatesGroupRoleHeaders(t *testing.T) {
 			}
 			session.SetUserIdentifier("user@example.com")
 			session.SetAuthenticated(true)
-			// Seed a token so processAuthorizedRequest populates
-			// principal.Claims with the group claims.
+			// Seed a token so principal.Claims carries the groups.
 			session.SetAccessToken("test-access-token-abcdefghij")
 
 			oidc.processAuthorizedRequest(rw, req, session, "https://example.com/callback")
@@ -84,7 +78,7 @@ func TestR173_MinimalHeadersAlsoGatesGroupRoleHeaders(t *testing.T) {
 				}
 			}
 
-			// Identity must still be forwarded in both modes.
+			// Identity is forwarded in both modes.
 			if capturedHeaders.Get("X-Forwarded-User") != "user@example.com" {
 				t.Fatalf("X-Forwarded-User must be set regardless of minimalHeaders, got %q", capturedHeaders.Get("X-Forwarded-User"))
 			}
