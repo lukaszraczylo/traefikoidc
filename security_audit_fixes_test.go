@@ -13,10 +13,7 @@ import (
 	"github.com/lukaszraczylo/traefikoidc/internal/utils"
 )
 
-// TestRank1_SessionCookieIsEncrypted verifies that the session cookie payload is
-// AES-encrypted, not merely HMAC-signed. Regression test for the audit finding
-// "session cookies signed but NOT encrypted": a single key left the stored OIDC
-// tokens recoverable in plaintext from the raw cookie bytes.
+// The session cookie is AES-encrypted, not only signed.
 func TestRank1_SessionCookieIsEncrypted(t *testing.T) {
 	const secret = "a-sufficiently-long-session-encryption-key"
 	authKey, encKey := deriveCookieKeys(secret)
@@ -29,8 +26,7 @@ func TestRank1_SessionCookieIsEncrypted(t *testing.T) {
 
 	const marker = "SUPER-SECRET-ACCESS-TOKEN-marker-value"
 
-	// Encode a session through the same two-key store the production code now
-	// builds (see NewSessionManager).
+	// The same two-key store NewSessionManager builds.
 	store := sessions.NewCookieStore(authKey, encKey)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
@@ -53,14 +49,12 @@ func TestRank1_SessionCookieIsEncrypted(t *testing.T) {
 		t.Fatal("no session cookie was set")
 	}
 
-	// The secret token must never appear in plaintext in the cookie value.
+	// The token never appears in plaintext.
 	if strings.Contains(cookie.Value, marker) {
 		t.Error("marker token found in plaintext inside the session cookie value")
 	}
 
-	// A store holding only the authentication key (the previous behavior)
-	// must NOT be able to read the encrypted cookie — proving the payload is
-	// genuinely encrypted, not just signed.
+	// A store with only the authentication key cannot read it.
 	signedOnly := sessions.NewCookieStore(authKey)
 	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
 	req2.AddCookie(cookie)
@@ -68,7 +62,7 @@ func TestRank1_SessionCookieIsEncrypted(t *testing.T) {
 		t.Error("encrypted cookie should not be decodable without the encryption key")
 	}
 
-	// The full two-key store round-trips correctly.
+	// The two-key store round-trips.
 	req3 := httptest.NewRequest(http.MethodGet, "/", nil)
 	req3.AddCookie(cookie)
 	rt, derr := store.Get(req3, "session")
@@ -80,11 +74,8 @@ func TestRank1_SessionCookieIsEncrypted(t *testing.T) {
 	}
 }
 
-// TestRank2And6_InvalidConfigFailsClosed verifies that NewWithContext now calls
-// Config.Validate() and fails closed on an empty or too-short session
-// encryption key instead of silently substituting a public hardcoded key, and
-// rejects other missing required fields. Regression test for "hardcoded default
-// encryption key" + "Config.Validate() never called in production path".
+// NewWithContext runs Config.Validate and fails closed on a missing or short encryption key or
+// other required fields.
 func TestRank2And6_InvalidConfigFailsClosed(t *testing.T) {
 	base := func() *Config {
 		return &Config{
@@ -97,7 +88,7 @@ func TestRank2And6_InvalidConfigFailsClosed(t *testing.T) {
 		}
 	}
 
-	// Sanity: a fully valid config still constructs.
+	// A valid config constructs.
 	p, err := NewWithContext(context.Background(), base(), nil, "valid")
 	if err != nil {
 		t.Fatalf("valid config should construct, got: %v", err)
@@ -131,8 +122,7 @@ func TestRank2And6_InvalidConfigFailsClosed(t *testing.T) {
 	}
 }
 
-// TestRank3_DiscoveredEndpointSSRFGuard verifies that endpoints from the
-// provider discovery document are screened against SSRF targets before use.
+// Endpoints from discovery are screened against SSRF targets.
 func TestRank3_DiscoveredEndpointSSRFGuard(t *testing.T) {
 	tr := &TraefikOidc{}
 
@@ -161,19 +151,18 @@ func TestRank3_DiscoveredEndpointSSRFGuard(t *testing.T) {
 		}
 	}
 
-	// Loopback is allowed only when the provider itself is loopback (dev/test).
+	// Loopback is allowed only for a loopback provider.
 	if err := tr.validateDiscoveredEndpoint("http://127.0.0.1:8080/jwks", true); err != nil {
 		t.Errorf("loopback endpoint should be allowed when allowLoopback=true: %v", err)
 	}
-	// Private addresses are allowed when explicitly opted in.
+	// Private addresses need the opt-in.
 	trPriv := &TraefikOidc{allowPrivateIPAddresses: true}
 	if err := trPriv.validateDiscoveredEndpoint("http://10.0.0.5/jwks", false); err != nil {
 		t.Errorf("private endpoint should be allowed when allowPrivateIPAddresses=true: %v", err)
 	}
 }
 
-// TestRank4_IntrospectionHostPin verifies the host-equality check used to pin
-// the credential-bearing introspection endpoint to the configured provider.
+// The credential-bearing introspection endpoint is pinned to the provider host.
 func TestRank4_IntrospectionHostPin(t *testing.T) {
 	if !sameHost("https://kc.example.com/realms/x", "https://kc.example.com/realms/x/protocol/openid-connect/token/introspect") {
 		t.Error("introspection on the same host as the provider should be accepted")
@@ -186,8 +175,7 @@ func TestRank4_IntrospectionHostPin(t *testing.T) {
 	}
 }
 
-// TestRank5_OpenRedirectNeutralized verifies the helper the callback now applies
-// to the stored incoming path forces a host-relative redirect target.
+// The callback redirects only to a host-relative path.
 func TestRank5_OpenRedirectNeutralized(t *testing.T) {
 	cases := map[string]string{
 		"//evil.com/x": "/evil.com/x",
@@ -205,8 +193,7 @@ func TestRank5_OpenRedirectNeutralized(t *testing.T) {
 	}
 }
 
-// TestRank14_ExcludedURLSegmentBoundary verifies excluded-URL matching is
-// anchored at path-segment boundaries and cannot be widened into a bypass.
+// Excluded URLs match at path-segment boundaries only.
 func TestRank14_ExcludedURLSegmentBoundary(t *testing.T) {
 	if !pathExcluded("/public", "/public") {
 		t.Error("exact match should be excluded")
@@ -231,8 +218,7 @@ func TestRank14_ExcludedURLSegmentBoundary(t *testing.T) {
 	}
 }
 
-// TestRank15_ForwardedHostSanitized verifies a crafted X-Forwarded-Host cannot
-// inject CRLF, smuggle a second host, or otherwise poison the derived host.
+// X-Forwarded-Host cannot inject CRLF or a second host.
 func TestRank15_ForwardedHostSanitized(t *testing.T) {
 	mk := func(xfh string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "http://real.example.com/x", nil)
@@ -255,10 +241,7 @@ func TestRank15_ForwardedHostSanitized(t *testing.T) {
 	}
 }
 
-// TestRank11_TransportPoolTLSIsolationAtLimit verifies that, once the client
-// limit is reached, the transport pool reuses an existing transport only when
-// its TLS settings match the caller's, and never hands back a transport built
-// with different TLS trust settings.
+// At the client limit a transport is reused only with identical TLS settings.
 func TestRank11_TransportPoolTLSIsolationAtLimit(t *testing.T) {
 	pool := &SharedTransportPool{
 		transports: make(map[string]*sharedTransport),
@@ -266,24 +249,23 @@ func TestRank11_TransportPoolTLSIsolationAtLimit(t *testing.T) {
 		maxClients: 5,
 	}
 
-	strict := DefaultHTTPClientConfig() // InsecureSkipVerify = false
+	strict := DefaultHTTPClientConfig() // strict: InsecureSkipVerify false
 	t1 := pool.GetOrCreateTransport(strict)
 	if t1 == nil {
 		t.Fatal("expected a transport for the strict config")
 	}
 
-	// Saturate the client limit so subsequent calls hit the fallback path.
+	// Saturate the client limit.
 	atomic.StoreInt32(&pool.clientCount, pool.maxClients)
 
-	// Same TLS settings, different (non-TLS) connection limit: safe to reuse.
+	// Same TLS, different connection limit: reusable.
 	sameTLS := DefaultHTTPClientConfig()
 	sameTLS.MaxConnsPerHost = 99
 	if got := pool.GetOrCreateTransport(sameTLS); got != t1 {
 		t.Error("at the limit a TLS-compatible config should reuse the existing transport")
 	}
 
-	// Different TLS settings (InsecureSkipVerify): must NOT reuse the strict
-	// transport — returning nil lets the caller fall back to a verifying default.
+	// Different TLS must not reuse: nil lets the caller use a verifying default.
 	insecure := DefaultHTTPClientConfig()
 	insecure.InsecureSkipVerify = true
 	if got := pool.GetOrCreateTransport(insecure); got == t1 {
@@ -291,9 +273,7 @@ func TestRank11_TransportPoolTLSIsolationAtLimit(t *testing.T) {
 	}
 }
 
-// TestRank9_RedisFingerprint verifies divergent explicit Redis backends produce
-// distinct fingerprints (used to warn about ignored cache config), while an
-// absent or disabled Redis yields the empty (no-warning) fingerprint.
+// Different Redis backends give different fingerprints; absent or disabled gives the empty one.
 func TestRank9_RedisFingerprint(t *testing.T) {
 	if redisFingerprint(nil) != "" {
 		t.Error("nil config should yield an empty fingerprint")
@@ -311,16 +291,14 @@ func TestRank9_RedisFingerprint(t *testing.T) {
 	}
 }
 
-// TestRank10_TokenTypeCacheKeyNoCollision verifies that two different tokens
-// sharing the same 32-character JWT header prefix are classified independently.
-// The previous 32-char cache key would have collided and mis-classified them.
+// Tokens sharing a 32-character header prefix are classified independently.
 func TestRank10_TokenTypeCacheKeyNoCollision(t *testing.T) {
 	tr := &TraefikOidc{
 		tokenTypeCache:         NewCache(),
 		suppressDiagnosticLogs: true,
 		clientID:               "client",
 	}
-	// A header prefix longer than 32 chars, shared by both tokens.
+	// A shared prefix longer than 32 characters.
 	prefix := "eyJhbGciOiJSUzI1NiIsImtpZCI6IjEifQ"
 	idJWT := &JWT{Header: map[string]interface{}{}, Claims: map[string]interface{}{"nonce": "n"}}
 	accessJWT := &JWT{Header: map[string]interface{}{"typ": "at+jwt"}, Claims: map[string]interface{}{}}
@@ -333,8 +311,7 @@ func TestRank10_TokenTypeCacheKeyNoCollision(t *testing.T) {
 	}
 }
 
-// TestRank12_LiveInstanceCounter verifies the process-global instance counter
-// that gates teardown of shared singleton tasks.
+// The live-instance counter gates teardown of shared singleton tasks.
 func TestRank12_LiveInstanceCounter(t *testing.T) {
 	start := atomic.LoadInt32(&liveInstanceCount)
 	registerLiveInstance()
@@ -350,10 +327,8 @@ func TestRank12_LiveInstanceCounter(t *testing.T) {
 	}
 }
 
-// TestRank13_CookieMaxAgeMatchesSessionLifetime verifies the cookie store's
-// MaxAge (which bounds both the cookie Max-Age and the codec's cryptographic
-// timestamp validity) is bound to the configured session lifetime rather than
-// gorilla's 30-day default.
+// The cookie store MaxAge, which also bounds codec timestamp validity, follows the session
+// lifetime, not gorilla's 30 days.
 func TestRank13_CookieMaxAgeMatchesSessionLifetime(t *testing.T) {
 	maxAge := 2 * time.Hour
 	sm, err := NewSessionManager(strings.Repeat("k", 40), false, "", "", maxAge, NewLogger("error"))
@@ -371,13 +346,10 @@ func TestRank13_CookieMaxAgeMatchesSessionLifetime(t *testing.T) {
 	}
 }
 
-// TestRank33And34_HeaderSanitizationDistinction verifies the two header sinks
-// use the right strictness: free-form templated header VALUES (rank 34) permit
-// , ; = (e.g. an opaque "Bearer <token>" or an LDAP-DN claim) but reject CR/LF,
-// bidi, and over-length; claim values joined into delimited/identifier headers
-// (rank 33) additionally reject , ; =.
+// Templated header values allow , ; = but reject CR, LF, bidi and over-length. Claim values joined
+// into lists or identifiers also reject , ; =.
 func TestRank33And34_HeaderSanitizationDistinction(t *testing.T) {
-	// Rank 34 — free-form header value.
+	// free-form value
 	if headerValueReason("Bearer abc=def==", 8192) != "" {
 		t.Error("'=' must be allowed in a free-form header value (opaque bearer token)")
 	}
@@ -391,7 +363,7 @@ func TestRank33And34_HeaderSanitizationDistinction(t *testing.T) {
 		t.Error("over-length value must be rejected")
 	}
 
-	// Rank 33 — claim value bound for a delimited/identifier header.
+	// delimited or identifier value
 	if _, ok := sanitizeHeaderClaimValue("admins,superadmins", 256); ok {
 		t.Error("a comma must be rejected in a value joined into a comma-delimited header")
 	}

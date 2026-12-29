@@ -10,25 +10,8 @@ import (
 	"testing"
 )
 
-// TestRoundFilesDependOnlyOnSharedHelpers is a static regression pin for
-// FIX-41 (see cache_test_helpers_test.go, jwt_test_helpers_test.go,
-// logout_test_helpers_test.go, plugin_test_helpers_test.go): a non-Test /
-// non-Benchmark / non-Fuzz helper function declared inside a
-// review_rNN*_test.go "round" file must never be referenced from any other
-// test file in the package, including another round file. Round files are
-// individually renamed, folded together, or deleted as reviews get
-// superseded; a helper another file silently depends on breaks that file the
-// moment its declaring round file changes, with no compiler warning pointing
-// at the real cause.
-//
-// Before the R4 re-review fix, this test failed on two counts:
-//   - access_token_unexpired_iat_optional_test.go used makeTestJWT, declared
-//     in review_r92_test.go.
-//   - fix18_gd_lifecycle_test.go used resetGdInstancesForTest, declared in
-//     review_r34_regression_test.go.
-//
-// Both helpers were moved into shared *_test_helpers_test.go files. This
-// test fails again the moment a new file reintroduces the pattern.
+// Helpers declared in review_r* files must not be used by other test files, since those files get
+// renamed or deleted. Shared helpers go in *_test_helpers_test.go.
 func TestRoundFilesDependOnlyOnSharedHelpers(t *testing.T) {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -56,8 +39,7 @@ func TestRoundFilesDependOnlyOnSharedHelpers(t *testing.T) {
 		testFiles = append(testFiles, name)
 	}
 
-	// Collect non-Test/Benchmark/Fuzz top-level funcs declared in round
-	// files, keyed by name -> declaring file.
+	// Helpers declared in round files, by name.
 	declaredIn := map[string]string{}
 	for _, name := range testFiles {
 		if !strings.HasPrefix(name, "review_r") {
@@ -76,8 +58,7 @@ func TestRoundFilesDependOnlyOnSharedHelpers(t *testing.T) {
 		}
 	}
 
-	// Flag any identifier use of a round-declared helper from a file other
-	// than the one that declares it.
+	// Flag any use from another file.
 	for _, name := range testFiles {
 		ast.Inspect(files[name], func(n ast.Node) bool {
 			ident, ok := n.(*ast.Ident)

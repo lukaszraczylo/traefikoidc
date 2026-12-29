@@ -2,10 +2,7 @@ package traefikoidc
 
 import "testing"
 
-// TestRedisConfig_ApplyEnvFallbacks_Resilience guards the fix that wires the
-// documented REDIS_* resilience env fallbacks (examples/redis-config.yaml) into
-// ApplyEnvFallbacks. Previously an operator following the documented names got
-// no effect: the fields existed but the env vars were never read.
+// ApplyEnvFallbacks reads the REDIS_* resilience variables.
 func TestRedisConfig_ApplyEnvFallbacks_Resilience(t *testing.T) {
 	t.Setenv("REDIS_ENABLED", "true")
 	t.Setenv("REDIS_ENABLE_CIRCUIT_BREAKER", "true")
@@ -37,8 +34,7 @@ func TestRedisConfig_ApplyEnvFallbacks_Resilience(t *testing.T) {
 	}
 }
 
-// TestRedisConfig_ApplyEnvFallbacks_ConfigTakesPrecedence ensures explicitly-set
-// config fields are not overridden by the env fallbacks.
+// Explicit config fields win over env.
 func TestRedisConfig_ApplyEnvFallbacks_ConfigTakesPrecedence(t *testing.T) {
 	t.Setenv("REDIS_ENABLED", "true")
 	t.Setenv("REDIS_CIRCUIT_BREAKER_THRESHOLD", "9")

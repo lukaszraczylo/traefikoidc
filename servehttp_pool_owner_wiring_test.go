@@ -1,80 +1,15 @@
 package traefikoidc
 
-// TestServeHTTP_InvalidatedSessionReacquireDoesNotStealConcurrentSession is a
-// regression for the wiring gap at session.go:1825 (re-review finding, a
-// follow-up to FIX-10). The only existing pin for FIX-10's behavioral
-// change, fix10_session_pool_aba_test.go, calls returnToPoolIfOwner
-// directly and never drives ServeHTTP, where the actual fix lives:
+// A request that clears an invalidated session and re-authenticates must release only the session
+// it owns (returnToPoolIfOwner in ServeHTTP), not one a concurrent request claimed after Clear.
 //
-//	sessionGen := session.ownerGeneration()
-//	defer session.returnToPoolIfOwner(sessionGen)   // middleware.go:700-701
+// The sessionClearReleaseHook claims the freed object for a simulated owner and swaps in an empty
+// pool, so request A's reacquire gets a different SessionData: sync.Pool reuse order is
+// unspecified.
 //
-// Reverting those two lines back to a plain `defer session.returnToPoolSafely()`
-// compiles and leaves the whole root test suite green, because no test
-// exercises ServeHTTP's own Clear-and-reacquire branch under a concurrent
-// claim on the freed object.
-//
-// This drives a REAL ServeHTTP call through that branch
-// (processAuthorizedRequestRS's backchannel/front-channel-logout
-// invalidation check, middleware.go:901-926): session.Clear() releases the
-// original session object back to the pool, then the SAME goroutine
-// reacquires a fresh one (ns) for the re-auth challenge and returns.
-// ServeHTTP's own outer deferred pool-return only fires afterward, when the
-// function itself returns.
-//
-// The concurrent claim on the freed object needs two things to be
-// deterministic: (1) the SessionData pointer itself, and (2) a guarantee
-// that request A's own reacquire (ns := GetSession(req), which runs before
-// ServeHTTP returns) does not ALSO end up mutating it -- if it did, its
-// legitimate GetSession/re-auth bookkeeping would silently corrupt whatever
-// the "concurrent owner" set, invalidating the test for the wrong reason.
-//
-// (1) comes for free: sessionClearReleaseHook (session.go) is called
-// synchronously on request A's own goroutine right after Clear() frees the
-// session, with that exact pointer as its argument.
-//
-// (2) has two layers, one for the SessionData pointer and one for the
-// gorilla session underneath it:
-//
-//   - Pointer identity: racing a second real GetSession call against
-//     request A's own reacquire -- even from the very same goroutine
-//     immediately after the Put -- was tried first, and a standalone
-//     same-goroutine Put-then-Get repeated in a tight loop (no other
-//     goroutines, GOMAXPROCS(1), GC disabled) still missed the just-freed
-//     object roughly a quarter of the time; sync.Pool's exact per-P reuse
-//     behavior is an unspecified implementation detail this test must not
-//     depend on. Instead, the hook swaps the SessionManager's pool for a
-//     fresh, empty one (same New func) the instant it captures the freed
-//     pointer, so every GetSession/newSession call from then on --
-//     specifically request A's reacquire -- allocates a brand-new
-//     SessionData instead of colliding with the stolen one.
-//
-//   - gorilla session cache: even with a distinct SessionData pointer,
-//     ns's GetSession(req) call reads the SAME *http.Request (reqA) the
-//     stolen object was originally loaded from. gorilla/sessions caches a
-//     decoded *sessions.Session on the request's context keyed by cookie
-//     name, so calling store.Get(reqA, ...) again -- exactly what ns's
-//     acquisition does -- hands back the SAME underlying mainSession the
-//     stolen SessionData already points to, even though the two are
-//     different SessionData structs. Writing through ns.mainSession
-//     (CSRF/nonce/etc. for the re-auth challenge) would then silently
-//     mutate the stolen object's session VALUES too, regardless of the
-//     pool-ownership bug this test targets. So this test does not use
-//     mainSession-backed state (e.g. SetUserIdentifier) to detect
-//     corruption -- only the ownership fields that live on the SessionData
-//     struct itself (sessionOwner/inUse, read via ownerGeneration and
-//     inUse.Load), which ns's aliased mainSession cannot touch.
-//
-// The hook marks the stolen pointer's ownership fields for a simulated
-// concurrent owner and blocks until told to let request A finish --
-// including its outer ServeHTTP defer.
-//
-// If that defer is returnToPoolSafely (the reverted wiring), it
-// unconditionally releases and Reset()s whichever session currently owns
-// the object -- the stolen one -- flipping inUse back to false even though
-// the captured generation no longer names its owner. With the correct
-// wiring (returnToPoolIfOwner(sessionGen)), the generation mismatch makes
-// the stale call a no-op and inUse stays true.
+// gorilla caches the decoded session on the request, so request A's new SessionData shares
+// mainSession with the stolen one. Detect corruption only through fields on SessionData (inUse,
+// ownerGeneration).
 import (
 	"crypto/rand"
 	"crypto/rsa"
@@ -106,11 +41,8 @@ func TestServeHTTP_InvalidatedSessionReacquireDoesNotStealConcurrentSession(t *t
 
 	tokenCache := NewTokenCache()
 	defer tokenCache.Close()
-	// verifyToken is mocked to accept any token unconditionally (signature
-	// verification is orthogonal to the pool-ownership bug this test pins);
-	// the real gate that determines "authenticated, no refresh needed" is
-	// validateTokenExpiryRS reading a cached, unexpired claim set for the
-	// access token.
+	// verifyToken accepts any token: validateTokenExpiryRS reading cached unexpired claims decides
+	// "authenticated".
 	tokenCache.Set(accessTokenA, map[string]interface{}{"exp": float64(time.Now().Add(time.Hour).Unix())}, time.Hour)
 
 	oidc := newTestOIDC(t, func(o *TraefikOidc) {
@@ -121,7 +53,7 @@ func TestServeHTTP_InvalidatedSessionReacquireDoesNotStealConcurrentSession(t *t
 		o.tokenCache = tokenCache
 	})
 
-	// Build the invalidated user's authenticated session request.
+	// the invalidated user's session
 	reqA := httptest.NewRequest(http.MethodGet, "/protected", nil)
 	sessionA, err := sessionManager.GetSession(reqA)
 	if err != nil {
@@ -133,9 +65,7 @@ func TestServeHTTP_InvalidatedSessionReacquireDoesNotStealConcurrentSession(t *t
 	}
 	sessionA.SetIDToken(idTokenA)
 	sessionA.SetAccessToken(accessTokenA)
-	// Push the session's created_at comfortably into the past so the
-	// invalidation timestamp (set below, at "now") unambiguously lands
-	// at-or-after it, regardless of any second-boundary timing.
+	// created_at in the past, so the invalidation at now is at or after it.
 	sessionA.mainSession.Values["created_at"] = time.Now().Add(-time.Hour).Unix()
 	recA := httptest.NewRecorder()
 	if err := sessionA.Save(reqA, recA); err != nil {
@@ -149,13 +79,8 @@ func TestServeHTTP_InvalidatedSessionReacquireDoesNotStealConcurrentSession(t *t
 		t.Fatalf("invalidateSession: %v", err)
 	}
 
-	// The hook runs synchronously on request A's own goroutine, right after
-	// Clear() frees the original session object. It claims that EXACT
-	// object's ownership fields for a simulated concurrent owner, then
-	// swaps in a fresh empty pool so request A's own upcoming reacquire
-	// allocates a different object instead of colliding with this one (see
-	// the long comment above), and blocks until the main goroutine says
-	// request A may continue.
+	// The hook runs on request A's goroutine right after Clear: it claims the freed object, swaps
+	// the pool, then blocks until released.
 	released := make(chan struct{})
 	proceedA := make(chan struct{})
 	var stolen *SessionData
@@ -186,8 +111,7 @@ func TestServeHTTP_InvalidatedSessionReacquireDoesNotStealConcurrentSession(t *t
 		t.Fatal("timed out waiting for request A's Clear() to release its session")
 	}
 
-	// Let request A finish: its own reacquire-and-redirect (against the
-	// now-swapped, empty pool), then its outer ServeHTTP defer.
+	// Let request A finish, including ServeHTTP's deferred return.
 	close(proceedA)
 	select {
 	case <-doneA:
@@ -195,12 +119,8 @@ func TestServeHTTP_InvalidatedSessionReacquireDoesNotStealConcurrentSession(t *t
 		t.Fatal("timed out waiting for ServeHTTP (request A) to return")
 	}
 
-	// Safe to read stolen's state without synchronization now: request A's
-	// goroutine (the only other writer) has fully returned. inUse is the
-	// discriminator: releaseToPool (reached whenever a release succeeds,
-	// correctly or not) always flips it false, but never touches
-	// generation, so a wrongly-succeeded release still reports a matching
-	// ownerGeneration -- inUse alone tells the two apart here.
+	// Request A has returned, so no synchronization is needed. A wrong release flips inUse to
+	// false but keeps the generation, so inUse is the discriminator.
 	if !stolen.inUse.Load() {
 		t.Fatalf("request A's deferred pool-return released a concurrently-claimed session (generation %d): inUse=false, want true",
 			stolen.ownerGeneration())

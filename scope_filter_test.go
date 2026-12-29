@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// mockLogger for testing
 type mockScopeFilterLogger struct {
 	debugMessages []string
 	infoMessages  []string
@@ -24,7 +23,6 @@ func (l *mockScopeFilterLogger) Errorf(format string, args ...interface{}) {
 	l.errorMessages = append(l.errorMessages, format)
 }
 
-// TestNewScopeFilter tests the ScopeFilter constructor
 func TestNewScopeFilter(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
@@ -33,13 +31,11 @@ func TestNewScopeFilter(t *testing.T) {
 		t.Fatal("Expected ScopeFilter to be created, got nil")
 	}
 
-	// Logger is set correctly (we can't directly compare interface values)
 	if filter.logger == nil {
 		t.Error("Logger not set in ScopeFilter")
 	}
 }
 
-// TestFilterSupportedScopes_AllSupported tests when all requested scopes are supported
 func TestFilterSupportedScopes_AllSupported(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
@@ -55,18 +51,15 @@ func TestFilterSupportedScopes_AllSupported(t *testing.T) {
 		t.Errorf("Expected %v, got %v", expected, result)
 	}
 
-	// Should log debug message that all scopes are supported
 	if len(logger.debugMessages) == 0 {
 		t.Error("Expected debug messages to be logged")
 	}
 
-	// Should not log any info messages (no filtering occurred)
 	if len(logger.infoMessages) > 0 {
 		t.Error("Expected no info messages when all scopes supported")
 	}
 }
 
-// TestFilterSupportedScopes_SomeFiltered tests when some scopes need to be filtered
 func TestFilterSupportedScopes_SomeFiltered(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
@@ -82,25 +75,21 @@ func TestFilterSupportedScopes_SomeFiltered(t *testing.T) {
 		t.Errorf("Expected %v, got %v", expected, result)
 	}
 
-	// Verify offline_access and custom_scope were filtered out
 	for _, scope := range result {
 		if scope == "offline_access" || scope == "custom_scope" {
 			t.Errorf("Scope '%s' should have been filtered out", scope)
 		}
 	}
 
-	// Should log info message about filtered scopes
 	if len(logger.infoMessages) == 0 {
 		t.Error("Expected info message about filtered scopes")
 	}
 
-	// Should log debug messages about supported scopes and final result
 	if len(logger.debugMessages) < 2 {
 		t.Error("Expected debug messages about provider supported scopes and final result")
 	}
 }
 
-// TestFilterSupportedScopes_AllFiltered tests when all scopes are filtered (fallback to openid)
 func TestFilterSupportedScopes_AllFiltered(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
@@ -116,18 +105,15 @@ func TestFilterSupportedScopes_AllFiltered(t *testing.T) {
 		t.Errorf("Expected fallback to %v, got %v", expected, result)
 	}
 
-	// Should log info message about all scopes being filtered (falling back to openid)
-	if len(logger.infoMessages) < 2 { // One for filtered scopes, one for fallback
+	if len(logger.infoMessages) < 2 {
 		t.Error("Expected info messages when all scopes filtered")
 	}
 
-	// Should log info message about filtered scopes
 	if len(logger.infoMessages) == 0 {
 		t.Error("Expected info message about filtered scopes")
 	}
 }
 
-// TestFilterSupportedScopes_NoSupportedScopes tests fallback behavior when no scopes_supported
 func TestFilterSupportedScopes_NoSupportedScopes(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
@@ -138,23 +124,19 @@ func TestFilterSupportedScopes_NoSupportedScopes(t *testing.T) {
 
 	result := filter.FilterSupportedScopes(requested, supported, providerURL)
 
-	// Should return all requested scopes unchanged
 	if !reflect.DeepEqual(result, requested) {
 		t.Errorf("Expected all requested scopes %v, got %v", requested, result)
 	}
 
-	// Should log debug message about no scopes_supported
 	if len(logger.debugMessages) == 0 {
 		t.Error("Expected debug message about no scopes_supported")
 	}
 
-	// Should not log info messages (backward compatibility mode)
 	if len(logger.infoMessages) > 0 {
 		t.Error("Expected no info messages when no supported scopes provided")
 	}
 }
 
-// TestFilterSupportedScopes_EmptyRequested tests when requested scopes are empty
 func TestFilterSupportedScopes_EmptyRequested(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
@@ -165,19 +147,17 @@ func TestFilterSupportedScopes_EmptyRequested(t *testing.T) {
 
 	result := filter.FilterSupportedScopes(requested, supported, providerURL)
 
-	// Should return openid as fallback
 	expected := []string{"openid"}
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("Expected fallback to %v when requested empty, got %v", expected, result)
 	}
 
-	// Should log info message about empty result (fallback to openid)
 	if len(logger.infoMessages) == 0 {
 		t.Error("Expected info message when no scopes requested")
 	}
 }
 
-// TestFilterSupportedScopes_DuplicateScopes tests handling of duplicate scope names
+// Duplicates in the request are preserved.
 func TestFilterSupportedScopes_DuplicateScopes(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
@@ -188,14 +168,13 @@ func TestFilterSupportedScopes_DuplicateScopes(t *testing.T) {
 
 	result := filter.FilterSupportedScopes(requested, supported, providerURL)
 
-	// Should preserve duplicates from requested
 	expected := []string{"openid", "profile", "openid", "email"}
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("Expected %v (preserving duplicates), got %v", expected, result)
 	}
 }
 
-// TestFilterSupportedScopes_WhitespaceHandling tests trimming of whitespace
+// Whitespace around scopes is trimmed.
 func TestFilterSupportedScopes_WhitespaceHandling(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
@@ -206,14 +185,13 @@ func TestFilterSupportedScopes_WhitespaceHandling(t *testing.T) {
 
 	result := filter.FilterSupportedScopes(requested, supported, providerURL)
 
-	// Should trim whitespace from scopes
 	expected := []string{"openid", "profile", "email"}
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("Expected trimmed scopes %v, got %v", expected, result)
 	}
 }
 
-// TestFilterSupportedScopes_EmptyStrings tests filtering out empty strings
+// Empty strings are dropped.
 func TestFilterSupportedScopes_EmptyStrings(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
@@ -224,14 +202,13 @@ func TestFilterSupportedScopes_EmptyStrings(t *testing.T) {
 
 	result := filter.FilterSupportedScopes(requested, supported, providerURL)
 
-	// Should filter out empty strings
 	expected := []string{"openid", "profile", "email"}
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("Expected %v (without empty strings), got %v", expected, result)
 	}
 }
 
-// TestFilterSupportedScopes_CasePreservation tests that scope case is preserved
+// Scope case is preserved.
 func TestFilterSupportedScopes_CasePreservation(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
@@ -242,14 +219,13 @@ func TestFilterSupportedScopes_CasePreservation(t *testing.T) {
 
 	result := filter.FilterSupportedScopes(requested, supported, providerURL)
 
-	// Should preserve case exactly
 	expected := []string{"OpenID", "Profile", "Email"}
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("Expected case-preserved %v, got %v", expected, result)
 	}
 }
 
-// TestFilterSupportedScopes_CaseSensitiveMatching tests case-sensitive matching
+// Matching is case-sensitive.
 func TestFilterSupportedScopes_CaseSensitiveMatching(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
@@ -260,20 +236,18 @@ func TestFilterSupportedScopes_CaseSensitiveMatching(t *testing.T) {
 
 	result := filter.FilterSupportedScopes(requested, supported, providerURL)
 
-	// Only "openid" should match (case-sensitive)
-	// Profile and EMAIL won't match profile and email in supported list
+	// Profile and EMAIL do not match the lowercase supported entries.
 	expected := []string{"openid"}
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("Expected case-sensitive filtering %v, got %v", expected, result)
 	}
 
-	// Should log info about filtered scopes
 	if len(logger.infoMessages) == 0 {
 		t.Error("Expected info message about filtered scopes due to case mismatch")
 	}
 }
 
-// TestFilterSupportedScopes_OrderPreservation tests that order is preserved
+// Request order is preserved.
 func TestFilterSupportedScopes_OrderPreservation(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
@@ -284,19 +258,18 @@ func TestFilterSupportedScopes_OrderPreservation(t *testing.T) {
 
 	result := filter.FilterSupportedScopes(requested, supported, providerURL)
 
-	// Should preserve order from requested
 	expected := []string{"email", "profile", "openid", "phone"}
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("Expected order-preserved %v, got %v", expected, result)
 	}
 }
 
-// TestFilterSupportedScopes_GitLabScenario simulates GitLab rejecting offline_access
+// GitLab rejects offline_access.
 func TestFilterSupportedScopes_GitLabScenario(t *testing.T) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)
 
-	// User requests offline_access but GitLab doesn't support it
+	// GitLab does not support offline_access.
 	requested := []string{"openid", "profile", "email", "offline_access"}
 	supported := []string{"openid", "profile", "email", "read_user", "read_api"}
 	providerURL := "https://gitlab.example.com"
@@ -308,14 +281,12 @@ func TestFilterSupportedScopes_GitLabScenario(t *testing.T) {
 		t.Errorf("Expected %v (without offline_access), got %v", expected, result)
 	}
 
-	// Verify offline_access was filtered out
 	for _, scope := range result {
 		if scope == "offline_access" {
 			t.Error("offline_access should have been filtered out for GitLab")
 		}
 	}
 
-	// Should log info about filtered scopes
 	if len(logger.infoMessages) == 0 {
 		t.Error("Expected info message about offline_access being filtered")
 	}
@@ -338,7 +309,6 @@ func TestFilterSupportedScopes_GoogleScenario(t *testing.T) {
 		t.Errorf("Expected %v, got %v", expected, result)
 	}
 
-	// No scopes should be filtered
 	if len(logger.infoMessages) > 0 {
 		t.Error("Expected no filtering for standard Google scopes")
 	}
@@ -361,7 +331,6 @@ func TestFilterSupportedScopes_AzureScenario(t *testing.T) {
 		t.Errorf("Expected %v (including offline_access), got %v", expected, result)
 	}
 
-	// All scopes should be retained
 	if len(logger.infoMessages) > 0 {
 		t.Error("Expected no filtering for standard Azure scopes with offline_access")
 	}
@@ -383,14 +352,12 @@ func TestFilterSupportedScopes_GenericWithFiltering(t *testing.T) {
 		t.Errorf("Expected %v (without offline_access), got %v", expected, result)
 	}
 
-	// offline_access should be filtered
 	for _, scope := range result {
 		if scope == "offline_access" {
 			t.Error("offline_access should have been filtered for this provider")
 		}
 	}
 
-	// Should log info about filtering
 	if len(logger.infoMessages) == 0 {
 		t.Error("Expected info message about filtered offline_access")
 	}
@@ -457,7 +424,6 @@ func TestEnsureOpenIDScope_Present(t *testing.T) {
 	scopes := []string{"openid", "profile", "email"}
 	result := filter.EnsureOpenIDScope(scopes)
 
-	// Should return scopes unchanged
 	if !reflect.DeepEqual(result, scopes) {
 		t.Errorf("Expected scopes unchanged %v, got %v", scopes, result)
 	}
@@ -476,13 +442,11 @@ func TestEnsureOpenIDScope_Missing(t *testing.T) {
 	scopes := []string{"profile", "email"}
 	result := filter.EnsureOpenIDScope(scopes)
 
-	// Should prepend openid
 	expected := []string{"openid", "profile", "email"}
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("Expected openid prepended %v, got %v", expected, result)
 	}
 
-	// Should log debug message about adding openid
 	if len(logger.debugMessages) == 0 {
 		t.Error("Expected debug message about adding openid scope")
 	}
@@ -496,13 +460,11 @@ func TestEnsureOpenIDScope_Empty(t *testing.T) {
 	scopes := []string{}
 	result := filter.EnsureOpenIDScope(scopes)
 
-	// Should return just openid
 	expected := []string{"openid"}
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("Expected %v, got %v", expected, result)
 	}
 
-	// Should log debug message
 	if len(logger.debugMessages) == 0 {
 		t.Error("Expected debug message about adding openid scope")
 	}
@@ -516,7 +478,6 @@ func TestEnsureOpenIDScope_Nil(t *testing.T) {
 	var scopes []string // nil slice
 	result := filter.EnsureOpenIDScope(scopes)
 
-	// Should return just openid
 	expected := []string{"openid"}
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("Expected %v, got %v", expected, result)
@@ -574,7 +535,6 @@ func TestFilterSupportedScopes_IntegrationScenario(t *testing.T) {
 
 	providerURL := "https://gitlab.company.com"
 
-	// Filter should remove offline_access and custom_claim
 	result := filter.FilterSupportedScopes(requested, supported, providerURL)
 
 	expected := []string{"openid", "profile", "email"}
@@ -582,7 +542,6 @@ func TestFilterSupportedScopes_IntegrationScenario(t *testing.T) {
 		t.Errorf("Expected %v, got %v", expected, result)
 	}
 
-	// Verify logging occurred
 	if len(logger.infoMessages) == 0 {
 		t.Error("Expected info message about filtered scopes")
 	}
@@ -591,7 +550,6 @@ func TestFilterSupportedScopes_IntegrationScenario(t *testing.T) {
 		t.Error("Expected debug messages about supported scopes and final result")
 	}
 
-	// Verify specific scopes were filtered
 	for _, scope := range result {
 		if scope == "offline_access" || scope == "custom_claim" {
 			t.Errorf("Scope '%s' should have been filtered out", scope)
@@ -656,7 +614,6 @@ func TestFilterSupportedScopes_LoggingBehavior(t *testing.T) {
 	}
 }
 
-// Benchmark tests
 func BenchmarkFilterSupportedScopes_AllSupported(b *testing.B) {
 	logger := &mockScopeFilterLogger{}
 	filter := NewScopeFilter(logger)

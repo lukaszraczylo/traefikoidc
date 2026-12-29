@@ -2,22 +2,16 @@ package traefikoidc
 
 import "testing"
 
-// TestValidateAzureTokensRS_OpaqueNoIDToken_FailsClosed regresses the Azure
-// path accepting an opaque (non-JWT) access token with NO ID token as
-// authenticated with zero verification (previously `return true,false,false`
-// at validateAzureTokensRS's opaque branch). It must now fail closed and
-// mirror validateStandardTokensRS: refresh if possible, else force
-// re-authentication — regardless of allowOpaqueTokens (an ID token is
-// needed to corroborate, and introspection only validates activity, not
-// that this session owns the token).
+// An opaque Azure access token without an ID token fails closed: refresh or re-auth, whatever
+// allowOpaqueTokens says.
 func TestValidateAzureTokensRS_OpaqueNoIDToken_FailsClosed(t *testing.T) {
 	for _, allowOpaque := range []bool{false, true} {
 		oidc := &TraefikOidc{allowOpaqueTokens: allowOpaque}
 
-		// No refresh token available -> must force re-authentication.
+		// No refresh token: force re-authentication.
 		rs := &requestState{
 			authenticated: true,
-			accessToken:   "opaque-access-00000000", // no dots -> opaque
+			accessToken:   "opaque-access-00000000", // no dots, so opaque
 		}
 		auth, refresh, expired := oidc.validateAzureTokensRS(rs)
 		if auth || refresh || !expired {
@@ -25,7 +19,7 @@ func TestValidateAzureTokensRS_OpaqueNoIDToken_FailsClosed(t *testing.T) {
 				allowOpaque, auth, refresh, expired)
 		}
 
-		// Refresh token available -> must prefer refresh, still not auth.
+		// With a refresh token: prefer refresh, still unauthenticated.
 		rs2 := &requestState{
 			authenticated: true,
 			accessToken:   "opaque-access-00000000",

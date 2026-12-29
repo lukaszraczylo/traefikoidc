@@ -14,9 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestBuildAuthURLResourceParameter verifies the RFC 8707 `resource`
-// parameter is appended to the authorization URL, and that it does not
-// interact with the unrelated audience/extraAuthParams handling.
+// The RFC 8707 resource parameter is added to the authorization URL, independent of audience and
+// extraAuthParams.
 func TestBuildAuthURLResourceParameter(t *testing.T) {
 	t.Run("resource is added", func(t *testing.T) {
 		middleware := createMinimalMiddleware()
@@ -33,7 +32,6 @@ func TestBuildAuthURLResourceParameter(t *testing.T) {
 
 	t.Run("empty resource is a no-op", func(t *testing.T) {
 		middleware := createMinimalMiddleware()
-		// resource left unset
 
 		authURL := middleware.buildAuthURL(
 			"https://app.com/callback", "state123", "nonce456", "",
@@ -72,18 +70,13 @@ func TestBuildAuthURLResourceParameter(t *testing.T) {
 		assert.NotContains(t, authURL, "attacker.example")
 	})
 
-	// Regression: a Resource-only config derives a validation-time audience
-	// default (see TestAudienceDefaultsFromSingleResource), but that default
-	// must never be sent as the non-standard `audience` request parameter —
-	// manual interop testing found this made every resource-configured
-	// authorization request carry both `resource=` and `audience=`, which
-	// providers that give `audience` its own meaning (e.g. Ory Hydra) would
-	// misinterpret.
+	// An audience default derived from Resource is for validation only and must never be sent:
+	// providers such as Ory Hydra give audience its own meaning.
 	t.Run("a resource-derived audience default is not sent as the audience parameter", func(t *testing.T) {
 		middleware := createMinimalMiddleware()
 		middleware.resource = "https://api.example.com"
-		middleware.audience = "https://api.example.com" // as main.go's default would set it
-		middleware.explicitAudience = ""                // Config.Audience was left unset
+		middleware.audience = "https://api.example.com" // as main.go's default sets it
+		middleware.explicitAudience = ""                // Config.Audience unset
 
 		authURL := middleware.buildAuthURL(
 			"https://app.com/callback", "state123", "nonce456", "",
@@ -109,8 +102,7 @@ func TestBuildAuthURLResourceParameter(t *testing.T) {
 	})
 }
 
-// newExchangeTestMiddleware builds a minimal TraefikOidc wired to server for
-// exchangeTokens tests.
+// newExchangeTestMiddleware wires a minimal TraefikOidc to server.
 func newExchangeTestMiddleware(server *httptest.Server, resource string) *TraefikOidc {
 	return &TraefikOidc{
 		tokenURL:     server.URL + "/token",
@@ -147,9 +139,8 @@ func newResourceEchoTokenServer(t *testing.T) (*httptest.Server, *url.Values) {
 	return server, &captured
 }
 
-// TestExchangeTokensResourceParameter verifies RFC 8707 §2.2: the same
-// resource indicator configured for the authorization request is also sent
-// on both the authorization_code and refresh_token grants.
+// The resource indicator is also sent on the authorization_code and refresh_token grants (RFC 8707
+// 2.2).
 func TestExchangeTokensResourceParameter(t *testing.T) {
 	t.Run("authorization_code grant sends the resource parameter", func(t *testing.T) {
 		server, captured := newResourceEchoTokenServer(t)
@@ -188,8 +179,6 @@ func TestExchangeTokensResourceParameter(t *testing.T) {
 	})
 }
 
-// TestConfigValidateResources exercises Config.Validate()'s RFC 8707
-// resource-indicator rules.
 func TestConfigValidateResources(t *testing.T) {
 	baseConfig := func() *Config {
 		return &Config{
@@ -286,10 +275,7 @@ func stringOfLength(n int) string {
 	return string(b)
 }
 
-// TestAudienceDefaultsFromSingleResource verifies main.go's audience
-// derivation: a configured resource becomes the effective validation
-// audience when Audience is unset, matching what the IdP will put in the
-// access token's `aud` claim.
+// A configured resource becomes the validation audience when Audience is unset.
 func TestAudienceDefaultsFromSingleResource(t *testing.T) {
 	baseConfig := func() *Config {
 		return &Config{
@@ -312,8 +298,7 @@ func TestAudienceDefaultsFromSingleResource(t *testing.T) {
 
 		assert.Equal(t, "https://api.example.com", mw.(*TraefikOidc).audience)
 		assert.Equal(t, "https://api.example.com", mw.(*TraefikOidc).resource)
-		// The default must be validation-only: Config.Audience was never set,
-		// so nothing should be sent as the outbound `audience` parameter.
+		// Validation only: nothing is sent as audience.
 		assert.Empty(t, mw.(*TraefikOidc).explicitAudience)
 	})
 
