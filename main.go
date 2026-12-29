@@ -1,6 +1,5 @@
-// Package traefikoidc provides OIDC authentication middleware for Traefik.
-// It supports multiple OIDC providers including Google, Azure AD, and generic OIDC providers
-// with features like token refresh, session management, and provider-specific optimizations.
+// Package traefikoidc is a Traefik middleware plugin for OIDC authentication
+// (Google, Azure AD and generic providers), with token refresh and sessions.
 package traefikoidc
 
 import (
@@ -27,11 +26,10 @@ const (
 )
 
 // telemetryStartupOnce keeps the anonymous "plugin loaded" ping to one per
-// process. Traefik calls New once per route that uses the plugin; oss-telemetry
-// does not deduplicate client-side (the server does), so the gate stays here.
+// process: New runs per route, and oss-telemetry deduplicates only server-side.
 var telemetryStartupOnce sync.Once
 
-// isTestMode detects if the code is running in a test environment.
+// isTestMode reports whether the code runs in a test.
 func isTestMode() bool {
 	if os.Getenv("SUPPRESS_DIAGNOSTIC_LOGS") == "1" {
 		return true
@@ -79,21 +77,15 @@ func mergeScopes(defaultScopes, userScopes []string) []string {
 	return result
 }
 
-// defaultExcludedURLs are the paths that are excluded from authentication
+// defaultExcludedURLs are paths served without authentication.
 var defaultExcludedURLs = map[string]struct{}{
 	"/favicon": {},
 }
 
-// headerTemplateFuncMap returns the function map available to custom header
-// value templates, gated by the effective claims whitelist (built-in +
-// config.AllowedClaims). It exposes exactly three helpers:
-//   - default: substitute a fallback when a value is nil/empty.
-//   - toJson: serialize a value (e.g. an object claim) to compact JSON; nil and
-//     "" yield "" so an absent claim skips the header instead of sending `""`.
-//   - get: safe map access RESTRICTED to whitelisted claim keys, so it cannot be
-//     used to read a non-whitelisted claim, a raw token, or the whole data map
-//     (issue #149 review). This is the sole runtime enforcement of the claims
-//     whitelist for `get`; static validation cannot reliably parse its arguments.
+// headerTemplateFuncMap returns the functions of custom header templates:
+// default, toJson (nil and "" give "", so an absent claim sends no header) and
+// get, limited to the claims whitelist. get's runtime check is the only
+// enforcement: static validation cannot parse its arguments.
 func headerTemplateFuncMap(allowedClaims map[string]bool) template.FuncMap {
 	if allowedClaims == nil {
 		allowedClaims = safeClaimsFields
@@ -129,35 +121,18 @@ func headerTemplateFuncMap(allowedClaims map[string]bool) template.FuncMap {
 	}
 }
 
-// New creates a new TraefikOidc middleware instance.
-// It initializes all components including caches, HTTP clients, session management,
-// templates, and starts background processes for metadata discovery.
-// Parameters:
-//   - ctx: The context for the middleware lifecycle.
-//   - next: The next HTTP handler in the middleware chain.
-//   - config: The OIDC configuration containing provider details, client credentials, etc.
-//   - name: The name of the middleware instance.
-//
-// Returns:
-//   - The configured TraefikOidc handler ready to process requests.
-//   - An error if essential configuration is missing or invalid (e.g., short encryption key).
+// New creates the TraefikOidc handler. It fails on missing or invalid
+// configuration, for example a short encryption key.
 func New(ctx context.Context, next http.Handler, config *Config, name string) (http.Handler, error) {
 	telemetryStartupOnce.Do(func() {
-		// Only stamped release builds phone home; dev/local/test builds keep the
-		// devPluginVersion sentinel (see version.go) and stay silent.
+		// Only release builds send the ping (see version.go).
 		if traefikoidcPluginVersion != devPluginVersion {
 			telemetry.Send("traefikoidc", traefikoidcPluginVersion)
 		}
 	})
-	// Deliberately NOT `return NewWithContext(...)` (issue #151): that tail call
-	// converts (*TraefikOidc, error) to (http.Handler, error) in the return
-	// statement. Compiled, a failed construction then returns a typed-nil
-	// *TraefikOidc wrapped in a NON-nil http.Handler; under yaegi v0.16.1 (the
-	// interpreter Traefik and the plugin-catalog analyzer embed) the same
-	// statement zeroes BOTH results on the error path, so callers saw
-	// (nil, nil) and reported the opaque "invalid handler type: <nil>" instead
-	// of the real error. The explicit split returns an untyped nil handler and
-	// keeps the error intact in both worlds.
+	// Do not write "return NewWithContext(...)": the conversion to http.Handler
+	// wraps a typed nil when compiled, and under Yaegi v0.16.1 it zeroes both
+	// results, hiding the error (#151).
 	t, err := NewWithContext(ctx, config, next, name)
 	if err != nil {
 		return nil, err
@@ -165,8 +140,7 @@ func New(ctx context.Context, next http.Handler, config *Config, name string) (h
 	return t, nil
 }
 
-// NewWithContext creates a new TraefikOidc middleware instance with proper context handling.
-// This is the preferred constructor that ensures proper goroutine lifecycle management.
+// NewWithContext is New with a context that controls the goroutine lifecycle.
 func NewWithContext(ctx context.Context, config *Config, next http.Handler, name string) (*TraefikOidc, error) {
 	if config == nil {
 		config = CreateConfig()
@@ -174,19 +148,12 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 
 	logger := NewLogger(config.LogLevel)
 
-	// Fail closed on invalid configuration. Validate() enforces the security
-	// constraints (required fields, HTTPS-only URLs, key length, excludedURLs
-	// safety, rate-limit floor, audience format, ...) that were previously
-	// unenforced because this constructor never called it. Crucially it rejects
-	// an empty or too-short SessionEncryptionKey instead of silently
-	// substituting a public hardcoded key, which would let an attacker forge
-	// any session. Traefik's yaegi plugin analyzer supplies a valid key via
-	// .traefik.yml testData, so it passes; only misconfigured deployments fail.
+	// Fail closed on invalid configuration: an empty or short SessionEncryptionKey
+	// must never fall back to a public key, which would let anyone forge sessions.
+	// The Yaegi plugin analyzer passes with the key in .traefik.yml testData.
 	if err := config.Validate(); err != nil {
-		// Surface the concrete reason. When New() returns a nil handler, Traefik
-		// only logs the opaque router-level "invalid handler type: <nil>" and
-		// swallows this error, leaving operators no way to see WHY the plugin
-		// failed to build (issue #149). Log it explicitly at construction.
+		// Log the reason: for a nil handler Traefik reports only "invalid handler type:
+		// <nil>".
 		logger.Errorf("traefikoidc: invalid configuration, middleware not built: %v", err)
 		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
@@ -226,7 +193,6 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		}
 	}()
 
-	// Use provided context instead of creating new one
 	var pluginCtx context.Context
 	var cancelFunc context.CancelFunc
 	if ctx != nil {
@@ -305,18 +271,13 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		allowOpaqueTokens:         config.AllowOpaqueTokens,
 		requireTokenIntrospection: config.RequireTokenIntrospection,
 		disableReplayDetection:    config.DisableReplayDetection,
-		// Operator-configured endpoint overrides (issue #152). Applied inside
-		// updateMetadataEndpoints so the override survives every metadata
-		// refresh, not just construction.
+		// Endpoint overrides are applied in updateMetadataEndpoints, so they survive
+		// every refresh.
 		configRevocationURL:    config.RevocationURL,
 		configEndSessionURL:    config.OIDCEndSessionURL,
 		configIntrospectionURL: config.IntrospectionURL,
-		// Cold-start seed: discovery failure must not lose operator-configured
-		// endpoints; updateMetadataEndpoints re-applies these on every refresh.
-		// Seeding introspectionURL here does not populate metadataSnapshot
-		// (only updateMetadataEndpoints does); all three consumers
-		// (token_introspection.go, token_manager.go, helpers.go) read these
-		// metadataMu-guarded fields directly, not the snapshot.
+		// Seed the overrides so that a failed discovery does not lose them. The readers
+		// read these metadataMu-guarded fields, not metadataSnapshot.
 		revocationURL:    config.RevocationURL,
 		endSessionURL:    config.OIDCEndSessionURL,
 		introspectionURL: config.IntrospectionURL,
@@ -427,24 +388,19 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		t.logger.Warnf("enableFrontchannelLogout without trustedProxies: no per-client cap, so one client can fill the %d front-channel logout records", maxFrontchannelMarkers)
 	}
 
-	// Log audience configuration
 	if config.Audience != "" && config.Audience != config.ClientID {
 		t.logger.Infof("Custom audience configured: %s", config.Audience)
 	} else {
 		t.logger.Debugf("No custom audience specified, using clientID as audience: %s", t.clientID)
 	}
 
-	// Log RFC 8707 resource indicator configuration
 	if t.resource != "" {
 		t.logger.Infof("RFC 8707 resource indicator configured: %s (effective audience: %s)", t.resource, t.audience)
 	}
 
-	// Bearer-auth startup validation. The bearer path is M2M-only and demands
-	// a non-default audience so tokens issued for a different resource cannot
-	// be replayed against this service. The BearerIdentifierClaim guard blocks
-	// the `email` claim explicitly — without email_verified enforcement (out of
-	// scope for M2M), trusting email is a spoofing vector for federated IdPs.
-	// See spec §7.9 / §13.
+	// Bearer auth is M2M: it needs an explicit audience so tokens for another
+	// resource cannot be replayed here. "email" is refused as identifier: without
+	// email_verified it is spoofable with federated IdPs.
 	if config.EnableBearerAuth {
 		if config.Audience == "" && config.Resource == "" {
 			cancelFunc()
@@ -467,7 +423,7 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 			config.Audience, t.bearerIdentifierClaim, t.stripAuthorizationHeader, t.bearerOverridesCookie, t.maxTokenAge)
 	}
 
-	// Convert sessionMaxAge from seconds to duration (0 will use default 24 hours)
+	// 0 means 24 hours.
 	sessionMaxAge := time.Duration(config.SessionMaxAge) * time.Second
 	sessionManager, err := NewSessionManager(config.SessionEncryptionKey, config.ForceHTTPS, config.CookieDomain, config.CookiePrefix, sessionMaxAge, t.logger)
 	if err != nil {
@@ -484,17 +440,12 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	}
 	t.errorRecoveryManager = NewErrorRecoveryManager(t.logger)
 
-	// Initialize token resilience manager with default configuration
 	tokenResilienceConfig := DefaultTokenResilienceConfig()
 	t.tokenResilienceManager = NewTokenResilienceManager(tokenResilienceConfig, t.logger)
 
-	// FIX-18 (minor): every error return below this point previously left
-	// both managers' GracefulDegradation instances registered in gdInstances
-	// forever — nothing closes them before the pluginCtx.Done() cleanup
-	// goroutine is wired up further down, and that goroutine never runs when
-	// this function itself returns an error. initSucceeded is set true only
-	// immediately before the final successful return, so any earlier return
-	// runs this cleanup instead.
+	// An error return below would leave both managers' GracefulDegradation
+	// registered forever (the Done goroutine is not yet running), so clean up unless
+	// initSucceeded.
 	initSucceeded := false
 	defer func() {
 		if !initSucceeded {
@@ -503,9 +454,8 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		}
 	}()
 
-	// Coalesces concurrent refresh-token grants per refresh_token to one upstream
-	// call, preventing the thundering herd that yields invalid_grant when the IdP
-	// rotates refresh tokens (Zitadel/Authentik default).
+	// One upstream refresh per refresh_token, against invalid_grant when the IdP
+	// rotates refresh tokens.
 	t.refreshCoordinator = NewRefreshCoordinator(DefaultRefreshCoordinatorConfig(), t.logger)
 
 	if config.ClientAuthMethod == "private_key_jwt" {
@@ -521,8 +471,7 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	t.initiateAuthenticationFunc = func(rw http.ResponseWriter, req *http.Request, session *SessionData, redirectURL string) {
 		t.defaultInitiateAuthentication(rw, req, session, redirectURL)
 	}
-	// Lazily build a client-assertion signer from the static key material,
-	// used only when DCR later provisions a private_key_jwt client (R162).
+	// Used when DCR later provisions a private_key_jwt client.
 	t.dcrClientAssertionBuilder = func() (*ClientAssertionSigner, error) {
 		return buildClientAssertionSignerFromConfig(config)
 	}
@@ -544,10 +493,7 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 
 		parsedTmpl, err := tmpl.Parse(header.Value)
 		if err != nil {
-			// Fail closed: a configured identity/security header that does not
-			// compile must stop startup rather than silently run the middleware
-			// without it (R141). Validate() gates non-empty templates with the
-			// same engine, so this is a final safety net.
+			// Fail closed: never run without a configured identity or security header.
 			return nil, fmt.Errorf("failed to parse header template for %s: %w", header.Name, err)
 		}
 
@@ -555,27 +501,20 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		logger.Debugf("Parsed template for header %s: %s", header.Name, header.Value)
 	}
 
-	// Register this instance BEFORE adopting any process-global singleton
-	// task (FIX-35). A concurrent Close() elsewhere (an overlapping Traefik
-	// reload) decides whether it is the last live instance by reading this
-	// same counter; registering first guarantees that decision — made fresh,
-	// immediately before each singleton stop — always sees this instance
-	// counted before it can adopt a shared task below.
+	// Register before adopting any process-global singleton task: a concurrent
+	// Close (Traefik reload) reads this counter to decide whether it is the last
+	// instance and may stop the shared task.
 	registerLiveInstance()
 
-	// Start memory monitoring for leak detection and performance insights.
-	// The interval is clamped to MinMemoryMonitorInterval (30s) inside
-	// StartMonitoring; tests that need deterministic sampling should call
-	// MemoryMonitor.Refresh() directly instead of waiting on a fast ticker.
+	// StartMonitoring clamps the interval to MinMemoryMonitorInterval; tests use
+	// MemoryMonitor.Refresh.
 	memoryMonitor := GetGlobalMemoryMonitor()
 	memoryMonitor.StartMonitoring(pluginCtx, DefaultMemoryMonitorInterval)
 	logger.Debug("Started global memory monitoring")
 
 	logger.Debugf("TraefikOidc.New: Final t.scopes initialized to: %v", t.scopes)
 
-	// Log callback URL configuration to help diagnose redirect loop issues.
-	// If callbackURL is a full URL instead of a path, the callback matching
-	// in ServeHTTP will silently fail because req.URL.Path is compared directly.
+	// A full URL as callbackURL never matches: ServeHTTP compares req.URL.Path.
 	logger.Debugf("TraefikOidc.New: callbackURL (redirURLPath) configured as: %q", t.redirURLPath)
 	logger.Debugf("TraefikOidc.New: logoutURLPath configured as: %q", t.logoutURLPath)
 
@@ -583,15 +522,10 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 	t.tokenCache.trust = trustID
 	t.tokenCache.SetNamespace(t.tokenCacheNamespace())
 
-	// Use singleton resource manager for metadata initialization
 	rm := GetResourceManager()
 
-	// Add reference for this instance
 	rm.AddReference(name)
-	// registerLiveInstance is now called earlier, before this instance
-	// adopts the memory-monitor singleton (FIX-35).
 
-	// Initialize metadata in a goroutine with proper tracking
 	if t.goroutineWG != nil {
 		t.goroutineWG.Add(1)
 	}
@@ -608,7 +542,6 @@ func NewWithContext(ctx context.Context, config *Config, next http.Handler, name
 		t.runMetadataInit(config.ProviderURL, metadataRecoveryBackoff())
 	}()
 
-	// Setup cleanup hook for when context is canceled
 	if pluginCtx != nil {
 		go func() {
 			<-pluginCtx.Done()
@@ -635,9 +568,8 @@ func metadataRecoveryBackoff() RetryConfig {
 	}
 }
 
-// runMetadataInit runs startup discovery and, if it fails, keeps retrying in
-// the background, so an instance recovers once the provider answers without
-// waiting for a request to trigger recovery (#147).
+// runMetadataInit runs startup discovery and keeps retrying in the background on
+// failure, so recovery needs no request.
 func (t *TraefikOidc) runMetadataInit(providerURL string, backoff RetryConfig) {
 	if t.initializeMetadata(providerURL) || providerURL == "" {
 		return
@@ -705,16 +637,12 @@ func (t *TraefikOidc) logMetadataRecoveryFailure(attempt int, err error) {
 	t.safeLogDebugf("Provider metadata for middleware %q still unavailable (background attempt %d): %v", t.name, attempt, err)
 }
 
-// initializeMetadata initializes OIDC provider metadata by fetching configuration.
-// It retrieves the provider's .well-known/openid-configuration and updates
-// internal endpoint URLs. Uses error recovery if available for resilient fetching.
-// It reports whether metadata was adopted.
-// Parameters:
-//   - providerURL: The base URL of the OIDC provider.
+// initializeMetadata fetches the discovery document of providerURL, applies it
+// and reports whether it was adopted.
 func (t *TraefikOidc) initializeMetadata(providerURL string) bool {
 	t.safeLogDebug("Starting provider metadata discovery")
 
-	// Ensure initComplete is always closed, even on failure
+	// Always close initComplete.
 	defer func() {
 		select {
 		case <-t.initComplete:
@@ -724,7 +652,6 @@ func (t *TraefikOidc) initializeMetadata(providerURL string) bool {
 		}
 	}()
 
-	// Get metadata from cache or fetch it with error recovery if available
 	var metadata *ProviderMetadata
 	var err error
 	if t.errorRecoveryManager != nil {
@@ -751,13 +678,8 @@ func (t *TraefikOidc) initializeMetadata(providerURL string) bool {
 	return false
 }
 
-// Discovered-endpoint names. jwks_uri, authorization and token have no
-// operator-configured source at all (the plugin has no config field that
-// can supply them), so a dropped instance of one of those three leaves
-// login broken with no way to recover it (FIX-26). revocation, end_session
-// and introspection DO each have a config override (config.RevocationURL,
-// config.OIDCEndSessionURL, config.IntrospectionURL — settings.go), but
-// only when the operator actually sets it.
+// Names of discovered endpoints. jwks_uri, authorization and token have no
+// config override; revocation, end_session and introspection have one.
 const (
 	discoveredEndpointNameJWKSURI       = "jwks_uri"
 	discoveredEndpointNameAuthorization = "authorization"
@@ -767,20 +689,8 @@ const (
 	discoveredEndpointNameIntrospection = "introspection"
 )
 
-// discoveredEndpointHasNoOverride reports whether a scheme-downgrade drop of
-// the named discovered endpoint has no operator-configured override to fall
-// back on, and therefore genuinely breaks whatever depends on that endpoint
-// until the provider serves it over https.
-//
-// jwks_uri, authorization and token have no config field at all, so a
-// dropped instance always qualifies. revocation, end_session and
-// introspection each have one (configRevocationURL, configEndSessionURL,
-// configIntrospectionURL) that replaces the endpoint right after sanitize
-// runs (see updateMetadataEndpoints) -- but only once the operator has set
-// it. With no override configured, the drop is exactly as terminal as it is
-// for the three endpoints with no override at all, so it must qualify too
-// (re-review finding at main.go:658: the previous static answer ignored
-// whether an override was actually configured).
+// discoveredEndpointHasNoOverride reports whether dropping the named endpoint for
+// a scheme downgrade breaks it: no config override exists, or none is set.
 func (t *TraefikOidc) discoveredEndpointHasNoOverride(name string) bool {
 	switch name {
 	case discoveredEndpointNameJWKSURI, discoveredEndpointNameAuthorization, discoveredEndpointNameToken:
@@ -796,38 +706,17 @@ func (t *TraefikOidc) discoveredEndpointHasNoOverride(name string) bool {
 	}
 }
 
-// updateMetadataEndpoints updates internal endpoint URLs with discovered metadata.
-// It sets the authorization URL, token URL, JWKS URL, issuer URL, revocation URL,
-// end session URL, introspection URL, and registration URL based on the provider's metadata.
-// If Dynamic Client Registration is enabled and no ClientID is configured, it will
-// automatically register the client with the provider.
-// Parameters:
-//   - metadata: A pointer to the ProviderMetadata struct containing the discovered endpoints.
+// updateMetadataEndpoints adopts discovered endpoints after validation, applies
+// config overrides and may run Dynamic Client Registration.
 func (t *TraefikOidc) updateMetadataEndpoints(metadata *ProviderMetadata) {
-	// SSRF defense (audit ranks 3 & 4): a discovery document is attacker-
-	// influenced when the provider or its TLS is compromised. Reject any
-	// discovered endpoint pointed at a blocked address before the plugin issues
-	// outbound requests to it, so it can never be used to reach the cloud
-	// metadata service or an internal host.
-	// Recomputed from t.providerURL (not the allowLoopbackHosts field) so this
-	// stays correct for TraefikOidc values built outside New() (test helpers
-	// construct &TraefikOidc{providerURL: ...} directly, leaving
-	// allowLoopbackHosts at its zero value).
+	// SSRF defense: a discovery document is attacker-controlled if the provider or
+	// its TLS is compromised, so drop endpoints at blocked addresses. Recompute the
+	// loopback allowance from providerURL: tests build the struct directly.
 	allowLoopback := isLoopbackProviderURL(t.providerURL)
 	sanitize := func(name, raw string) string {
 		if err := t.validateDiscoveredEndpoint(raw, allowLoopback); err != nil {
 			t.logger.Errorf("Ignoring discovered %s endpoint %q: %v", name, raw, err)
-			// R146's https-pin drop gets a second, distinctly-tagged line
-			// whenever this endpoint has no operator override actually
-			// configured right now (discoveredEndpointHasNoOverride):
-			// jwks_uri, authorization and token never have one. revocation,
-			// end_session and introspection do have one each
-			// (configRevocationURL/configEndSessionURL/
-			// configIntrospectionURL), which replaces the endpoint right
-			// after sanitize runs (see below) -- but only when the operator
-			// has actually set it. With no override set, the drop is just as
-			// terminal for these three as it is for the other three, so it
-			// gets the same loud line (FIX-26; re-review at main.go:658).
+			// Log an https-pin drop loudly when no override replaces the endpoint.
 			if errors.Is(err, ErrDiscoveredEndpointSchemeDowngrade) && t.discoveredEndpointHasNoOverride(name) {
 				t.logger.Errorf("SECURITY: dropped the discovered %s endpoint %q: it is plaintext http while providerURL %q is https, and this check has no override; requests needing the %s endpoint will fail until the provider serves it over https", name, raw, t.providerURL, name)
 			}
@@ -842,24 +731,14 @@ func (t *TraefikOidc) updateMetadataEndpoints(metadata *ProviderMetadata) {
 	metadata.EndSessionURL = sanitize(discoveredEndpointNameEndSession, metadata.EndSessionURL)
 	metadata.RegistrationURL = sanitize("registration", metadata.RegistrationURL)
 	metadata.IntrospectionURL = sanitize(discoveredEndpointNameIntrospection, metadata.IntrospectionURL)
-	// The introspection request authenticates with the client secret via HTTP
-	// Basic, so the endpoint must live on the same host as the operator-
-	// configured provider; otherwise a poisoned discovery document could
-	// exfiltrate the client secret to an attacker-controlled host.
+	// Introspection sends the client secret by HTTP Basic, so pin it to the
+	// provider's host, or a poisoned document could steal the secret.
 	if metadata.IntrospectionURL != "" && t.providerURL != "" && !sameHost(metadata.IntrospectionURL, t.providerURL) {
 		t.logger.Errorf("Ignoring introspection endpoint %q: host does not match configured providerURL", metadata.IntrospectionURL)
 		metadata.IntrospectionURL = ""
 	}
-	// Token and revocation endpoints are NOT same-host pinned: mainstream
-	// OIDC providers split them across hosts (e.g. Google's issuer is
-	// accounts.google.com but token_endpoint is oauth2.googleapis.com).
-	// A same-host pin here would clear the real token endpoint on those
-	// providers, leaving tokenURL empty and breaking the code exchange.
-	// SSRF defense for these (and every endpoint) is handled above by
-	// validateDiscoveredEndpoint (blocks private/loopback/cloud-metadata
-	// hosts), which is the appropriate gate. The client secret travels to
-	// the (TLS-verified, SSRF-filtered) endpoint the IdP advertises,
-	// matching standard OIDC behavior (R158).
+	// Token and revocation endpoints are not host-pinned: providers such as Google
+	// serve them on another host. validateDiscoveredEndpoint is their SSRF gate.
 	if metadata.TokenURL != "" && t.providerURL != "" && !sameHost(metadata.TokenURL, t.providerURL) {
 		t.logger.Debugf("Accepted discovered token endpoint on a different host than providerURL: %s", metadata.TokenURL)
 	}
@@ -867,23 +746,15 @@ func (t *TraefikOidc) updateMetadataEndpoints(metadata *ProviderMetadata) {
 		t.logger.Debugf("Accepted discovered revocation endpoint on a different host than providerURL: %s", metadata.RevokeURL)
 	}
 
-	// Pin the discovered issuer to the operator-configured provider host. The
-	// issuer is the trust anchor for JWT issuer validation, so a poisoned
-	// discovery document advertising an attacker-chosen issuer must never be
-	// stored. Real providers (Google, Azure, Keycloak, Okta, Auth0) keep the
-	// issuer on the same host as the configured providerURL. On mismatch, leave
-	// issuerURL empty/unchanged so downstream issuer validation fails closed
-	// rather than trusting the attacker-chosen value.
+	// Pin the issuer, the trust anchor of JWT validation, to the provider host. On
+	// mismatch keep the old value, so validation fails closed.
 	discoveredIssuer := metadata.Issuer
 	if discoveredIssuer != "" && t.providerURL != "" && !sameHost(discoveredIssuer, t.providerURL) {
 		t.logger.Errorf("Ignoring discovered issuer %q: host does not match configured providerURL", discoveredIssuer)
 		discoveredIssuer = ""
 	}
-	// Operator-configured endpoint overrides take precedence over discovered
-	// values. They deliberately skip validateDiscoveredEndpoint and the
-	// sameHost pin: those defend against a poisoned discovery document, while
-	// operator config sits at the same trust tier as providerURL itself and is
-	// already gated by isValidSecureURL at config time.
+	// Operator overrides win and skip the SSRF and host checks: they are as trusted
+	// as providerURL and validated by isValidSecureURL.
 	if t.configRevocationURL != "" {
 		metadata.RevokeURL = t.configRevocationURL
 	}
@@ -896,22 +767,13 @@ func (t *TraefikOidc) updateMetadataEndpoints(metadata *ProviderMetadata) {
 
 	t.metadataMu.Lock()
 
-	// Preserve the previously-good issuer when the discovered one is empty
-	// (a transiently-malformed discovery document on refresh, or a host
-	// mismatch nulled below). Unconditionally assigning the discovered
-	// value would wipe a working issuer to "" on a benign refresh,
-	// permanently bricking auth (503 + infinite recovery) until a later
-	// refresh happens to restore it (R124).
+	// An empty or rejected issuer keeps the old one: wiping it on a bad refresh
+	// would break authentication.
 	if discoveredIssuer == "" {
 		discoveredIssuer = t.issuerURL
 	}
 
-	// Preserve a previously-good endpoint when the discovered value is
-	// empty (a transiently-malformed discovery document on refresh, or an
-	// SSRF-sanitize blanking it). Mirror the issuer guard above (R124):
-	// unconditionally assigning the empty value would wipe a working
-	// jwks_uri (and therefore permanently break signature verification),
-	// auth, or token endpoint with no config override to recover (R151).
+	// Likewise, an empty endpoint keeps the previous good value.
 	preserveGood := func(newV, cur string) string {
 		if newV == "" && cur != "" {
 			return cur
@@ -928,12 +790,11 @@ func (t *TraefikOidc) updateMetadataEndpoints(metadata *ProviderMetadata) {
 	t.introspectionURL = metadata.IntrospectionURL // OAuth 2.0 Token Introspection endpoint (RFC 7662)
 	t.registrationURL = metadata.RegistrationURL   // OIDC Dynamic Client Registration endpoint (RFC 7591)
 
-	// Copy values for logging after unlock to avoid race conditions
+	// Copy under the lock for the logging below.
 	introspectionURL := t.introspectionURL
 	registrationURL := t.registrationURL
 
-	// Publish the read-mostly URL bundle atomically. Hot-path readers Load
-	// this directly instead of acquiring metadataMu.RLock per request.
+	// Hot-path readers load this snapshot instead of taking metadataMu.
 	t.metadataSnapshot.Store(&MetadataSnapshot{
 		IssuerURL:        discoveredIssuer,
 		JWKSURL:          metadata.JWKSURL,
@@ -947,7 +808,6 @@ func (t *TraefikOidc) updateMetadataEndpoints(metadata *ProviderMetadata) {
 
 	t.metadataMu.Unlock()
 
-	// Log introspection endpoint availability for opaque token support
 	if introspectionURL != "" {
 		t.logger.Debugf("Token introspection endpoint discovered: %s", introspectionURL)
 		if t.allowOpaqueTokens {
@@ -957,35 +817,22 @@ func (t *TraefikOidc) updateMetadataEndpoints(metadata *ProviderMetadata) {
 		t.logger.Infof("⚠️  Opaque tokens enabled but no introspection endpoint available from provider")
 	}
 
-	// Log registration endpoint availability
 	if registrationURL != "" {
 		t.logger.Debugf("Dynamic client registration endpoint discovered: %s", registrationURL)
 	}
 
-	// Perform Dynamic Client Registration if enabled and ClientID is not set.
-	// dcrMu serializes the check and the registration so the concurrent
-	// metadata-refresh goroutine can't pass the same gate and register a
-	// second client (and so the clientID read here can't race the write in
-	// performDynamicClientRegistration).
+	// Dynamic Client Registration. dcrMu makes the check and the registration one
+	// step, so a concurrent refresh cannot register a second client.
 	t.dcrMu.Lock()
-	// Snapshot clientID under metadataMu: DCR writes it under
-	// metadataMu.Lock, so the dcrMu-guarded read must also snapshot under
-	// RLock to avoid a lock-mismatch data race (R137).
+	// dcrRegistrationNeeded reads clientID under metadataMu, which DCR writes under.
 	if t.dcrConfig != nil && t.dcrConfig.Enabled && t.dcrRegistrationNeeded() {
 		t.performDynamicClientRegistration()
 	}
 	t.dcrMu.Unlock()
 }
 
-// dcrRegistrationNeeded reports whether a DCR (re-)registration is needed:
-// either no client is installed yet, or the installed client's secret has
-// already expired (or is within the same 5-minute buffer used by
-// areCredentialsValid when loading persisted credentials). Without the
-// expiry branch a provider that returns a finite client_secret_expires_at
-// would have its install be a one-shot: once the secret lapsed, the
-// 2-hour metadata refresh (the only path that re-runs this gate) saw
-// clientID != "" and never re-registered, so every token exchange then
-// failed invalid_client with no self-heal (R180).
+// dcrRegistrationNeeded reports that no client is installed or its secret expires
+// within 5 minutes; without the latter an expired secret would never be renewed.
 func (t *TraefikOidc) dcrRegistrationNeeded() bool {
 	t.metadataMu.RLock()
 	hasClient := t.clientID != ""
@@ -1000,11 +847,10 @@ func (t *TraefikOidc) dcrRegistrationNeeded() bool {
 	return time.Now().Add(5 * time.Minute).After(time.Unix(exp, 0))
 }
 
-// performDynamicClientRegistration performs automatic client registration with the OIDC provider
+// performDynamicClientRegistration registers a client with the provider.
 func (t *TraefikOidc) performDynamicClientRegistration() {
 	t.logger.Info("Dynamic Client Registration enabled - registering client with provider")
 
-	// Initialize the DCR registrar if not already done
 	if t.dynamicClientRegistrar == nil {
 		t.dynamicClientRegistrar = NewDynamicClientRegistrar(
 			t.httpClient,
@@ -1012,13 +858,10 @@ func (t *TraefikOidc) performDynamicClientRegistration() {
 			t.dcrConfig,
 			t.providerURL,
 		)
-		// Feed the merged runtime auth scopes so registration may advertise
-		// them (buildRegistrationRequest) for IdPs that only grant
-		// registered scopes (R124).
+		// Some IdPs grant only scopes registered at DCR.
 		t.dynamicClientRegistrar.scopes = append([]string(nil), t.scopes...)
 		t.dynamicClientRegistrar.SetIntegrityKey(t.dcrSessionKey)
 
-		// Set up storage backend for credentials persistence
 		if t.dcrConfig.PersistCredentials {
 			store, err := NewDCRCredentialsStore(t.dcrConfig, t.cacheManager, t.logger)
 			if err != nil {
@@ -1031,10 +874,7 @@ func (t *TraefikOidc) performDynamicClientRegistration() {
 		}
 	}
 
-	// Get registration endpoint (from metadata or config override). Guarded
-	// by metadataMu because updateMetadataEndpoints (refresh loop / recovery
-	// goroutine) writes registrationURL under metadataMu.Lock concurrently
-	// (R117 data race otherwise).
+	// updateMetadataEndpoints writes registrationURL concurrently.
 	t.metadataMu.RLock()
 	registrationEndpoint := t.registrationURL
 	t.metadataMu.RUnlock()
@@ -1042,7 +882,6 @@ func (t *TraefikOidc) performDynamicClientRegistration() {
 		registrationEndpoint = t.dcrConfig.RegistrationEndpoint
 	}
 
-	// Perform registration
 	ctx, cancel := context.WithTimeout(t.ctx, 30*time.Second)
 	defer cancel()
 
@@ -1052,17 +891,12 @@ func (t *TraefikOidc) performDynamicClientRegistration() {
 		return
 	}
 
-	// Update client credentials from registration response
 	t.metadataMu.Lock()
 	t.clientID = resp.ClientID
 	t.clientSecret = resp.ClientSecret
 	t.clientSecretExpiresAt = resp.ClientSecretExpiresAt
-	// The IdP provisioned this client according to the auth method requested
-	// at registration (ClientMetadata.TokenEndpointAuthMethod, RFC 7591).
-	// Point the runtime at the SAME method, or token exchanges will
-	// authenticate with a method the registered client does not support
-	// and fail silently (R157). The IdP is authoritative here, so this
-	// overrides any clientAuthMethod inherited from the static config.
+	// Use the auth method the client was registered with; the IdP overrides the
+	// static configuration.
 	if t.dynamicClientRegistrar != nil {
 		t.clientAuthMethod = t.dynamicClientRegistrar.EffectiveTokenEndpointAuthMethod()
 	}
@@ -1070,19 +904,9 @@ func (t *TraefikOidc) performDynamicClientRegistration() {
 		t.audience = resp.ClientID // Default audience to client ID
 	}
 	t.tokenCache.SetNamespace(t.tokenCacheNamespace())
-	// R162: DCR can provision a client whose method is private_key_jwt
-	// (RFC 7591 ClientMetadata.TokenEndpointAuthMethod) even when the
-	// static config did not set ClientAuthMethod=private_key_jwt. In that
-	// case no ClientAssertionSigner was built at construction and every
-	// token exchange silently fell back to client_secret (empty for a
-	// secretless private_key_jwt client) and failed invalid_client.
-	// Reconcile: if the effective method is private_key_jwt but no
-	// signer exists, build one from the static key material, and log
-	// loudly (rather than silently) if that material is missing.
-	// Written while holding metadataMu so it matches every reader of
-	// t.clientAssertion (clientCredentials) which snapshots under
-	// metadataMu.RLock — writing it after Unlock was a lock-mismatch
-	// data race with the request path (R180).
+	// DCR can provision private_key_jwt without static configuration, so build the
+	// signer here, or token exchanges fail with invalid_client. Write it under
+	// metadataMu, which clientCredentials reads under.
 	if t.clientAuthMethod == "private_key_jwt" && t.clientAssertion == nil {
 		if t.dcrClientAssertionBuilder == nil {
 			t.logger.Errorf("DCR registered a private_key_jwt client but no client-assertion signer builder is configured; token exchanges will fail")
@@ -1096,7 +920,6 @@ func (t *TraefikOidc) performDynamicClientRegistration() {
 
 	t.logger.Infof("Dynamic Client Registration successful - client_id: %s", resp.ClientID)
 
-	// Log additional registration details
 	if resp.ClientSecretExpiresAt > 0 {
 		expiresAt := time.Unix(resp.ClientSecretExpiresAt, 0)
 		t.logger.Infof("Client secret expires at: %s", expiresAt.Format(time.RFC3339))
@@ -1106,20 +929,14 @@ func (t *TraefikOidc) performDynamicClientRegistration() {
 	}
 }
 
-// startMetadataRefresh starts a background goroutine that periodically refreshes provider metadata.
-// It runs every 2 hours and implements exponential backoff for consecutive failures.
-// The refresh helps ensure endpoint URLs stay current and handles provider configuration changes.
-// Parameters:
-//   - providerURL: The base URL of the OIDC provider, used for subsequent refresh attempts.
+// startMetadataRefresh registers a singleton task that refreshes provider
+// metadata every 2 hours.
 func (t *TraefikOidc) startMetadataRefresh(providerURL string) {
-	// Use singleton resource manager for metadata refresh
 	rm := GetResourceManager()
-	// Use last 6 chars of provider URL hash to create unique task name per realm
-	// This fixes multi-realm support where different Keycloak realms need separate refresh tasks
+	// The task name hashes trustID and providerURL, so each realm gets its own task.
 	hash := sha256.Sum256([]byte(t.trustID + providerURL))
 	taskName := "singleton-metadata-refresh-" + hex.EncodeToString(hash[:])[0:6]
 
-	// Create refresh function
 	refreshFunc := func() {
 		if t.metadataCache == nil || t.httpClient == nil {
 			return
@@ -1137,14 +954,12 @@ func (t *TraefikOidc) startMetadataRefresh(providerURL string) {
 		}
 	}
 
-	// Register as singleton task - will return existing if already registered
 	err := rm.RegisterBackgroundTask(taskName, 2*time.Hour, refreshFunc)
 	if err != nil {
 		t.logger.Errorf("Failed to register metadata refresh task: %v", err)
 		return
 	}
 
-	// Start the task if not already running
 	if !rm.IsTaskRunning(taskName) {
 		_ = rm.StartBackgroundTask(taskName) // Safe to ignore: task registration succeeded, start is best-effort
 		t.logger.Debug("Started singleton metadata refresh task")
@@ -1153,15 +968,13 @@ func (t *TraefikOidc) startMetadataRefresh(providerURL string) {
 	}
 }
 
-// attemptMetadataRecovery tries to fetch provider metadata when the system is in a failed state.
-// This is called periodically (every 30s) when requests come in and metadata is unavailable.
-// It allows automatic recovery when the OIDC provider becomes available again.
+// attemptMetadataRecovery fetches provider metadata once, for requests that
+// arrive while metadata is missing.
 func (t *TraefikOidc) attemptMetadataRecovery() {
 	if t.metadataCache == nil || t.httpClient == nil {
 		return
 	}
 
-	// Try to fetch metadata (single attempt, no aggressive retry here since this runs every 30s)
 	metadata, err := t.metadataCache.GetMetadata(t.providerURL, t.httpClient, t.logger)
 	if err != nil {
 		t.safeLogDebugf("Metadata recovery attempt failed: %v", err)
@@ -1174,13 +987,7 @@ func (t *TraefikOidc) attemptMetadataRecovery() {
 	}
 }
 
-// createCaseInsensitiveStringMap creates a map with lowercase keys for case-insensitive matching.
-// This is used for case-insensitive matching of email addresses.
-// Parameters:
-//   - items: The string items to convert to lowercase keys.
-//
-// Returns:
-//   - A map with lowercase string keys for case-insensitive lookups.
+// createCaseInsensitiveStringMap returns the items lowercased as a set.
 func createCaseInsensitiveStringMap(items []string) map[string]struct{} {
 	result := make(map[string]struct{})
 	for _, item := range items {
@@ -1189,15 +996,8 @@ func createCaseInsensitiveStringMap(items []string) map[string]struct{} {
 	return result
 }
 
-// buildFullURL constructs a complete URL from scheme, host, and path components.
-// It handles absolute URLs in the path and ensures proper URL formatting.
-// Parameters:
-//   - scheme: The URL scheme ("http" or "https").
-//   - host: The host name and optional port.
-//   - path: The path component (may be absolute URL itself).
-//
-// Returns:
-//   - The combined absolute URL string (e.g., "https://example.com:8080/resource").
+// buildFullURL joins scheme, host and path; an absolute URL in path is returned
+// as is.
 func buildFullURL(scheme, host, path string) string {
 	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
 		return path
