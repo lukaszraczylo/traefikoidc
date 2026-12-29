@@ -61,7 +61,7 @@ func DefaultMetadataCacheResilienceConfig() MetadataCacheResilienceConfig {
 		InitialGracePeriod:             5 * time.Minute,
 		ExtendedGracePeriod:            15 * time.Minute,
 		MaxGracePeriod:                 30 * time.Minute,
-		SecurityCriticalMaxGracePeriod: 15 * time.Minute, // Allan's security limit
+		SecurityCriticalMaxGracePeriod: 15 * time.Minute, // security cap
 		SecurityCriticalFields: []string{
 			"jwks_uri",
 			"authorization_endpoint",
@@ -104,16 +104,9 @@ func NewTokenResilienceManager(config TokenResilienceConfig, logger *Logger) *To
 	return manager
 }
 
-// Close shuts down the resources owned by this TokenResilienceManager,
-// currently its internal ErrorRecoveryManager. Safe to call multiple times;
-// safe on a nil receiver.
-//
-// FIX-18: NewTokenResilienceManager creates its OWN ErrorRecoveryManager
-// (and therefore its own GracefulDegradation instance), separate from the
-// plugin instance's t.errorRecoveryManager. Before this method existed,
-// nothing ever closed it, so it leaked permanently in the package-level
-// gdInstances registry and the "stop the shared health-check task once the
-// last instance closes" gate never fired.
+// Close shuts down the ErrorRecoveryManager that NewTokenResilienceManager
+// creates for itself; without it its GracefulDegradation stays registered and the
+// shared health-check task never stops. Safe to call twice and on nil.
 func (trm *TokenResilienceManager) Close() {
 	if trm == nil {
 		return
@@ -123,29 +116,22 @@ func (trm *TokenResilienceManager) Close() {
 	}
 }
 
-// ExecuteTokenOperation executes a token operation with full resilience support.
-// singleUse marks operations whose request must not be re-sent after a timeout
-// (e.g. the authorization-code exchange, where the one-time code may already
-// have been consumed server-side) — only pre-send (connect) failures are retried.
+// ExecuteTokenOperation runs fn with retry and circuit breaking. singleUse marks
+// requests that must not be re-sent after a timeout (a one-time code or a
+// rotating refresh token may be consumed): only connect failures are retried.
 func (trm *TokenResilienceManager) ExecuteTokenOperation(ctx context.Context, operation string, singleUse bool, fn func() error) error {
 	if trm.logger != nil {
 		trm.logger.Debugf("Executing token operation %s with resilience", operation)
 	}
 
-	// If no resilience mechanisms are enabled, execute directly
 	if !trm.config.CircuitBreakerEnabled && !trm.config.RetryEnabled {
 		return fn()
 	}
 
-	// Compose resilience mechanisms. Retry is the INNER layer (around the
-	// operation) and the circuit breaker is the OUTER layer, so the breaker
-	// observes one aggregate result per logical operation rather than one
-	// failure per retry attempt (which would trip it prematurely — e.g.
-	// maxFailures=3 + 3 retries opening the breaker on a single brief
-	// outage, failing the very next genuine request). R106.
+	// Retry is inside the breaker, so the breaker counts one result per operation
+	// and one brief outage does not open it.
 	var finalOperation func() error = fn
 
-	// Wrap with retry if enabled (innermost layer)
 	if trm.config.RetryEnabled && trm.retryExecutor != nil {
 		originalOp := finalOperation
 		if singleUse {
@@ -159,7 +145,6 @@ func (trm *TokenResilienceManager) ExecuteTokenOperation(ctx context.Context, op
 		}
 	}
 
-	// Wrap with circuit breaker if enabled (outermost layer)
 	if trm.config.CircuitBreakerEnabled && trm.circuitBreaker != nil {
 		originalOp := finalOperation
 		finalOperation = func() error {
@@ -198,14 +183,11 @@ func (trm *TokenResilienceManager) ExecuteTokenRefresh(ctx context.Context, t *T
 	var result *TokenResponse
 	var err error
 
-	// Refresh is single-use (like the auth-code exchange): a client-side timeout
-	// may mean the provider already processed AND rotated the refresh token, so
-	// re-presenting it on a retry surfaces invalid_grant and the session is
-	// cleared — escalating a transient timeout into a full logout. Single-use
-	// retries only on "never sent" errors (connect/dial), never on timeout.
+	// Refresh is single-use: the provider may have rotated the token before a
+	// timeout, and retrying then ends in invalid_grant and a logout.
 	err = trm.ExecuteTokenOperation(ctx, "token_refresh", true, func() error {
-		// Call exchangeTokens directly to avoid recursion back to getNewTokenWithRefreshToken
-		// which would call ExecuteTokenRefresh again, causing infinite loop (issue #67)
+		// exchangeTokens, not getNewTokenWithRefreshToken, which would recurse into
+		// ExecuteTokenRefresh.
 		result, err = t.exchangeTokens(ctx, "refresh_token", refreshToken, "", "")
 		return err
 	})
@@ -258,8 +240,8 @@ func (config MetadataCacheResilienceConfig) IsSecurityCriticalField(fieldName st
 	return false
 }
 
-// GetEffectiveMaxGracePeriod returns the effective maximum grace period for a field
-// considering Allan's security limits
+// GetEffectiveMaxGracePeriod returns the grace cap for a field; security-critical
+// fields get the lower cap.
 func (config MetadataCacheResilienceConfig) GetEffectiveMaxGracePeriod(fieldName string) time.Duration {
 	if config.IsSecurityCriticalField(fieldName) {
 		return config.SecurityCriticalMaxGracePeriod

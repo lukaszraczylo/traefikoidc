@@ -1,6 +1,5 @@
 // Package traefikoidc provides OIDC authentication middleware for Traefik.
-// This file contains token management functionality including verification,
-// caching, refresh, and provider-specific validation logic.
+// This file holds token verification, caching, refresh and revocation.
 package traefikoidc
 
 import (
@@ -21,41 +20,27 @@ import (
 	"time"
 )
 
-// ErrRateLimitExceeded is returned by verifyTokenWithOpts when the shared
-// per-instance token-origin rate limiter is exhausted. Callers (e.g.
-// handleCallback) surface it as HTTP 429 + Retry-After rather than a
-// generic 500, so burst-driven throttling is not reported as a server error.
+// ErrRateLimitExceeded means the shared token-origin rate limiter is exhausted.
+// handleCallback answers it with 429, not 500.
 var ErrRateLimitExceeded = errors.New("request rate limit exceeded")
 
-// VerifyToken verifies the validity of an ID token or access token.
-// It performs comprehensive validation including format checks, blacklist verification,
-// signature validation using JWKs, and standard claims validation. It also caches
-// successfully verified tokens to avoid repeated verification.
-// Parameters:
-//   - token: The JWT token string to verify.
-//
-// Returns:
-//   - An error if verification fails (e.g., blacklisted token, invalid format,
-//     signature failure, or claims error), nil if verification succeeds.
+// VerifyToken verifies an ID or access token (format, blacklist, signature via
+// JWKS, claims) and caches the successful result.
 //
 //nolint:gocognit,gocyclo // Complex token verification logic requires multiple security checks
 func (t *TraefikOidc) VerifyToken(token string) error {
 	return t.verifyTokenWithOpts(token)
 }
 
-// clientCredentials returns a consistent snapshot of the client credential
-// fields under metadataMu. DCR (performDynamicClientRegistration, main.go)
-// can rewrite clientID/clientSecret/audience at runtime under metadataMu.Lock,
-// so every request-path reader must snapshot these fields under RLock rather
-// than read them directly (which would be a data race) (R137).
+// clientCredentials returns a consistent snapshot under metadataMu. DCR rewrites
+// these fields at runtime, so request paths must not read them directly.
 func (t *TraefikOidc) clientCredentials() (clientID, clientSecret, clientAuthMethod, audience string, clientAssertion *ClientAssertionSigner) {
 	t.metadataMu.RLock()
 	defer t.metadataMu.RUnlock()
 	return t.clientID, t.clientSecret, t.clientAuthMethod, t.audience, t.clientAssertion
 }
 
-// verifyTokenWithOpts runs the full token verification pipeline used by both
-// the cookie path and the bearer path.
+// verifyTokenWithOpts is the verification pipeline of the cookie and bearer paths.
 //
 //nolint:gocognit,gocyclo // Complex token verification logic requires multiple security checks
 func (t *TraefikOidc) verifyTokenWithOpts(token string) error {
@@ -75,19 +60,12 @@ func (t *TraefikOidc) verifyTokenWithOpts(token string) error {
 		return fmt.Errorf("token is blacklisted (raw string) in cache")
 	}
 
-	// Hot-path fast-return: a previously-verified token has already passed
-	// signature, claims, and replay checks. Skipping the parseJWT cost here
-	// matters under bursty traffic (e.g. 10+ concurrent panel requests on
-	// every Grafana dashboard refresh) where the same token is validated
-	// dozens of times per second by validateStandardTokens.
+	// Fast path: a cached token passed all checks, so skip the parse. Dashboards
+	// revalidate the same token many times per second.
 	if t.tokenCache != nil {
 		if claims, exists := t.tokenCache.Get(token); exists && len(claims) > 0 {
-			// A cached hit normally short-circuits the parse, but it must
-			// still reject a token whose JTI has been blacklisted: a
-			// rotated token that shares this cached string's JTI (IdP JTI
-			// reuse) but was revoked under a different raw value would
-			// otherwise keep returning "valid" until the cache TTL, while
-			// every cold presentation of it is rejected (R148).
+			// A cached hit must still honor a JTI blacklist: the IdP may reuse a revoked
+			// token's jti under another raw value.
 			if !t.disableReplayDetection {
 				if jti, ok := claims["jti"].(string); ok && jti != "" {
 					if t.isJTIBlacklisted(jti) {
@@ -118,11 +96,8 @@ func (t *TraefikOidc) verifyTokenWithOpts(token string) error {
 		}
 	}
 
-	// Only check JTI blacklist for tokens that aren't already in the cache
-	// This is for FIRST-TIME validation to detect replay attacks. This Get
-	// is ALWAYS active, on both the cookie and bearer paths.
+	// First-time JTI replay check; a cache hit is checked above.
 	if jti, ok := parsedJWT.Claims["jti"].(string); ok && jti != "" {
-		// Skip JTI blacklist check if replay detection is disabled
 		if !t.disableReplayDetection {
 			if t.isJTIBlacklisted(jti) {
 				return fmt.Errorf("token replay detected (jti: %s) in cache", jti)
@@ -139,52 +114,29 @@ func (t *TraefikOidc) verifyTokenWithOpts(token string) error {
 		return err
 	}
 
-	// Charged after verification: the limiter is shared, so a token that fails
-	// must not spend it.
+	// Charged after verification: the limiter is shared, so a failing token must not
+	// spend it.
 	if !t.limiter.Allow() {
 		return fmt.Errorf("%w", ErrRateLimitExceeded)
 	}
 
 	t.cacheVerifiedToken(token, jwt.Claims)
 
-	// R36 correction (FIX-17): this used to write the JTI into a shared
-	// shardedReplayCache here, with a comment claiming that cache was "the
-	// store jwt.Verify consults for genuine replay detection". That was
-	// false: the only reader of that cache was jwt.Verify's replay branch,
-	// and the only non-test caller of jwt.Verify (VerifyJWTSignatureAndClaims,
-	// above) always disabled that branch, so it never ran on any production
-	// request path. The write was therefore pure overhead: an exclusive
-	// mutex lock on every cache-miss verification, for a cache nothing in
-	// production read. Both the write and the dead branch it fed have since
-	// been removed outright, rather than wired into a live check; JTI-based
-	// revocation on this path is still enforced above via
-	// t.tokenBlacklist.Get(jti). The one live JTI replay check left in the
-	// codebase is backchannel logout (logout.go), independent of this path.
+	// JTI revocation is enforced by the blacklist check above. Only backchannel
+	// logout (logout.go) records jtis for replay detection.
 
 	return nil
 }
 
-// verifyToken is a convenience wrapper for token verification.
-// It delegates to the configured token verifier interface.
-// Parameters:
-//   - token: The token string to verify.
-//
-// Returns:
-//   - The result of calling t.tokenVerifier.VerifyToken(token).
+// verifyToken delegates to t.tokenVerifier.
 func (t *TraefikOidc) verifyToken(token string) error {
 	return t.tokenVerifier.VerifyToken(token)
 }
 
-// cacheVerifiedToken stores a successfully verified token and its claims in the cache.
-// The token is cached until its expiration time to avoid repeated verification.
-// Parameters:
-//   - token: The verified token string to cache.
-//   - claims: The map of claims extracted from the verified token.
+// cacheVerifiedToken caches the claims of a verified token until it expires.
 func (t *TraefikOidc) cacheVerifiedToken(token string, claims map[string]interface{}) {
-	// Defense-in-depth (F1/R133): a concurrent RevokeToken may have
-	// blacklisted this token (raw or jti) after we passed the top-of-
-	// verify blacklist check but before we cache. Do not re-populate
-	// the verified-cache with a revoked token.
+	// A concurrent RevokeToken may have blacklisted the token since the check above:
+	// do not cache it.
 	if t.isTokenBlacklisted(token) {
 		return
 	}
@@ -201,36 +153,23 @@ func (t *TraefikOidc) cacheVerifiedToken(token string, claims map[string]interfa
 	expirationTime := time.Unix(int64(expClaim), 0)
 	now := time.Now()
 	duration := expirationTime.Sub(now)
-	// Do not cache an already-expired token under a negative TTL. Via the
-	// ClockSkewToleranceFuture leeway an expired-then-verified token can
-	// reach here; a negative TTL entry would sit in the cache as dead
-	// weight (only swept by the periodic cleanup) and its ExpiresAt
-	// would already be past, so every hit would re-verify anyway (R153).
+	// ClockSkewToleranceFuture lets an expired token verify; do not cache it with a
+	// negative TTL.
 	if duration > 0 {
 		t.tokenCache.Set(token, claims, duration)
 	}
 }
 
-// detectTokenType efficiently detects whether a token is an ID token or access token.
-// It uses caching to avoid re-detection and optimizes the detection order for performance.
-// Parameters:
-//   - jwt: The parsed JWT structure containing header and claims.
-//   - token: The raw token string for cache key generation.
-//
-// Returns:
-//   - true if the token is an ID token, false if it's an access token.
+// detectTokenType reports whether the token is an ID token (false: access token).
+// The verdict is cached.
 //
 //nolint:gocognit,gocyclo // Complex token type detection with multiple provider-specific checks
 func (t *TraefikOidc) detectTokenType(jwt *JWT, token string) bool {
-	// Key on a hash of the FULL token. The first 32 characters of a JWT are
-	// only the base64url-encoded header, which is identical for every token
-	// sharing the same alg+kid, so distinct tokens (e.g. an ID token and an
-	// access token from the same issuer) would otherwise collide on the cache
-	// key and be mis-classified.
+	// Hash the full token: JWT prefixes are the header, identical per alg+kid, so
+	// tokens would collide.
 	sum := sha256.Sum256([]byte(token))
 	cacheKey := t.verdictKey(hex.EncodeToString(sum[:]))
 
-	// Snapshot clientID under metadataMu: DCR rewrites it at runtime (R137).
 	clientID, _, _, _, _ := t.clientCredentials()
 
 	// Check cache first
@@ -316,13 +255,8 @@ func (t *TraefikOidc) detectTokenType(jwt *JWT, token string) bool {
 		if audStr, ok := aud.(string); ok && audStr == clientID {
 			isIDToken = true
 		} else if audArr, ok := aud.([]interface{}); ok {
-			// Check array audience - treat as ID token if client_id is
-			// present anywhere in the array. OIDC ID tokens legitimately
-			// carry multiple aud entries (e.g. [clientID, API-resource])
-			// in multi-audience setups; insisting on client_id being the
-			// SOLE audience misclassified such ID tokens as access tokens
-			// and then validated them against the broader 'audience'
-			// config instead of clientID, rejecting valid logins.
+			// Any aud entry equal to clientID counts: ID tokens may carry several entries,
+			// and treating them as access tokens rejected valid logins.
 			for _, v := range audArr {
 				if str, ok := v.(string); ok && str == clientID {
 					isIDToken = true
@@ -349,20 +283,11 @@ func (t *TraefikOidc) detectTokenType(jwt *JWT, token string) bool {
 	return isIDToken
 }
 
-// VerifyJWTSignatureAndClaims verifies JWT signature using provider's public keys and validates standard claims.
-// It retrieves the appropriate public key from the JWKS cache, verifies the token signature,
-// and validates standard OIDC claims like issuer, audience, and expiration.
-// Parameters:
-//   - jwt: The parsed JWT structure containing header and claims.
-//   - token: The raw token string for signature verification.
-//
-// Returns:
-//   - An error if verification fails (e.g., JWKS retrieval failed, no matching key,
-//     signature verification failed, standard claim validation failed), nil if successful.
+// VerifyJWTSignatureAndClaims checks the JWT signature against the provider
+// JWKS and validates issuer, audience and expiry.
 func (t *TraefikOidc) VerifyJWTSignatureAndClaims(jwt *JWT, token string) error {
 	t.safeLogDebugf("Verifying JWT signature and claims")
 
-	// Read jwksURL with RLock
 	t.metadataMu.RLock()
 	jwksURL := t.jwksURL
 	t.metadataMu.RUnlock()
@@ -386,11 +311,8 @@ func (t *TraefikOidc) VerifyJWTSignatureAndClaims(jwt *JWT, token string) error 
 	}
 
 	if err := verifySignatureWithKey(token, pubKey, alg); err != nil {
-		// The signature failed against the (possibly stale) cached key. The
-		// provider may have rotated its signing keys in place, reusing the
-		// same kid (R109): refresh the JWKS once and retry before failing,
-		// otherwise a freshly-rotated token is rejected for up to the JWKS
-		// cache TTL while the stale key remains cached.
+		// The provider may rotate keys in place under the same kid: refetch JWKS once and
+		// retry.
 		if freshKey, ferr := t.jwkCache.getPublicKeyFresh(context.Background(), jwksURL, kid, t.httpClient); ferr == nil {
 			if verr := verifySignatureWithKey(token, freshKey, alg); verr == nil {
 				err = nil
@@ -398,12 +320,8 @@ func (t *TraefikOidc) VerifyJWTSignatureAndClaims(jwt *JWT, token string) error 
 		}
 		if err != nil {
 			if !t.suppressDiagnosticLogs {
-				// Microsoft Graph access tokens carry a `nonce` JWT header and are
-				// signed in a proprietary form Microsoft documents as unverifiable
-				// by client applications. They reach this path only when the
-				// per-provider classifier (validateAzureTokens) didn't catch them,
-				// so log at debug to keep the error stream actionable while still
-				// surfacing the cause for diagnostics.
+				// Microsoft Graph access tokens carry a proprietary nonce header and cannot be
+				// verified by clients; log those at debug.
 				if _, isMSProprietary := jwt.Header["nonce"]; isMSProprietary {
 					t.safeLogDebugf("DIAGNOSTIC: Signature verification failed for kid=%s, alg=%s (Microsoft proprietary nonce header — token is opaque to clients): %v", kid, alg, err)
 				} else {
@@ -421,22 +339,13 @@ func (t *TraefikOidc) VerifyJWTSignatureAndClaims(jwt *JWT, token string) error 
 	// Detect token type (cached for performance)
 	isIDToken := t.detectTokenType(jwt, token)
 
-	// Determine expected audience
-	// Snapshot audience/clientID under metadataMu: DCR rewrites them at
-	// runtime (R137).
+	// Expected audience. clientCredentials snapshots it because DCR rewrites it.
 	clientID, _, _, audience, _ := t.clientCredentials()
 	expectedAudience := audience // Default to configured audience
 	if isIDToken {
 		if t.strictAudienceValidation && audience != "" && audience != clientID {
-			// R163: strictAudienceValidation's reject-mismatch promise must
-			// not be silently bypassed by the ID-token classification.
-			// detectTokenType treats any token whose aud contains clientID
-			// as an ID token, which would validate it against clientID
-			// alone — so a token carrying only clientID (and not the
-			// configured audience) always passed the audience check and
-			// strict mode never rejected it. When an explicit, distinct
-			// audience is configured and strict mode is on, enforce the
-			// configured audience even for such tokens.
+			// Strict mode: detectTokenType calls a token with clientID in aud an ID token,
+			// which would skip the configured audience; enforce it anyway.
 			expectedAudience = audience
 		} else {
 			expectedAudience = clientID
@@ -450,15 +359,11 @@ func (t *TraefikOidc) VerifyJWTSignatureAndClaims(jwt *JWT, token string) error 
 		}
 	}
 
-	// Read issuerURL with RLock
 	t.metadataMu.RLock()
 	issuerURL := t.issuerURL
 	t.metadataMu.RUnlock()
 
-	// JWT.Verify performs no replay detection (FIX-17 removed that branch
-	// entirely, since the sole production caller here always disabled it).
-	// JTI-based revocation on this path is enforced separately, above in
-	// verifyTokenWithOpts, via tokenBlacklist.Get(jti).
+	// JWT.Verify does no replay detection; verifyTokenWithOpts checks the blacklist.
 	if err := jwt.Verify(issuerURL, expectedAudience); err != nil {
 		return fmt.Errorf("standard claim verification failed: %w", err)
 	}
@@ -466,17 +371,8 @@ func (t *TraefikOidc) VerifyJWTSignatureAndClaims(jwt *JWT, token string) error 
 	return nil
 }
 
-// refreshToken attempts to refresh authentication tokens using the refresh token.
-// It handles provider-specific refresh logic, validates new tokens, updates the session,
-// and includes concurrency protection to prevent race conditions.
-// Parameters:
-//   - rw: The HTTP response writer.
-//   - req: The HTTP request context.
-//   - session: The session data containing the refresh token.
-//
-// Returns:
-//   - true if refresh succeeded and session was updated, false if refresh failed,
-//     a concurrency conflict was detected, or saving the session failed.
+// refreshToken refreshes the session tokens under the session's refreshMutex. It
+// returns false when the refresh fails, the session is stale or the save fails.
 //
 //nolint:gocognit // Complex token refresh logic with multiple error handling paths
 func (t *TraefikOidc) refreshToken(rw http.ResponseWriter, req *http.Request, session *SessionData) bool {
@@ -496,8 +392,8 @@ func (t *TraefikOidc) refreshToken(rw http.ResponseWriter, req *http.Request, se
 		return false
 	}
 
-	// A logout must not be undone by a provider that still honors the token.
-	// The IdP check must run first: the refresh replaces the sid and sub source.
+	// A logout must not be undone by a provider that still honors the token. The IdP
+	// check must run first: the refresh replaces the sid and sub source.
 	if t.isTokenBlacklisted(initialRefreshToken) || t.sessionRejected(session) || t.loggedOutByIdP(session) {
 		t.logger.Info("Refusing to refresh a logged-out or foreign session")
 		t.discardSession(rw, req, session)
@@ -579,10 +475,8 @@ func (t *TraefikOidc) refreshToken(rw http.ResponseWriter, req *http.Request, se
 		}
 		t.logger.Debugf("Configured claim '%s' not found in refreshed token, using 'sub' claim as fallback", t.userIdentifierClaim)
 	}
-	// Bind the refreshed token's identity to the one the session already
-	// holds (granted at callback after email gate + isAllowedUser). A
-	// refreshed ID token carrying a different subject must not silently
-	// substitute the user identity mid-session (R106).
+	// A refreshed ID token with another identifier must not replace the identity
+	// that passed authorization at login.
 	if prev := session.GetUserIdentifier(); prev != "" && prev != userIdentifier {
 		t.logger.Infof("refreshToken aborted: refreshed token held a different user identifier (%q) than the active session (%q)", userIdentifier, prev)
 		if !t.persistRotatedRefreshToken(req, rw, session, newToken, "user identifier mismatch") {
@@ -599,10 +493,8 @@ func (t *TraefikOidc) refreshToken(rw http.ResponseWriter, req *http.Request, se
 		t.logger.Debugf("New token expires at: %v (in %v)", expiryTime, time.Until(expiryTime))
 	}
 
-	// Guard against persisting an empty access token: validateStandardTokensRS
-	// treats a stored empty access token (with a refresh token present) as
-	// "needs refresh", which would make every subsequent request re-trigger
-	// a refresh (an infinite refresh loop). Keep the previous tokens.
+	// An empty stored access token next to a refresh token means "needs refresh", so
+	// storing one loops forever. Keep the previous tokens.
 	if newToken.AccessToken == "" {
 		t.logger.Infof("Provider returned an empty access token during refresh; keeping previous tokens")
 		if !t.persistRotatedRefreshToken(req, rw, session, newToken, "empty access token") {
@@ -635,11 +527,8 @@ func (t *TraefikOidc) refreshToken(rw http.ResponseWriter, req *http.Request, se
 
 	if err := session.Save(req, rw); err != nil {
 		t.logger.Errorf("refreshToken failed: Failed to save session after successful token refresh: %v", err)
-		// Reset authentication state since we couldn't persist it. Also
-		// clear the just-rotated tokens: the old refresh token was already
-		// consumed by the IdP (rotation), so leaving the new ones in
-		// memory would be a half-rotated session that is flagged
-		// unauthenticated yet still carries a fresh refresh token.
+		// Could not persist: also clear the rotated tokens, since the old refresh token
+		// is consumed and the session would be half rotated.
 		if err := session.SetAuthenticated(false); err != nil {
 			t.logger.Errorf("Failed to set authenticated to false: %v", err)
 		}
@@ -663,7 +552,7 @@ func (t *TraefikOidc) discardSession(rw http.ResponseWriter, req *http.Request, 
 	session.SetAccessToken("")
 	session.SetIDToken("")
 	session.SetUserIdentifier("")
-	// Clear CSRF tokens as well to prevent any replay attacks
+	// Clear CSRF state too, against replay.
 	session.SetCSRF("")
 	session.SetNonce("")
 	session.SetCodeVerifier("")
@@ -672,14 +561,10 @@ func (t *TraefikOidc) discardSession(rw http.ResponseWriter, req *http.Request, 
 	}
 }
 
-// coordinatedTokenRefresh routes a refresh-token grant through the
-// RefreshCoordinator so that concurrent requests sharing the same refresh
-// token coalesce into a single upstream call. This prevents the thundering
-// herd that yields invalid_grant when the IdP rotates refresh tokens.
-//
-// Falls back to a direct call when the coordinator is nil, which only
-// happens in tests that build TraefikOidc literals without going through
-// NewWithContext.
+// coordinatedTokenRefresh runs the refresh grant through the RefreshCoordinator:
+// concurrent requests with one refresh token share one call, which avoids
+// invalid_grant under rotation. Without a coordinator (test literals) it calls
+// directly.
 func (t *TraefikOidc) coordinatedTokenRefresh(req *http.Request, refreshToken string) (*TokenResponse, error) {
 	if t.refreshCoordinator == nil {
 		return t.tokenExchanger.GetNewTokenWithRefreshToken(refreshToken)
@@ -699,11 +584,8 @@ func (t *TraefikOidc) coordinatedTokenRefresh(req *http.Request, refreshToken st
 		sessionID,
 		refreshToken,
 		func() (*TokenResponse, error) {
-			// Cross-replica dedup. The in-process coordinator already
-			// collapses concurrent grants on this pod; this Redis-backed
-			// short-TTL cache covers the (rare) case of a failover or
-			// load-balancer reroute mid-refresh, where two pods would
-			// otherwise both POST the same refresh_token to the IdP.
+			// Cross-replica dedup: after failover or rerouting, two replicas would post the
+			// same refresh token.
 			if cached, ok := t.lookupCachedRefreshResult(sessionID); ok {
 				return cached, nil
 			}
@@ -716,19 +598,9 @@ func (t *TraefikOidc) coordinatedTokenRefresh(req *http.Request, refreshToken st
 	)
 }
 
-// lookupCachedRefreshResult returns a previously-stored TokenResponse for the
-// given refresh-token hash, if one exists and is still within its short TTL.
-// The cache wraps the universal cache, which is Redis-backed in production -
-// so a "hit" here means another Traefik replica refreshed this same token
-// within the last few seconds.
-// persistRotatedRefreshToken saves a refresh token the IdP just rotated during
-// a token exchange, so the session is never left holding a token the exchange
-// already consumed. Rotation IdPs (Zitadel, Authentik, Auth0, ...) invalidate
-// the presented refresh token on every successful exchange regardless of which
-// downstream validation gate (ID token absent, verification failure,
-// identifier mismatch, empty access token) subsequently rejects the response.
-// If the rotated token were not persisted, the next refresh would present the
-// now-consumed token and hit invalid_grant, forcing a full logout.
+// persistRotatedRefreshToken saves a refresh token the IdP rotated during an
+// exchange whose response was then rejected. Rotation consumes the old token, so
+// dropping the new one forces a logout.
 func (t *TraefikOidc) persistRotatedRefreshToken(req *http.Request, rw http.ResponseWriter, session *SessionData, newToken *TokenResponse, reason string) bool {
 	if newToken == nil || newToken.RefreshToken == "" {
 		return true // nothing rotated; nothing to persist
@@ -743,6 +615,8 @@ func (t *TraefikOidc) persistRotatedRefreshToken(req *http.Request, rw http.Resp
 	return true
 }
 
+// lookupCachedRefreshResult returns the cached result for a refresh token hash;
+// a Redis-backed hit means another replica refreshed it recently.
 func (t *TraefikOidc) lookupCachedRefreshResult(sessionID string) (*TokenResponse, bool) {
 	if t.refreshResultCache == nil {
 		return nil, false
@@ -752,8 +626,8 @@ func (t *TraefikOidc) lookupCachedRefreshResult(sessionID string) (*TokenRespons
 	if !ok {
 		return nil, false
 	}
-	// Only this process can put a *TokenResponse here. Anything read from a
-	// shared backend must carry this deployment's seal.
+	// Only this process can store a *TokenResponse; a value from a shared backend
+	// must carry this deployment's seal.
 	switch val := v.(type) {
 	case *TokenResponse:
 		return val, true
@@ -763,10 +637,8 @@ func (t *TraefikOidc) lookupCachedRefreshResult(sessionID string) (*TokenRespons
 	return nil, false
 }
 
-// cacheRefreshResult stores the new TokenResponse under the refresh-token
-// hash for a short window. TTL is intentionally tight: the rotated refresh
-// token cannot be re-presented to the IdP, and any peer waiting longer than
-// this window has almost certainly given up via its own coordinator timeout.
+// cacheRefreshResult caches the response under the refresh token hash for
+// refreshResultCacheTTL.
 func (t *TraefikOidc) cacheRefreshResult(sessionID string, resp *TokenResponse) {
 	if t.refreshResultCache == nil || resp == nil {
 		return
@@ -892,29 +764,22 @@ func refreshResultCacheKey(sessionID string) string {
 	return "rt-result:" + sessionID
 }
 
-// refreshResultCacheTTL bounds how long a peer can lean on the dedup cache.
-// Long enough for a sibling replica to observe the result, short enough that
-// a stale entry never re-supplies a token after the IdP has already moved on.
+// refreshResultCacheTTL is long enough for a sibling replica to see the result and
+// short enough not to re-serve a stale token.
 const refreshResultCacheTTL = 5 * time.Second
 
 // dropCachedVerdicts forgets what was cached about token.
 func (t *TraefikOidc) dropCachedVerdicts(token string) {
 	t.tokenCache.Delete(token)
 
-	// Evict any cached positive introspection result so a revoked OPAQUE
-	// access token (which carries no jti and is therefore not covered by
-	// the JTI blacklist below) is not still served an "active" verdict
-	// from the introspection cache after revocation. Next request
-	// re-introspects and sees active=false.
+	// Opaque tokens have no jti, so also evict their cached introspection verdict.
 	if t.introspectionCache != nil {
 		t.introspectionCache.Delete(t.introspectionKey(token))
 	}
 }
 
-// RevokeToken revokes a token locally. A JWT is recorded by its signed content
-// and its jti, any other token by its text.
-// Parameters:
-//   - token: The raw token string to revoke locally.
+// RevokeToken revokes a token locally: a JWT by signed content and jti, others by
+// text.
 func (t *TraefikOidc) RevokeToken(token string) {
 	t.dropCachedVerdicts(token)
 
@@ -939,9 +804,7 @@ func (t *TraefikOidc) RevokeToken(token string) {
 	}
 }
 
-// tokenExpiryUnix extracts the numeric exp claim from a JWT, accepting every
-// representation a decoder or cache backend may produce (float64, json.Number,
-// int). ok is false when the token is not a JWT or carries no usable exp.
+// tokenExpiryUnix returns the exp claim of a JWT in any numeric form.
 func tokenExpiryUnix(token string) (int64, bool) {
 	jwt, err := parseJWT(token)
 	if err != nil {
@@ -966,12 +829,8 @@ func tokenExpiryUnix(token string) (int64, bool) {
 	return 0, false
 }
 
-// blacklistDuration returns how long a revoked token must stay blacklisted.
-// A revoked token remains cryptographically valid until its exp, so the
-// blacklist must cover the entire remaining validity window — otherwise a
-// token with exp more than 24h away could be re-presented (and re-cached)
-// after 24h. A 24h floor keeps short-lived or already-expired tokens
-// blacklisted for a nominal window.
+// blacklistDuration covers the token's remaining lifetime (a shorter entry would
+// let it be re-presented), with a 24h floor.
 func blacklistDuration(token string) time.Duration {
 	const minTTL = 24 * time.Hour
 	if exp, ok := tokenExpiryUnix(token); ok {
@@ -983,32 +842,17 @@ func blacklistDuration(token string) time.Duration {
 	return minTTL
 }
 
-// revocationRequestTimeout bounds each provider-side revocation call made
-// synchronously from handleLogout (access token, then refresh token). Before
-// FIX-33 the request used context.Background() with no deadline of its own,
-// so an unreachable or hanging revocation_endpoint could hold the user's
-// logout redirect open indefinitely (bounded only by the shared HTTP
-// client's own Timeout, if any was configured).
+// revocationRequestTimeout bounds each provider revocation call made from
+// handleLogout, so a hanging endpoint cannot hold the logout redirect.
 const revocationRequestTimeout = 3 * time.Second
 
-// ErrRevocationEndpointNotConfigured is returned by RevokeTokenWithProvider
-// when the provider has no revocation_endpoint (via discovery or the
-// revocationURL config). It is the expected, silent case for most
-// deployments: callers that log genuine revocation failures (FIX-33) check
-// for it with errors.Is and skip it, rather than logging on every logout.
+// ErrRevocationEndpointNotConfigured means no revocation endpoint is discovered or
+// configured. It is normal; callers skip it instead of logging.
 var ErrRevocationEndpointNotConfigured = errors.New("token revocation endpoint is not configured or discovered")
 
-// RevokeTokenWithProvider revokes a token with the OIDC provider.
-// It sends a revocation request to the provider's revocation endpoint
-// with proper authentication and error recovery if available.
-// Parameters:
-//   - token: The token to revoke.
-//   - tokenType: The type of token ("access_token" or "refresh_token").
-//
-// Returns:
-//   - An error if the request fails or the provider returns a non-OK status.
+// RevokeTokenWithProvider posts the token to the revocation endpoint. tokenType
+// is "access_token" or "refresh_token".
 func (t *TraefikOidc) RevokeTokenWithProvider(token, tokenType string) error {
-	// Read revocationURL with RLock
 	t.metadataMu.RLock()
 	revocationURL := t.revocationURL
 	t.metadataMu.RUnlock()
@@ -1018,15 +862,12 @@ func (t *TraefikOidc) RevokeTokenWithProvider(token, tokenType string) error {
 	}
 	t.logger.Debugf("Attempting to revoke token (type: %s) with provider at %s", tokenType, revocationURL)
 
-	// Read tokenURL with RLock — used as audience for private_key_jwt (RFC 7523 §3).
+	// tokenURL is the private_key_jwt audience (RFC 7523 §3).
 	t.metadataMu.RLock()
 	tokenURL := t.tokenURL
 	t.metadataMu.RUnlock()
 
-	// Snapshot the client credentials and related metadata under metadataMu:
-	// DCR (registerWithProvider, main.go) mutates clientID/clientSecret
-	// under metadataMu.Lock concurrently with logout-time revocation, so
-	// reading them here without the lock would be a data race (R134).
+	// DCR (performDynamicClientRegistration) rewrites these concurrently.
 	t.metadataMu.RLock()
 	clientID := t.clientID
 	clientSecret := t.clientSecret
@@ -1039,8 +880,8 @@ func (t *TraefikOidc) RevokeTokenWithProvider(token, tokenType string) error {
 		"token":           {token},
 		"token_type_hint": {tokenType},
 	}
-	// client_id is sent in the body for every method except client_secret_basic,
-	// where it is carried in the Authorization header per RFC 6749 §2.3.1.
+	// client_id goes in the body except for client_secret_basic, where it is in the
+	// Authorization header (RFC 6749 §2.3.1).
 	if clientAuthMethod != "client_secret_basic" || clientAssertion != nil {
 		data.Set("client_id", clientID)
 	}
@@ -1112,42 +953,19 @@ func (t *TraefikOidc) RevokeTokenWithProvider(token, tokenType string) error {
 	return nil
 }
 
-// ExchangeCodeForToken exchanges an authorization code for tokens.
-// This is a wrapper method that delegates to the internal token exchange logic
-// while still allowing mocking for tests.
-// Parameters:
-//   - ctx: The request context.
-//   - grantType: The OAuth 2.0 grant type ("authorization_code").
-//   - codeOrToken: The authorization code received from the provider.
-//   - redirectURL: The redirect URI used in the authorization request.
-//   - codeVerifier: The PKCE code verifier (if PKCE is enabled).
-//
-// Returns:
-//   - The token response containing access token, ID token, and refresh token.
-//   - An error if the token exchange fails.
+// ExchangeCodeForToken exchanges an authorization code (PKCE verifier if set)
+// for tokens. A method so tests can mock it.
 func (t *TraefikOidc) ExchangeCodeForToken(ctx context.Context, grantType string, codeOrToken string, redirectURL string, codeVerifier string) (*TokenResponse, error) {
 	return t.exchangeTokens(ctx, grantType, codeOrToken, redirectURL, codeVerifier)
 }
 
-// GetNewTokenWithRefreshToken refreshes tokens using a refresh token.
-// This is a wrapper method that delegates to the internal refresh token logic
-// while still allowing mocking for tests.
-// Parameters:
-//   - refreshToken: The refresh token to use for obtaining new tokens.
-//
-// Returns:
-//   - The token response containing new access token, ID token, and potentially new refresh token.
-//   - An error if the refresh fails.
+// GetNewTokenWithRefreshToken runs the refresh grant. A method so tests can mock it.
 func (t *TraefikOidc) GetNewTokenWithRefreshToken(refreshToken string) (*TokenResponse, error) {
 	return t.getNewTokenWithRefreshToken(refreshToken)
 }
 
-// isGoogleProvider detects if the configured OIDC provider is Google.
-// It checks the issuer URL for Google-specific domains.
-// Returns:
-//   - true if the provider is Google, false otherwise.
+// isGoogleProvider reports whether the issuer URL contains "google".
 func (t *TraefikOidc) isGoogleProvider() bool {
-	// Read issuerURL with RLock
 	t.metadataMu.RLock()
 	issuerURL := t.issuerURL
 	t.metadataMu.RUnlock()
@@ -1176,12 +994,8 @@ func (t *TraefikOidc) isUnverifiableAzureAccessToken(token string) bool {
 	return hasProprietaryNonce
 }
 
-// isAzureProvider detects if the configured OIDC provider is Azure AD.
-// It checks the issuer URL for Microsoft Azure AD domains.
-// Returns:
-//   - true if the provider is Azure AD, false otherwise.
+// isAzureProvider reports whether the issuer URL is a Microsoft Entra domain.
 func (t *TraefikOidc) isAzureProvider() bool {
-	// Read issuerURL with RLock
 	t.metadataMu.RLock()
 	issuerURL := t.issuerURL
 	t.metadataMu.RUnlock()
@@ -1191,35 +1005,28 @@ func (t *TraefikOidc) isAzureProvider() bool {
 		strings.Contains(issuerURL, "login.windows.net")
 }
 
-// startTokenCleanup starts background cleanup goroutines for cache maintenance.
-// It runs periodic cleanup of token cache, JWK cache, and session chunks.
-// Includes panic recovery to ensure stability.
+// startTokenCleanup registers the singleton cleanup task for the token cache, JWK
+// cache and session chunks.
 func (t *TraefikOidc) startTokenCleanup() {
 	if t == nil {
 		return
 	}
 
-	// Use singleton resource manager for token cleanup
 	rm := GetResourceManager()
 	taskName := "singleton-token-cleanup"
 
-	// Capture values for the cleanup function
 	tokenCache := t.tokenCache
 	jwkCache := t.jwkCache
 	sessionManager := t.sessionManager
 	logger := t.logger
 
-	// Only use the fast cleanup interval when actually running under `go test`.
-	// runtime.Compiler == "yaegi" makes isTestMode() return true in production
-	// (Traefik interprets the plugin via yaegi), which would otherwise pin this
-	// ticker to 20 Hz on a real cluster despite tokenCache.Cleanup and
-	// jwkCache.Cleanup both being no-ops there.
+	// Fast interval only under real "go test": Yaegi makes isTestMode() true in
+	// production, which would tick at 20 Hz for no-op cleanups.
 	cleanupInterval := 1 * time.Minute
 	if isTestMode() && runtime.Compiler != "yaegi" {
 		cleanupInterval = 50 * time.Millisecond
 	}
 
-	// Create cleanup function
 	cleanupFunc := func() {
 		if logger != nil && !isTestMode() {
 			logger.Debug("Starting token cleanup cycle")
@@ -1238,14 +1045,12 @@ func (t *TraefikOidc) startTokenCleanup() {
 		}
 	}
 
-	// Register as singleton task - will return existing if already registered
 	err := rm.RegisterBackgroundTask(taskName, cleanupInterval, cleanupFunc)
 	if err != nil {
 		logger.Errorf("Failed to register token cleanup task: %v", err)
 		return
 	}
 
-	// Start the task if not already running
 	if !rm.IsTaskRunning(taskName) {
 		if err := rm.StartBackgroundTask(taskName); err != nil {
 			logger.Errorf("Failed to start background task: %v", err)
@@ -1257,12 +1062,8 @@ func (t *TraefikOidc) startTokenCleanup() {
 	}
 }
 
-// extractGroupsAndRoles extracts group and role information from token claims.
-// It parses the configured group/role claims from the supplied ID token.
-//
-// Most callers should prefer extractGroupsAndRolesFromClaims when claims have
-// already been parsed for the request (e.g. via SessionData.GetIDTokenClaims),
-// to avoid re-parsing the JWT.
+// extractGroupsAndRoles reads the group and role claims of an ID token. Use
+// extractGroupsAndRolesFromClaims when the claims are already parsed.
 func (t *TraefikOidc) extractGroupsAndRoles(idToken string) ([]string, []string, error) {
 	claims, err := t.extractClaimsFunc(idToken)
 	if err != nil {
@@ -1271,15 +1072,8 @@ func (t *TraefikOidc) extractGroupsAndRoles(idToken string) ([]string, []string,
 	return t.extractGroupsAndRolesFromClaims(claims)
 }
 
-// stringListFromClaim coerces a claims value into a []string, accepting:
-//   - []interface{} of strings (common JSON path)
-//   - []string (some decoders emit this directly)
-//   - a bare string (single group/role), treated as a 1-element list.
-//
-// Providers sometimes emit groups/roles as a single string rather than a
-// JSON array; rejecting that (as the previous strict []interface{} only
-// branch did) meant a valid user holding an allowed group was denied (or
-// rendered with an empty identity).
+// stringListFromClaim converts a claim to []string. It accepts a list or a single
+// string, since providers send either.
 func stringListFromClaim(value interface{}) ([]string, bool) {
 	switch v := value.(type) {
 	case string:
@@ -1289,9 +1083,7 @@ func stringListFromClaim(value interface{}) ([]string, bool) {
 	case []interface{}:
 		out := make([]string, 0, len(v))
 		for _, item := range v {
-			// Scalar items are stringified (strings and numbers), so a
-			// numeric group/role is preserved instead of being silently
-			// dropped; composite items (maps, nested arrays) are skipped.
+			// Numbers are stringified; maps and nested arrays are skipped.
 			if s, ok := claimScalarString(item); ok {
 				out = append(out, s)
 			}
@@ -1302,10 +1094,7 @@ func stringListFromClaim(value interface{}) ([]string, bool) {
 	}
 }
 
-// extractGroupsAndRolesFromClaims extracts group and role information from
-// already-parsed claims. Hot path: callers that have a cached claims map (such
-// as SessionData.GetIDTokenClaims) should use this to skip a redundant
-// base64+JSON decode of the JWT on every authenticated request.
+// extractGroupsAndRolesFromClaims is the hot-path variant for parsed claims.
 func (t *TraefikOidc) extractGroupsAndRolesFromClaims(claims map[string]interface{}) ([]string, []string, error) {
 	var groups []string
 	var roles []string
@@ -1317,9 +1106,7 @@ func (t *TraefikOidc) extractGroupsAndRolesFromClaims(claims map[string]interfac
 				t.logger.Debugf("Found group from %s claim: %s", t.groupClaimName, groupStr)
 			}
 		}
-		// A malformed/null group claim (numeric scalar, JSON null) is treated
-		// as empty rather than a hard error (R96): one bad claim must not
-		// suppress the valid sibling role signal.
+		// A malformed or null claim is empty, not an error: it must not suppress roles.
 	}
 
 	if rolesClaim, exists := claims[t.roleClaimName]; exists {
