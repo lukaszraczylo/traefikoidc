@@ -5,14 +5,7 @@ import (
 	"time"
 )
 
-// TestDetectTokenType_MultiAudienceIDToken guards the R126 fix to
-// token_manager.go detectTokenType: an ID token whose `aud` is an array
-// with client_id as one of several entries (common in multi-audience
-// setups, e.g. [clientID, API-resource]) was previously classified as an
-// access token because of a `len(audArr) == 1` guard. It was then
-// validated against the broader configured `audience` instead of
-// clientID, rejecting valid logins. client_id present anywhere in the
-// array means ID token.
+// An ID token whose aud array includes clientID among others is still an ID token.
 func TestDetectTokenType_MultiAudienceIDToken(t *testing.T) {
 	tObj := &TraefikOidc{clientID: "client-abc"}
 	jwt := &JWT{Claims: map[string]interface{}{
@@ -23,11 +16,7 @@ func TestDetectTokenType_MultiAudienceIDToken(t *testing.T) {
 	}
 }
 
-// TestJWTVerify_IatOptional guards the R126 fix to jwt.go JWT.Verify:
-// `iat` is OPTIONAL per RFC 7519 §4.1.6, but Verify hard-required it.
-// Because Verify is also reached for access and logout tokens, a valid
-// token whose provider omits iat was rejected. Verify must validate iat
-// only when present.
+// iat is optional (RFC 7519 4.1.6): Verify checks it only when present.
 func TestJWTVerify_IatOptional(t *testing.T) {
 	jwt := &JWT{
 		Header: map[string]interface{}{"alg": "RS256"},
@@ -44,13 +33,8 @@ func TestJWTVerify_IatOptional(t *testing.T) {
 	}
 }
 
-// TestBearerIntrospection_ExpiredActiveRejected guards the R126 fix to
-// bearer_auth.go introspectOnBearerPath: the bearer path checked only
-// resp.Active, while the equivalent session path (validateOpaqueToken)
-// also rejects an already-expired exp. A provider returning active=1 with
-// an expired exp could therefore let the token pass on the bearer path
-// while the identical token was rejected on the session path. The bearer
-// path must apply the same expiration check.
+// The bearer path rejects an introspection result with a past exp even when active is true, like
+// validateOpaqueToken.
 func TestBearerIntrospection_ExpiredActiveRejected(t *testing.T) {
 	expired := &IntrospectionResponse{Active: true, Exp: time.Now().Add(-time.Hour).Unix()}
 	tObj := &TraefikOidc{introspectionCache: &stubIntrospectionCache{v: expired}, logger: NewLogger("debug")}
@@ -58,7 +42,3 @@ func TestBearerIntrospection_ExpiredActiveRejected(t *testing.T) {
 		t.Fatal("an active-but-already-expired introspection result must be rejected on the bearer path")
 	}
 }
-
-// stubIntrospectionCache moved to newtestoidc_test.go (FIX-41): it is also
-// used by review_r143_test.go and review_r149_test.go, so declaring it in
-// one round file made those a hidden cross-file dependency on this one.

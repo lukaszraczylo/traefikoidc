@@ -1,16 +1,7 @@
 package traefikoidc
 
-// R133 regressions.
-//
-// F1 — cacheVerifiedToken must not re-populate the verified-token cache
-// with a token (or jti) that a concurrent RevokeToken has blacklisted,
-// otherwise a revoked token can serve a positive verification verdict
-// until exp (the cache was only guarded by check-order at the top of
-// verifyTokenWithOpts).
-//
-// F2 — validateTokenExpiryRS is the final authenticated gate; it must
-// reject a blacklisted-but-still-cached token independently rather than
-// relying on every caller happening to call verifyToken first.
+// cacheVerifiedToken must not re-cache a token or jti that RevokeToken blacklisted, and
+// validateTokenExpiryRS rejects a blacklisted cached token itself.
 
 import (
 	"fmt"
@@ -45,7 +36,7 @@ func TestCacheVerifiedToken_DoesNotReAddRevokedJTI(t *testing.T) {
 	blacklist := NewCache()
 	token := "R133-revoked-jti-token-aaaa-zzzz"
 	jti := "R133-revoked-jti-0001"
-	blacklist.Set(jti, true, time.Hour) // RevokeToken marks by jti too
+	blacklist.Set(jti, true, time.Hour) // RevokeToken marks the jti too
 
 	oidc := &TraefikOidc{
 		tokenBlacklist: blacklist,
@@ -74,8 +65,7 @@ func TestValidateTokenExpiryRS_BlacklistedToken_WithRefresh(t *testing.T) {
 		tokenCache:     NewTokenCache(),
 		logger:         NewLogger("debug"),
 	}
-	// Seed the verified-cache with UNEXPIRED claims so the pre-fix code,
-	// which read only the cache, would report authenticated=true.
+	// Unexpired cached claims: reading only the cache would authenticate.
 	oidc.tokenCache.Set(token, map[string]interface{}{
 		"exp": float64(time.Now().Add(time.Hour).Unix()),
 	}, time.Hour)
@@ -110,15 +100,11 @@ func TestValidateTokenExpiryRS_BlacklistedToken_NoRefresh(t *testing.T) {
 	}
 }
 
-// TestExpireLegacyCookies_RefreshChunkExpiresWhenAccessSingle verifies R133 P2-A:
-// legacy refresh/id chunk cookies must be expired even when the access token is
-// a single (un-chunked) cookie. Previously the shared access-driven loop
-// broke all three series at the first absent access chunk, so refresh legacy
-// chunk cookies were never expired during combined migration.
+// Legacy refresh and ID chunk cookies are expired even when the access token is a single cookie.
 func TestExpireLegacyCookies_RefreshChunkExpiresWhenAccessSingle(t *testing.T) {
 	sm := createTestSessionManager(t)
 
-	// Craft ONE legacy refresh chunk cookie at index 0; NO access chunk cookie.
+	// One legacy refresh chunk, no access chunk.
 	seedReq := httptest.NewRequest("GET", "/", nil)
 	seedRw := httptest.NewRecorder()
 	refreshChunk0 := fmt.Sprintf("%s_0", sm.refreshTokenCookieName())
@@ -141,8 +127,7 @@ func TestExpireLegacyCookies_RefreshChunkExpiresWhenAccessSingle(t *testing.T) {
 		t.Fatalf("failed to craft legacy refresh chunk cookie %s", refreshChunk0)
 	}
 
-	// A FRESH request carrying only that cookie (the gorilla per-request
-	// registry must treat it as an existing, non-new session).
+	// A fresh request carrying only that cookie, so gorilla sees an existing session.
 	req := httptest.NewRequest("GET", "/", nil)
 	req.AddCookie(&http.Cookie{Name: refreshChunk0, Value: chunkVal, Path: "/"})
 

@@ -1,15 +1,7 @@
 package traefikoidc
 
-// R134 config-validation regressions.
-//
-// (a) LogoutURL is matched by exact request-path comparison at runtime, so a
-// query string / fragment / relative-relative value silently breaks RP-initiated
-// logout. It must be rejected at config time like CallbackURL.
-//
-// (b) EnableBearerAuth=true requires an explicit Audience (it cannot default to
-// clientID, which accepts ID tokens). This was enforced only in the
-// NewWithContext constructor; a standalone Config.Validate() must also fail
-// closed.
+// Config.Validate rejects a LogoutURL with query, fragment or relative form (matched by exact
+// path), and EnableBearerAuth without an explicit Audience (clientID would accept ID tokens).
 
 import (
 	"fmt"
@@ -36,12 +28,8 @@ func (r *r134RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 	}, nil
 }
 
-// TestRevokeTokenWithProvider_NoDataRaceWithDCRCredentialWrite guards the fix
-// for a data race: RevokeTokenWithProvider read t.clientID/clientSecret
-// unlocked while DCR (registerWithProvider) writes them under
-// metadataMu.Lock. Run with -race; the revocation goroutine re-reads the
-// credentials repeatedly while a concurrent goroutine rotates them under the
-// lock, so an unlocked read is flagged (R134).
+// RevokeTokenWithProvider reads client credentials under metadataMu, which DCR writes. Run with
+// -race.
 func TestRevokeTokenWithProvider_NoDataRaceWithDCRCredentialWrite(t *testing.T) {
 	rt := &r134RoundTripper{}
 	oidc := &TraefikOidc{
@@ -105,8 +93,7 @@ func TestValidate_LogoutURL_MustBeBarePath(t *testing.T) {
 }
 
 func TestValidate_EnableBearerAuthRequiresAudience(t *testing.T) {
-	// Fail-on-old: before R134, Validate() returned nil here because the
-	// bearer-requires-audience rule lived only in the constructor.
+	// Standalone Validate() enforces bearer-requires-audience, not only the constructor.
 	c := r134ValidConfig()
 	c.EnableBearerAuth = true
 	c.Audience = ""

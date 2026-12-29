@@ -9,25 +9,14 @@ import (
 	"time"
 )
 
-// TestRefreshCoordinator_IsUnderMemoryPressureUsesOwnThreshold guards the R122
-// fix to refresh_coordinator.go: isUnderMemoryPressure consulted the GLOBAL
-// memory monitor's alert level (driven by the shared 256MB "High" heap
-// threshold, and only populated once real sampling runs) instead of the
-// coordinator's OWN MemoryPressureThresholdMB. That meant (a) the operator's
-// configured threshold was ignored entirely, and (b) in a shared process
-// where real heap crosses 256MB every request was silently denied. The gate
-// must compare current heap against the coordinator's own threshold.
+// isUnderMemoryPressure must compare the current heap with the coordinator's own
+// MemoryPressureThresholdMB, not the global monitor's alert level.
 func TestRefreshCoordinator_IsUnderMemoryPressureUsesOwnThreshold(t *testing.T) {
-	// Pin the global monitor's stats to a deterministic 3MB heap for the
-	// duration of this test (restored below). The original test assumed
-	// "any real heap exceeds 1MB", which broke under -shuffle when the
-	// real heap was below the threshold (GetCurrentStats returns the
-	// global monitor's cached, possibly-stale snapshot) — an intermittent
-	// CI failure with no production cause (R196).
+	// Pin the global monitor to a 3MB heap: its cached snapshot varies under -shuffle.
 	mm := GetGlobalMemoryMonitor()
 	mm.mu.Lock()
 	old := mm.lastStats
-	mm.lastStats = &MemoryStats{HeapAllocBytes: 3 * (1 << 20)} // 3MB
+	mm.lastStats = &MemoryStats{HeapAllocBytes: 3 * (1 << 20)}
 	mm.mu.Unlock()
 	t.Cleanup(func() {
 		mm.mu.Lock()
@@ -35,7 +24,7 @@ func TestRefreshCoordinator_IsUnderMemoryPressureUsesOwnThreshold(t *testing.T) 
 		mm.mu.Unlock()
 	})
 
-	// Threshold 1MB: pinned heap (3MB) exceeds it -> under pressure.
+	// 3MB heap exceeds a 1MB threshold.
 	cfg := DefaultRefreshCoordinatorConfig()
 	cfg.MemoryPressureThresholdMB = 1
 	rc := NewRefreshCoordinator(cfg, GetSingletonNoOpLogger())
@@ -43,32 +32,18 @@ func TestRefreshCoordinator_IsUnderMemoryPressureUsesOwnThreshold(t *testing.T) 
 		t.Fatal("coordinator with a 1MB threshold must report under memory pressure for a 3MB heap")
 	}
 
-	// Threshold 1TB: never under pressure.
+	// A 1TB threshold is never exceeded.
 	cfg2 := DefaultRefreshCoordinatorConfig()
-	cfg2.MemoryPressureThresholdMB = 1 << 20 // 1,048,576 MB
+	cfg2.MemoryPressureThresholdMB = 1 << 20 // 1TB
 	rc2 := NewRefreshCoordinator(cfg2, GetSingletonNoOpLogger())
 	if rc2.isUnderMemoryPressure() {
 		t.Fatal("coordinator with a ~1TB threshold must not report under memory pressure")
 	}
 }
 
-// TestRegisterBackgroundTask_ReplacesNeverStartedTask guards the R122 fix to
-// singleton_resources.go: RegisterBackgroundTask kept an existing task when
-// stopped==0, but a task whose startOnce was consumed without ever starting
-// (Start rejected by the circuit breaker: started==0, stopped==0) has
-// stopped==0 too, so it was kept and StartBackgroundTask became a permanent
-// no-op (Start is sync.Once-guarded), leaving the singleton task dead until
-// restart. The keep-condition must require started==1.
-//
-// FIX-19 refined the keep-condition further: started==0 && stopped==0 alone
-// is no longer sufficient to trigger a replace, because it is also the state
-// of a task that is merely pending its first Start() call (a legitimate,
-// imminent case introduced by CreateSingletonTask's non-atomic
-// register-then-start sequence). BackgroundTask.Start now sets a dedicated
-// startRefused flag on exactly the circuit-breaker/concurrency-limit
-// rejection paths, so this fixture sets it explicitly to keep simulating a
-// genuinely dead (never going to start on its own) task, distinct from a
-// merely-pending one.
+// RegisterBackgroundTask must replace a task whose Start was refused (startRefused, set by the
+// circuit breaker or concurrency limit), or the singleton stays dead. A merely pending task
+// (started==0, stopped==0) is kept.
 func TestRegisterBackgroundTask_ReplacesNeverStartedTask(t *testing.T) {
 	rm := &ResourceManager{
 		tasks:  map[string]*BackgroundTask{},
@@ -76,10 +51,7 @@ func TestRegisterBackgroundTask_ReplacesNeverStartedTask(t *testing.T) {
 	}
 	const name = "replace-never-started"
 
-	// A task in the never-started state (started==0, stopped==0) whose
-	// Start was consumed via a circuit-breaker rejection (startRefused=1,
-	// FIX-19). Re-registering must REPLACE it so a later Start can actually
-	// run it.
+	// Start was refused (startRefused=1), so re-registering replaces it.
 	dead := NewBackgroundTask(name, time.Hour, func() {}, rm.logger, &rm.wg)
 	atomic.StoreInt32(&dead.started, 0)
 	atomic.StoreInt32(&dead.stopped, 0)
@@ -93,7 +65,7 @@ func TestRegisterBackgroundTask_ReplacesNeverStartedTask(t *testing.T) {
 		t.Fatal("a never-started task (started==0, stopped==0) must be REPLACED, otherwise Start is a permanent no-op")
 	}
 
-	// An actively running task (started==1, stopped==0) must be kept.
+	// A running task is kept.
 	running := NewBackgroundTask("running", time.Hour, func() {}, rm.logger, &rm.wg)
 	atomic.StoreInt32(&running.started, 1)
 	atomic.StoreInt32(&running.stopped, 0)
@@ -107,14 +79,8 @@ func TestRegisterBackgroundTask_ReplacesNeverStartedTask(t *testing.T) {
 	}
 }
 
-// TestSetAccessToken_PreservesOldTokenOnChunkAbort guards the R122 fix to
-// session.go: the chunked-write branch of SetAccessToken cleared the
-// existing token (accessSession.Values["token"] and accessTokenChunks)
-// BEFORE validating the new token's chunks. On any abort (here: >50
-// chunks, since maxCookieSize=1400 and the token crosses 50*1400=
-// 70KB with compression still < 100KB) the previous valid access token
-// was left nowhere, GetAccessToken returned "", and the user was forced
-// to re-authenticate. The clear now happens only after validation.
+// SetAccessToken must not clear the old token before the new one's chunks are validated: on an
+// abort (more than 50 chunks) the previous token survives.
 func TestSetAccessToken_PreservesOldTokenOnChunkAbort(t *testing.T) {
 	sm, err := NewSessionManager("test-encryption-key-32-characters", false, "", "", 0, NewLogger("error"))
 	if err != nil {
@@ -133,9 +99,8 @@ func TestSetAccessToken_PreservesOldTokenOnChunkAbort(t *testing.T) {
 		t.Fatalf("precondition: small token must be retrievable, got %q", got)
 	}
 
-	// Incompressible payload large enough that compressed size lands
-	// between 50*maxCookieSize (70KB) and the 100KB cap, so the chunked
-	// branch splits into >50 chunks and aborts after too-many-chunks.
+	// Incompressible: compresses to between 50*maxCookieSize (70KB) and the 100KB cap, so it needs
+	// more than 50 chunks.
 	blob := make([]byte, 60*1024)
 	if _, err := rand.Read(blob); err != nil {
 		t.Fatal(err)

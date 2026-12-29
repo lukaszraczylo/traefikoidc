@@ -10,10 +10,7 @@ import (
 	"time"
 )
 
-// testHeaderWriter records the response headers exactly as they are at
-// WriteHeader time, so tests can verify header fields are set before the
-// status line is committed (setting a header after WriteHeader has no effect
-// on the wire).
+// testHeaderWriter snapshots headers at WriteHeader, since later changes never reach the wire.
 type testHeaderWriter struct {
 	status       http.Header
 	headerAtCode http.Header
@@ -27,12 +24,7 @@ func (w *testHeaderWriter) WriteHeader(code int) {
 	w.headerAtCode = w.status.Clone()
 }
 
-// TestWriteBearerError_SetsCacheControlBeforeWriteHeader guards the R125 fix
-// to bearer_auth.go writeBearerError: the Cache-Control: no-store header
-// (the R101 no-cache contract for 401/403/429/503 rejections) was set
-// AFTER WriteHeader, so it was never actually sent on the wire — a cached
-// 429 could be replayed after the penalty box expired. It must be set
-// before the status line is committed.
+// writeBearerError must set Cache-Control: no-store before WriteHeader, or a 429 can be cached.
 func TestWriteBearerError_SetsCacheControlBeforeWriteHeader(t *testing.T) {
 	w := &testHeaderWriter{status: http.Header{}}
 	tObj := &TraefikOidc{}
@@ -48,28 +40,18 @@ func TestWriteBearerError_SetsCacheControlBeforeWriteHeader(t *testing.T) {
 	}
 }
 
-// TestChunkManager_OpaqueTokenAbove8KReadable guards the R125 fix to
-// session_chunk_manager.go validateTokenSize: the read path hard-capped
-// opaque (dot-less) tokens at 8KB while the write path (session.go
-// SetAccessToken) accepts and chunk-stores them up to config.MaxLength.
-// An opaque token between 8KB and MaxLength was therefore written but
-// permanently rejected on read ("" -> forced re-auth). The read cap must
-// accept whatever the write path accepts.
+// The read path must accept any opaque token size the write path accepts (config.MaxLength), not
+// cap at 8KB.
 func TestChunkManager_OpaqueTokenAbove8KReadable(t *testing.T) {
 	cm := &ChunkManager{}
-	// > the old 8KB opaque cap, < AccessTokenConfig.MaxLength (100KB).
+	// above 8KB, below AccessTokenConfig.MaxLength (100KB)
 	token := strings.Repeat("A", 9*1024)
 	if err := cm.validateTokenSize(token, AccessTokenConfig); err != nil {
 		t.Fatalf("opaque token of %d bytes (within write MaxLength) must be readable, got: %v", len(token), err)
 	}
 }
 
-// TestSharedTransportPool_CleanupResetsCountAndStaysUsable guards the R125
-// fix to http_client_pool.go Cleanup: Cleanup canceled the singleton
-// cleanup goroutine without restarting it and left clientCount unreset. A
-// reused pool then had a permanently-dead cleaner and a stale count
-// (corrupting the maxClients soft cap). Cleanup must reset the pool to a
-// fully-reusable state.
+// Cleanup resets clientCount and leaves the pool reusable with a working cleaner.
 func TestSharedTransportPool_CleanupResetsCountAndStaysUsable(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &SharedTransportPool{
@@ -93,7 +75,6 @@ func TestSharedTransportPool_CleanupResetsCountAndStaysUsable(t *testing.T) {
 		t.Fatalf("clientCount after Cleanup = %d, want 0 (pool must be reusable at full capacity)", got)
 	}
 
-	// The pool must still hand out transports after Cleanup.
 	if tr := p.GetOrCreateTransport(cfg2); tr == nil {
 		t.Fatal("pool must remain usable after Cleanup")
 	}

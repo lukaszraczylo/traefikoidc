@@ -9,14 +9,8 @@ import (
 	"github.com/gorilla/sessions"
 )
 
-// TestProcessChunkedTokenDropsStaleExcessChunks guards token recombining when
-// a session token was rewritten with fewer chunks than before. Set*Token
-// writes chunks 0..n-1 but never clears the higher-index chunk cookies left
-// behind by a previously larger token; on the next read getTokenChunkSessions
-// picks those up, and the old code treated any len(chunks)!=token_total as
-// truncation and forced a re-auth, discarding the still-valid new token.
-// token_total is the authoritative count, so excess higher chunks are stale
-// and must be dropped, while genuine trailing loss (len < total) still errors.
+// token_total is authoritative: stale higher-index chunks from a larger earlier token are dropped,
+// while a short set is still an error.
 func TestProcessChunkedTokenDropsStaleExcessChunks(t *testing.T) {
 	cm := NewChunkManager(NewLogger(DefaultLogLevel))
 	config := TokenConfig{
@@ -27,8 +21,7 @@ func TestProcessChunkedTokenDropsStaleExcessChunks(t *testing.T) {
 		MaxChunkSize: maxCookieSize,
 	}
 
-	// A new, smaller token was written: chunk 0 says token_total=2, but
-	// stale chunks 2..4 from a previous larger token are still present.
+	// token_total=2 with stale chunks 2 to 4.
 	chunks := map[int]*sessions.Session{
 		0: {Values: map[interface{}]interface{}{"token_chunk": "aaaa", "token_total": 2}},
 		1: {Values: map[interface{}]interface{}{"token_chunk": "bbbb", "token_total": 2}},
@@ -46,21 +39,15 @@ func TestProcessChunkedTokenDropsStaleExcessChunks(t *testing.T) {
 	}
 }
 
-// azureNonceToken builds an Azure-style access token whose parse succeeds but
-// whose signature is unverifiable (proprietary nonce header), carrying the
-// given exp claim.
+// azureNonceToken parses but cannot be verified (nonce header).
 func azureNonceToken(exp int64) string {
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","nonce":"abc"}`))
 	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, exp)))
 	return header + "." + payload + ".sig"
 }
 
-// TestAzureRSUnverifiableToken_ExpiredRejected guards the RS Azure path where
-// an unverifiable access token (no corroborating id token) was previously
-// accepted with authenticated=true and NO signature OR expiry check. It still
-// carries exp, so authenticate only while unexpired; an expired (or
-// unparseable) value must trigger refresh or re-auth instead of authenticating
-// indefinitely until the session itself expired.
+// An unverifiable Azure access token without an ID token authenticates only while its exp is in
+// the future.
 func TestAzureRSUnverifiableToken_ExpiredRejected(t *testing.T) {
 	tObj := &TraefikOidc{}
 
@@ -70,24 +57,21 @@ func TestAzureRSUnverifiableToken_ExpiredRejected(t *testing.T) {
 		t.Fatalf("expired unverifiable Azure access token must not authenticate (auth=%v refresh=%v reauth=%v)", auth, refresh, reauth)
 	}
 
-	// Control: a still-valid unverifiable Azure token with no id token keeps
-	// authenticating (the pre-existing behavior for the legitimate case).
+	// Control: an unexpired one still authenticates.
 	future := &requestState{authenticated: true, accessToken: azureNonceToken(time.Now().Add(time.Hour).Unix())}
 	auth, _, _ = tObj.validateAzureTokensRS(future)
 	if !auth {
 		t.Fatalf("valid unverifiable Azure access token should still authenticate")
 	}
 
-	// Unparseable value (not a valid JWT) must fail closed, not authenticate.
+	// An unparseable token fails closed.
 	bad := &requestState{authenticated: true, accessToken: "not-a-jwt-at-all"}
 	auth, _, _ = tObj.validateAzureTokensRS(bad)
 	if auth {
 		t.Fatalf("unparseable Azure access token must not authenticate")
 	}
 
-	// Missing exp (or non-numeric) on an unverifiable token must also fail
-	// closed: with no exp the token can't be bounded, so authenticating it
-	// would be zero-verification (R130 gap in the R129 fix).
+	// A missing or non-numeric exp fails closed.
 	noexp := base64.RawURLEncoding.EncodeToString([]byte(`{}`))
 	noExpToken := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","nonce":"abc"}`)) + "." + noexp + ".sig"
 	noExpRS := &requestState{authenticated: true, accessToken: noExpToken}

@@ -1,7 +1,5 @@
 package traefikoidc
 
-// R135 review-fix round regressions.
-
 import (
 	"crypto/rand"
 	"crypto/rsa"
@@ -10,13 +8,8 @@ import (
 	"testing"
 )
 
-// TestValidate_IntrospectionOrOpaqueWithDCR_RequiresNoStaticSecret guards the
-// R135 fix: with Dynamic Client Registration enabled (and no static clientID),
-// the client secret is provisioned at runtime by the registrar, so the
-// Config.Validate() secret gate for requireTokenIntrospection /
-// allowOpaqueTokens must be skipped the same way the clientID gate is.
-// Fail-on-old: before the fix Validate() returned the introspect-secret error
-// for an otherwise-valid DCR + opaque-token config.
+// With DCR and no static clientID the registrar provisions the secret, so introspection and
+// opaque-token checks must not require it.
 func TestValidate_IntrospectionOrOpaqueWithDCR_RequiresNoStaticSecret(t *testing.T) {
 	c := r134ValidConfig()
 	c.ClientID = ""
@@ -29,7 +22,7 @@ func TestValidate_IntrospectionOrOpaqueWithDCR_RequiresNoStaticSecret(t *testing
 		t.Fatalf("expected valid DCR + opaque-token config, got %v", err)
 	}
 
-	// Sanity: without DCR the secret is still required.
+	// Without DCR it is still required.
 	c2 := r134ValidConfig()
 	c2.ClientSecret = ""
 	c2.AllowOpaqueTokens = true
@@ -38,11 +31,7 @@ func TestValidate_IntrospectionOrOpaqueWithDCR_RequiresNoStaticSecret(t *testing
 	}
 }
 
-// TestNewClientAssertionSigner_RejectsWeakRSAKey guards the R135 fix: RFC
-// 7518 §3.3 requires RS*/PS* client-assertion keys of at least 2048 bits.
-// A smaller key signs locally but conformant IdPs reject it, so every
-// exchange/refresh/revocation fails at runtime — reject at construction.
-// Fail-on-old: a 1024-bit key was accepted by NewClientAssertionSigner.
+// Client-assertion RSA keys under 2048 bits are rejected at construction (RFC 7518 3.3).
 func TestNewClientAssertionSigner_RejectsWeakRSAKey(t *testing.T) {
 	for _, bits := range []int{1024, 1536} {
 		k, err := rsa.GenerateKey(rand.Reader, bits)

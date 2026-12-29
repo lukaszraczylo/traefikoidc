@@ -23,12 +23,7 @@ func dcrTestRegistrar() *DynamicClientRegistrar {
 	}, "https://provider.example.com")
 }
 
-// TestDynamicRegistrar_LoadPathRejectsEmptySecret guards the R124 fix to
-// dynamic_client_registration.go areCredentialsValid: a stored record with
-// a client_id but empty client_secret was accepted on the load path and
-// installed as t.clientSecret="", breaking every token exchange. The load
-// path must reject secret-less records for secret-based auth methods,
-// mirroring the fresh-registration check.
+// A stored DCR record with an empty client_secret is rejected for secret-based auth methods.
 func TestDynamicRegistrar_LoadPathRejectsEmptySecret(t *testing.T) {
 	r := dcrTestRegistrar()
 
@@ -40,11 +35,8 @@ func TestDynamicRegistrar_LoadPathRejectsEmptySecret(t *testing.T) {
 	}
 }
 
-// TestDynamicRegistrar_BuildRegRequestSeedsRuntimeScopes guards the R124
-// fix to dynamic_client_registration.go buildRegistrationRequest: with no
-// operator registration scope, the request must advertise the runtime auth
-// scopes so IdPs that only grant registered scopes (Keycloak
-// offline_access, Auth0) accept the later token/refresh grant.
+// Without operator registration scopes the request advertises the runtime scopes, since some IdPs
+// grant only registered ones (Keycloak offline_access, Auth0).
 func TestDynamicRegistrar_BuildRegRequestSeedsRuntimeScopes(t *testing.T) {
 	r := dcrTestRegistrar()
 	r.scopes = []string{"openid", "profile", "offline_access"}
@@ -62,11 +54,7 @@ func TestDynamicRegistrar_BuildRegRequestSeedsRuntimeScopes(t *testing.T) {
 	}
 }
 
-// TestUpdateMetadataEndpoints_PreservesIssuerOnEmpty guards the R124 fix to
-// main.go updateMetadataEndpoints: on a refresh whose discovery document
-// has an empty (or host-mismatched, hence nulled) issuer, the previously-
-// good issuer must be preserved rather than wiped to "", which would
-// permanently brick auth until a later refresh restored it.
+// A refresh whose discovery issuer is empty or host-mismatched keeps the previous issuer.
 func TestUpdateMetadataEndpoints_PreservesIssuerOnEmpty(t *testing.T) {
 	tObj := &TraefikOidc{
 		logger:      GetSingletonNoOpLogger(),
@@ -79,7 +67,7 @@ func TestUpdateMetadataEndpoints_PreservesIssuerOnEmpty(t *testing.T) {
 	if tObj.issuerURL != "https://issuer.example.com" {
 		t.Fatalf("issuer must be preserved when discovery is empty, got %q", tObj.issuerURL)
 	}
-	// The published snapshot must agree.
+	// The snapshot agrees.
 	snap := tObj.metadataSnapshot.Load()
 	if snap != nil {
 		if ss, ok := snap.(*MetadataSnapshot); ok && ss.IssuerURL != "https://issuer.example.com" {
@@ -88,19 +76,13 @@ func TestUpdateMetadataEndpoints_PreservesIssuerOnEmpty(t *testing.T) {
 	}
 }
 
-// TestValidateTokenExpiryRS_AppliesClockSkewLeeway guards the R124 fix to
-// token_validation_rs.go validateTokenExpiryRS: the final expiry gate
-// checked exp with no clock-skew leeway, while jwt.Verify grants
-// ClockSkewToleranceFuture. A token within the 2-minute post-exp window
-// was granted by Verify then downgraded to expired here, forcing a
-// needless refresh/re-auth. The gate must apply the same leeway.
+// validateTokenExpiryRS applies the same ClockSkewToleranceFuture leeway as jwt.Verify.
 func TestValidateTokenExpiryRS_AppliesClockSkewLeeway(t *testing.T) {
 	tObj := &TraefikOidc{
 		logger: GetSingletonNoOpLogger(),
 	}
 	tObj.tokenCache = NewTokenCache()
-	// Token expired 60s ago, within the 2-minute ClockSkewToleranceFuture
-	// leeway window: it must still be considered valid here.
+	// Expired 60s ago, inside the 2-minute leeway.
 	claims := map[string]interface{}{"exp": float64(time.Now().Add(-60 * time.Second).Unix())}
 	tObj.tokenCache.Set("tok", claims, time.Hour)
 
@@ -110,25 +92,12 @@ func TestValidateTokenExpiryRS_AppliesClockSkewLeeway(t *testing.T) {
 	}
 }
 
-// TestShouldBypassAuth_PassesOptions guards the R124 fix to middleware.go
-// shouldBypassAuth: CORS preflights carry no session cookie and were
-// 401'd (with no Access-Control-Allow-* headers), so the browser blocked
-// cross-origin SPA->API calls. A genuine preflight (Origin +
-// Access-Control-Request-Method, the shape every browser actually sends)
-// must be passed through. FIX-02 narrowed the original R124 bypass, which
-// matched on the OPTIONS method alone regardless of these headers; see
-// TestShouldBypassAuth_BareOptionsDoesNotBypass in
-// fix02_options_bypass_test.go for the negative case that guards against
-// that regression.
+// A genuine CORS preflight (Origin and Access-Control-Request-Method) carries no cookie and must
+// pass, or the browser blocks cross-origin calls.
 func TestShouldBypassAuth_PassesOptions(t *testing.T) {
 	tObj := &TraefikOidc{
 		logger: GetSingletonNoOpLogger(),
-		// The released behavior requires auth for OPTIONS by default
-		// (FIX-02 maintainer decision); this test pins the opt-in bypass
-		// path, so it must set the flag explicitly. See
-		// TestServeHTTP_DefaultConfigGenuinePreflightRequiresAuth in
-		// fix02b_allow_unauthenticated_preflight_test.go for the
-		// default-off case.
+		// OPTIONS needs auth by default; this exercises the opt-in.
 		allowUnauthenticatedPreflight: true,
 	}
 	req := httptest.NewRequest(http.MethodOptions, "/api/resource", nil)
@@ -143,12 +112,8 @@ func TestShouldBypassAuth_PassesOptions(t *testing.T) {
 	}
 }
 
-// TestGetPublicKey_RefreshesPastCooldownOnKidMiss guards the R124 fix to
-// jwk.go GetPublicKey: when a cached (cooldown-window) refresh serves a
-// keyset lacking the requested kid because the provider is lagging its own
-// rotation, GetPublicKey must do one ungated live refresh to pick up the
-// newly-published key instead of 401ing for up to the whole cooldown
-// window.
+// A kid miss on a cooldown-cached keyset triggers one ungated live refresh, for a provider lagging
+// its own rotation.
 func TestGetPublicKey_RefreshesPastCooldownOnKidMiss(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
@@ -173,12 +138,11 @@ func TestGetPublicKey_RefreshesPastCooldownOnKidMiss(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := atomic.AddInt32(&fetchCount, 1)
 		if n == 1 {
-			// First fetch: the provider is lagging its own rotation —
-			// the keyset is non-empty but does not yet contain the kid.
+			// First fetch lacks the kid.
 			_ = json.NewEncoder(w).Encode(JWKSet{Keys: []JWK{otherJWK}})
 			return
 		}
-		// Second (ungated) fetch: the rotation has now propagated.
+		// Second fetch has it.
 		_ = json.NewEncoder(w).Encode(JWKSet{Keys: []JWK{kidJWK}})
 	}))
 	defer server.Close()
@@ -198,13 +162,11 @@ func TestGetPublicKey_RefreshesPastCooldownOnKidMiss(t *testing.T) {
 	jwkCache := &JWKCache{cache: cache}
 	ctx := context.Background()
 
-	// Call 1: live (fresh) refresh returns a keyset lacking the kid.
+	// Call 1: fresh refresh without the kid.
 	if _, err := jwkCache.GetPublicKey(ctx, server.URL, kid, http.DefaultClient); err == nil {
 		t.Fatalf("call 1 must fail: provider had not yet published the kid")
 	}
-	// The cooldown is now recorded, so call 2's gated refresh serves the
-	// cached kid-lacking set; the fix then does one ungated live refresh
-	// which picks up the just-published key.
+	// Call 2 gets the cached set, then one ungated refresh finds the key.
 	pub, err := jwkCache.GetPublicKey(ctx, server.URL, kid, http.DefaultClient)
 	if err != nil {
 		t.Fatalf("call 2 must recover the key on the ungated refresh, got: %v", err)

@@ -6,15 +6,7 @@ import (
 	"time"
 )
 
-// TestStandardExpiredAccessTokenWithValidIDToken_RequestsRefresh guards the
-// auth-gate decision when the JWT access token has EXPIRED but the session's
-// ID token is still valid. Previously the gate fell back to ID-token expiry
-// (validateTokenExpiryRS(rs, rs.idToken)) and returned authenticated with
-// needsRefresh=false, so the expired access token was forwarded to the
-// upstream resource as-is and no refresh ran until the longer-lived ID
-// token itself neared expiry — contradicting the middleware's documented
-// rule that refresh follows ACCESS-token expiry (middleware.go:232-235).
-// Now a validly-signed-but-expired access token requests a refresh.
+// An expired access token requests a refresh even when the ID token is still valid.
 func TestStandardExpiredAccessTokenWithValidIDToken_RequestsRefresh(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -68,8 +60,7 @@ func TestStandardExpiredAccessTokenWithValidIDToken_RequestsRefresh(t *testing.T
 	}
 }
 
-// Control: a still-valid access token (with a valid ID token) requires no
-// refresh — the fix must not cause spurious refreshes.
+// Control: a valid access token causes no refresh.
 func TestStandardValidAccessTokenWithValidIDToken_NoRefresh(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()

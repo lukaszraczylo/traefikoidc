@@ -9,12 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestLogoutRevokesTokensWithProvider guards the R127 fix to helpers.go
-// handleLogout: RP-initiated logout previously only blacklisted tokens in
-// the local cache, so access and refresh tokens stayed valid at the IdP
-// after logout (a captured refresh token could keep minting new tokens).
-// Logout must best-effort revoke the access and refresh tokens at the
-// provider's revocation endpoint too.
+// RP-initiated logout must also revoke the access and refresh tokens at the provider.
 func TestLogoutRevokesTokensWithProvider(t *testing.T) {
 	require := require.New(t)
 
