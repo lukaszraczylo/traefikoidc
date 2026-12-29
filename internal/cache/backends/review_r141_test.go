@@ -52,9 +52,7 @@ func TestSingleflightCache_PanickingFetcherDoesNotDeadlock(t *testing.T) {
 	}
 	wg.Wait()
 
-	// After the entry is cleaned up, a well-behaved fetcher for the same
-	// key must execute normally (proves the entry was not permanently
-	// wedged by the panic).
+	// The key is not wedged: a later fetcher runs.
 	ran := false
 	good := func(ctx context.Context) ([]byte, time.Duration, error) {
 		ran = true

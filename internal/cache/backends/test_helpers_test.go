@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestLogger implements a simple logger for tests
 type TestLogger struct {
 	t *testing.T
 }
@@ -48,13 +47,11 @@ func (l *TestLogger) Warnf(format string, args ...interface{}) {
 	l.t.Logf("[WARN] "+format, args...)
 }
 
-// MiniredisServer manages a miniredis instance for testing
 type MiniredisServer struct {
 	server *miniredis.Miniredis
 	client *redis.Client
 }
 
-// NewMiniredisServer creates a new miniredis server for testing
 func NewMiniredisServer(t *testing.T) *MiniredisServer {
 	t.Helper()
 
@@ -65,7 +62,6 @@ func NewMiniredisServer(t *testing.T) *MiniredisServer {
 		Addr: mr.Addr(),
 	})
 
-	// Verify connection
 	ctx := context.Background()
 	err = client.Ping(ctx).Err()
 	require.NoError(t, err, "failed to ping miniredis")
@@ -81,52 +77,42 @@ func NewMiniredisServer(t *testing.T) *MiniredisServer {
 	}
 }
 
-// GetAddr returns the address of the miniredis server
 func (m *MiniredisServer) GetAddr() string {
 	return m.server.Addr()
 }
 
-// GetClient returns the Redis client
 func (m *MiniredisServer) GetClient() *redis.Client {
 	return m.client
 }
 
-// FastForward advances the miniredis server's time
 func (m *MiniredisServer) FastForward(d time.Duration) {
 	m.server.FastForward(d)
 }
 
-// FlushAll removes all keys from the database
 func (m *MiniredisServer) FlushAll() {
 	m.server.FlushAll()
 }
 
-// SetError simulates a Redis error
 func (m *MiniredisServer) SetError(err string) {
 	m.server.SetError(err)
 }
 
-// ClearError clears any simulated errors
 func (m *MiniredisServer) ClearError() {
 	m.server.SetError("")
 }
 
-// CheckKeys verifies that specific keys exist in Redis
 func (m *MiniredisServer) CheckKeys() []string {
 	return m.server.Keys()
 }
 
-// Close closes the miniredis server
 func (m *MiniredisServer) Close() {
 	m.server.Close()
 }
 
-// Restart restarts the miniredis server
 func (m *MiniredisServer) Restart() {
 	m.server.Restart()
 }
 
-// TestConfig provides default test configuration
 type TestConfig struct {
 	MaxSize         int
 	DefaultTTL      time.Duration
@@ -134,7 +120,6 @@ type TestConfig struct {
 	EnableMetrics   bool
 }
 
-// DefaultTestConfig returns a standard test configuration
 func DefaultTestConfig() *TestConfig {
 	return &TestConfig{
 		MaxSize:         100,
@@ -144,7 +129,6 @@ func DefaultTestConfig() *TestConfig {
 	}
 }
 
-// GenerateTestData creates test cache data
 func GenerateTestData(count int) map[string][]byte {
 	data := make(map[string][]byte, count)
 	for i := 0; i < count; i++ {
@@ -155,12 +139,10 @@ func GenerateTestData(count int) map[string][]byte {
 	return data
 }
 
-// GenerateLargeValue creates a large test value
 func GenerateLargeValue(sizeBytes int) []byte {
 	return make([]byte, sizeBytes)
 }
 
-// AssertCacheStats is a helper to verify cache statistics
 func AssertCacheStats(t *testing.T, stats map[string]interface{}, expectedHits, expectedMisses int64) {
 	t.Helper()
 
@@ -173,7 +155,6 @@ func AssertCacheStats(t *testing.T, stats map[string]interface{}, expectedHits, 
 	require.Equal(t, expectedMisses, misses, "unexpected miss count")
 }
 
-// WaitForCondition waits for a condition to be true or times out
 func WaitForCondition(t *testing.T, timeout time.Duration, checkInterval time.Duration, condition func() bool) {
 	t.Helper()
 
@@ -187,7 +168,6 @@ func WaitForCondition(t *testing.T, timeout time.Duration, checkInterval time.Du
 	t.Fatal("timeout waiting for condition")
 }
 
-// AssertEventuallyExpires verifies that a key eventually expires
 func AssertEventuallyExpires(t *testing.T, backend CacheBackend, ctx context.Context, key string, maxWait time.Duration) {
 	t.Helper()
 

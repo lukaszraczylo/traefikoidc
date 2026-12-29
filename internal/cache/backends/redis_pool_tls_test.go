@@ -119,9 +119,7 @@ func startTLSPingServer(t *testing.T) (addr string, certPEM []byte, stop func())
 	return listener.Addr().String(), der, stop
 }
 
-// TestConnectionPool_TLSDial_SkipVerify verifies that EnableTLS=true with
-// TLSSkipVerify=true successfully negotiates TLS and exchanges a Redis command.
-// Regression test for issue #133 (enableTLS not propagated to client).
+// TLS with TLSSkipVerify reaches a self-signed server (issue #133).
 func TestConnectionPool_TLSDial_SkipVerify(t *testing.T) {
 	addr, _, stop := startTLSPingServer(t)
 	defer stop()

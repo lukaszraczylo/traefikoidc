@@ -1,19 +1,7 @@
 package backends
 
-// Round-2 verifier regression (minor): RedisBackend.SetNX ran the Redis
-// SET key value NX PX command inside the shared executeWithRetry helper,
-// which blindly retries on a "connection"/"timeout"/"EOF" error by
-// re-issuing the whole operation closure. That is safe for Set (SETEX/
-// PSETEX overwrite unconditionally, so a retry after a lost reply is a
-// no-op repeat), but not for SET NX: if the first SET NX reached Redis and
-// applied, but its reply was lost before SetNX could read it, a retried
-// SET NX sees the caller's OWN write and reports (false, nil) —
-// "already claimed" — for what was actually a first-ever claim.
-//
-// dropReplyProxy below sits between the client and a real miniredis
-// instance, forwarding every request but swallowing the reply to exactly
-// one triggering command, reproducing that lost-reply window
-// deterministically.
+// SET NX is not idempotent: a retry after a lost reply sees the caller's own
+// write and reports "already claimed". dropReplyProxy reproduces the lost reply.
 
 import (
 	"bytes"
@@ -28,14 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// dropReplyProxy relays a single TCP connection to target, forwarding every
-// byte in both directions except: the first server->client chunk that
-// follows the FIRST client->server chunk containing trigger is swallowed
-// instead of forwarded, simulating a reply lost after Redis already
-// processed the command. Only the first occurrence of trigger arms a drop —
-// a caller's retry re-sending the same command (which necessarily contains
-// the same trigger substring) must relay normally, or the test could never
-// distinguish "retried and got a real answer" from "every attempt starved".
+// dropReplyProxy relays one TCP connection and swallows the reply to the first
+// chunk that contains trigger. Later matches relay, so a retry gets an answer.
 type dropReplyProxy struct {
 	ln      net.Listener
 	target  string
@@ -119,7 +101,7 @@ func (p *dropReplyProxy) handleConn(client net.Conn) {
 						break
 					}
 				}
-				// drop == true: swallow this chunk, simulating a lost reply.
+				// Swallow this chunk: the reply is lost.
 			}
 			if rerr != nil {
 				break
@@ -155,10 +137,7 @@ func TestFIX17R2_RedisBackendSetNX_ReplyDropped_ReportsAmbiguousNotFalseClaim(t 
 	require.Error(t, setNXErr, "a lost SET NX reply must surface as an error, not (false, nil) — nil reads as \"someone else already claimed it\"")
 	assert.Same(t, ErrSetNXAmbiguous, setNXErr, "a lost SET NX reply must surface as the ambiguous sentinel specifically")
 
-	// Confirm directly against miniredis (bypassing the proxy) that the
-	// write actually landed — this is what makes (false, nil) wrong: it
-	// would have told the caller "not claimed" about a key Redis already
-	// holds.
+	// The write landed, so (false, nil) would be wrong.
 	val, verr := mr.Get(config.RedisPrefix + key)
 	require.NoError(t, verr)
 	assert.Equal(t, "v1", val, "the SET NX must have actually applied in Redis despite the dropped reply")

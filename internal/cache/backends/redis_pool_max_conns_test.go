@@ -6,9 +6,7 @@ import (
 	"testing"
 )
 
-// TestReserveConnectionSlotLargeMaxConnections pins the gosec G115 fix: the
-// limit was narrowed with int32(MaxConnections), so a value above MaxInt32
-// wrapped to a negative limit and every connection was refused.
+// A MaxConnections above MaxInt32 must not wrap to a negative limit.
 func TestReserveConnectionSlotLargeMaxConnections(t *testing.T) {
 	if strconv.IntSize < 64 {
 		t.Skip("int cannot exceed MaxInt32 on this platform")
@@ -22,8 +20,7 @@ func TestReserveConnectionSlotLargeMaxConnections(t *testing.T) {
 	}
 }
 
-// TestReserveConnectionSlotRespectsLimit checks that the int64 comparison
-// still enforces a normal limit.
+// The int64 comparison still enforces a normal limit.
 func TestReserveConnectionSlotRespectsLimit(t *testing.T) {
 	p := &ConnectionPool{config: &PoolConfig{MaxConnections: 2}}
 	for i := 0; i < 2; i++ {

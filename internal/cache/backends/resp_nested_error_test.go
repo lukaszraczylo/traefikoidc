@@ -12,9 +12,7 @@ import (
 // A nested "-ERR" inside an array must not stop the read: unread elements would
 // become the next command's reply.
 func TestRESPReader_ReadArray_NestedCommandErrorDrainsAllElements(t *testing.T) {
-	// *3: bulk "foo", a nested command-error reply, bulk "bar" - followed
-	// immediately by an independent "+PONG" reply on the same stream, as
-	// the next command's response would be.
+	// +PONG stands for the next command's reply.
 	input := "*3\r\n$3\r\nfoo\r\n-ERR boom\r\n$3\r\nbar\r\n+PONG\r\n"
 	reader := NewRESPReader(strings.NewReader(input))
 
@@ -33,20 +31,15 @@ func TestRESPReader_ReadArray_NestedCommandErrorDrainsAllElements(t *testing.T) 
 
 	assert.Equal(t, "bar", arr[2], "the element after the nested error must still be read off the wire")
 
-	// The reader must be positioned exactly at the start of the next reply,
-	// not partway through leftover array bytes.
+	// The reader must now be at the next reply.
 	next, err := reader.ReadResponse()
 	require.NoError(t, err, "the connection must not be desynced by the nested error")
 	assert.Equal(t, "PONG", next, "next command's reply must not be corrupted by unread array elements")
 }
 
-// TestRESPReader_ReadArray_NestedIOErrorStillAborts ensures a genuine
-// IO/parse error nested inside an array (as opposed to a valid "-ERR"
-// command-error reply) still aborts the array read, since the connection is
-// no longer trustworthy in that case.
+// A real IO or protocol error inside an array still aborts the read.
 func TestRESPReader_ReadArray_NestedIOErrorStillAborts(t *testing.T) {
-	// Second element is a truncated bulk string (declares 5 bytes, supplies
-	// none) - a protocol/IO error, not a command-error reply.
+	// Truncated bulk string: an IO error, not a command-error reply.
 	input := "*2\r\n$3\r\nfoo\r\n$5\r\n"
 	reader := NewRESPReader(strings.NewReader(input))
 
@@ -55,18 +48,9 @@ func TestRESPReader_ReadArray_NestedIOErrorStillAborts(t *testing.T) {
 	assert.False(t, errors.Is(err, ErrCommandReply), "a truncated bulk string is an IO error, not a command-error reply")
 }
 
-// TestRESPReader_ReadArray_NestedNilBulkStringDrainsAllElements is a
-// regression test for the same desync as the nested command-error case,
-// triggered by a nested "$-1" (nil bulk string) element instead of a
-// "-ERR" reply. readBulkString returns ErrNilResponse for "$-1", which is
-// not an IO or protocol error and does not make the connection
-// untrustworthy (see RedisConn.Do, which keeps the connection pooled on
-// ErrNilResponse). readArray must store nil for that element and keep
-// reading the rest of the array.
+// A nested "$-1" is not a connection error: readArray stores nil and reads on.
 func TestRESPReader_ReadArray_NestedNilBulkStringDrainsAllElements(t *testing.T) {
-	// *3: bulk "foo", a nested nil bulk string, bulk "bar" - followed
-	// immediately by an independent "+PONG" reply on the same stream, as
-	// the next command's response would be.
+	// +PONG stands for the next command's reply.
 	input := "*3\r\n$3\r\nfoo\r\n$-1\r\n$3\r\nbar\r\n+PONG\r\n"
 	reader := NewRESPReader(strings.NewReader(input))
 
@@ -81,19 +65,15 @@ func TestRESPReader_ReadArray_NestedNilBulkStringDrainsAllElements(t *testing.T)
 	assert.Nil(t, arr[1], "the nested nil bulk string must be stored as a nil element")
 	assert.Equal(t, "bar", arr[2], "the element after the nested nil must still be read off the wire")
 
-	// The reader must be positioned exactly at the start of the next reply,
-	// not partway through leftover array bytes.
+	// The reader must now be at the next reply.
 	next, err := reader.ReadResponse()
 	require.NoError(t, err, "the connection must not be desynced by the nested nil bulk string")
 	assert.Equal(t, "PONG", next, "next command's reply must not be corrupted by unread array elements")
 }
 
-// TestRESPReader_ReadArray_NestedNilArrayDrainsAllElements is the same
-// regression as above for a nested "*-1" (nil array) element.
+// Same for a nested "*-1".
 func TestRESPReader_ReadArray_NestedNilArrayDrainsAllElements(t *testing.T) {
-	// *3: bulk "foo", a nested nil array, bulk "bar" - followed immediately
-	// by an independent "+PONG" reply on the same stream, as the next
-	// command's response would be.
+	// +PONG stands for the next command's reply.
 	input := "*3\r\n$3\r\nfoo\r\n*-1\r\n$3\r\nbar\r\n+PONG\r\n"
 	reader := NewRESPReader(strings.NewReader(input))
 
@@ -108,8 +88,7 @@ func TestRESPReader_ReadArray_NestedNilArrayDrainsAllElements(t *testing.T) {
 	assert.Nil(t, arr[1], "the nested nil array must be stored as a nil element")
 	assert.Equal(t, "bar", arr[2], "the element after the nested nil must still be read off the wire")
 
-	// The reader must be positioned exactly at the start of the next reply,
-	// not partway through leftover array bytes.
+	// The reader must now be at the next reply.
 	next, err := reader.ReadResponse()
 	require.NoError(t, err, "the connection must not be desynced by the nested nil array")
 	assert.Equal(t, "PONG", next, "next command's reply must not be corrupted by unread array elements")

@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRESPWriter_WriteCommand tests RESP command writing
 func TestRESPWriter_WriteCommand(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -62,7 +61,6 @@ func TestRESPWriter_WriteCommand(t *testing.T) {
 	}
 }
 
-// TestRESPReader_ReadSimpleString tests reading simple strings
 func TestRESPReader_ReadSimpleString(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -112,7 +110,6 @@ func TestRESPReader_ReadSimpleString(t *testing.T) {
 	}
 }
 
-// TestRESPReader_ReadError tests reading error messages
 func TestRESPReader_ReadError(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -149,7 +146,6 @@ func TestRESPReader_ReadError(t *testing.T) {
 	}
 }
 
-// TestRESPReader_ReadInteger tests reading integers
 func TestRESPReader_ReadInteger(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -204,7 +200,6 @@ func TestRESPReader_ReadInteger(t *testing.T) {
 	}
 }
 
-// TestRESPReader_ReadBulkString tests reading bulk strings
 func TestRESPReader_ReadBulkString(t *testing.T) {
 	tests := []struct {
 		expected interface{}
@@ -267,7 +262,6 @@ func TestRESPReader_ReadBulkString(t *testing.T) {
 	}
 }
 
-// TestRESPReader_ReadArray tests reading arrays
 func TestRESPReader_ReadArray(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -353,7 +347,6 @@ func TestRESPReader_ReadArray(t *testing.T) {
 	}
 }
 
-// TestRESPReader_InvalidInput tests error handling for invalid input
 func TestRESPReader_InvalidInput(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -386,7 +379,6 @@ func TestRESPReader_InvalidInput(t *testing.T) {
 	}
 }
 
-// TestRESPReader_EOF tests handling of EOF
 func TestRESPReader_EOF(t *testing.T) {
 	reader := NewRESPReader(strings.NewReader(""))
 	_, err := reader.ReadResponse()
@@ -394,52 +386,42 @@ func TestRESPReader_EOF(t *testing.T) {
 	assert.True(t, errors.Is(err, io.EOF))
 }
 
-// TestRESPHelpers tests helper functions
 func TestRESPHelpers(t *testing.T) {
 	t.Run("RESPString", func(t *testing.T) {
-		// Valid string
 		result, err := RESPString("hello")
 		require.NoError(t, err)
 		assert.Equal(t, "hello", result)
 
-		// Byte slice
 		result, err = RESPString([]byte("world"))
 		require.NoError(t, err)
 		assert.Equal(t, "world", result)
 
-		// Nil
 		_, err = RESPString(nil)
 		require.Error(t, err)
 		assert.True(t, errors.Is(err, ErrNilResponse))
 
-		// Invalid type
 		_, err = RESPString(123)
 		require.Error(t, err)
 	})
 
 	t.Run("RESPInt", func(t *testing.T) {
-		// Valid int64
 		result, err := RESPInt(int64(42))
 		require.NoError(t, err)
 		assert.Equal(t, int64(42), result)
 
-		// Valid int
 		result, err = RESPInt(42)
 		require.NoError(t, err)
 		assert.Equal(t, int64(42), result)
 
-		// Nil
 		_, err = RESPInt(nil)
 		require.Error(t, err)
 		assert.True(t, errors.Is(err, ErrNilResponse))
 
-		// Invalid type
 		_, err = RESPInt("string")
 		require.Error(t, err)
 	})
 }
 
-// TestRESPRoundTrip tests full round-trip encoding/decoding
 func TestRESPRoundTrip(t *testing.T) {
 	tests := []struct {
 		expected interface{}
@@ -475,13 +457,11 @@ func TestRESPRoundTrip(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Write command
 			writeBuf := &bytes.Buffer{}
 			writer := NewRESPWriter(writeBuf)
 			err := writer.WriteCommand(tt.command...)
 			require.NoError(t, err)
 
-			// Read response
 			reader := NewRESPReader(strings.NewReader(tt.response))
 			result, err := reader.ReadResponse()
 

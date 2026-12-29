@@ -20,11 +20,8 @@ func TestCacheBackendContract(t *testing.T) {
 	})
 }
 
-// runContractTests executes all contract tests against a backend.
-// advanceClock advances TTL expiration by d: miniredis (see setupRedisBackend)
-// only expires keys when its simulated clock is explicitly moved forward, so
-// testTTLExpiration cannot rely on a real time.Sleep the way every other
-// contract test can.
+// advanceClock moves TTL time: miniredis expires keys only when its clock is
+// advanced, so a real sleep does not work.
 func runContractTests(t *testing.T, backend CacheBackend, advanceClock func(d time.Duration)) {
 	t.Helper()
 
@@ -87,7 +84,6 @@ func runContractTests(t *testing.T, backend CacheBackend, advanceClock func(d ti
 	})
 }
 
-// testBasicSetGet verifies basic set and get operations
 func testBasicSetGet(t *testing.T, ctx context.Context, backend CacheBackend) {
 	t.Helper()
 
@@ -95,11 +91,9 @@ func testBasicSetGet(t *testing.T, ctx context.Context, backend CacheBackend) {
 	value := []byte("test-value-1")
 	ttl := 1 * time.Minute
 
-	// Set value
 	err := backend.Set(ctx, key, value, ttl)
 	require.NoError(t, err, "Set should not return error")
 
-	// Get value
 	retrieved, remainingTTL, exists, err := backend.Get(ctx, key)
 	require.NoError(t, err, "Get should not return error")
 	assert.True(t, exists, "Key should exist")
@@ -108,7 +102,6 @@ func testBasicSetGet(t *testing.T, ctx context.Context, backend CacheBackend) {
 	assert.LessOrEqual(t, remainingTTL, ttl, "TTL should not exceed original")
 }
 
-// testGetNonExistent verifies behavior when getting non-existent keys
 func testGetNonExistent(t *testing.T, ctx context.Context, backend CacheBackend) {
 	t.Helper()
 
@@ -121,7 +114,6 @@ func testGetNonExistent(t *testing.T, ctx context.Context, backend CacheBackend)
 	assert.Equal(t, time.Duration(0), ttl, "TTL should be zero")
 }
 
-// testUpdateExisting verifies updating an existing key
 func testUpdateExisting(t *testing.T, ctx context.Context, backend CacheBackend) {
 	t.Helper()
 
@@ -130,49 +122,40 @@ func testUpdateExisting(t *testing.T, ctx context.Context, backend CacheBackend)
 	value2 := []byte("updated-value")
 	ttl := 1 * time.Minute
 
-	// Set initial value
 	err := backend.Set(ctx, key, value1, ttl)
 	require.NoError(t, err)
 
-	// Update value
 	err = backend.Set(ctx, key, value2, ttl)
 	require.NoError(t, err)
 
-	// Verify updated value
 	retrieved, _, exists, err := backend.Get(ctx, key)
 	require.NoError(t, err)
 	assert.True(t, exists)
 	assert.Equal(t, value2, retrieved, "Value should be updated")
 }
 
-// testDelete verifies delete operation
 func testDelete(t *testing.T, ctx context.Context, backend CacheBackend) {
 	t.Helper()
 
 	key := "delete-key"
 	value := []byte("delete-value")
 
-	// Set value
 	err := backend.Set(ctx, key, value, 1*time.Minute)
 	require.NoError(t, err)
 
-	// Verify exists
 	exists, err := backend.Exists(ctx, key)
 	require.NoError(t, err)
 	assert.True(t, exists)
 
-	// Delete
 	deleted, err := backend.Delete(ctx, key)
 	require.NoError(t, err)
 	assert.True(t, deleted, "Delete should return true for existing key")
 
-	// Verify deleted
 	exists, err = backend.Exists(ctx, key)
 	require.NoError(t, err)
 	assert.False(t, exists, "Key should not exist after delete")
 }
 
-// testDeleteNonExistent verifies deleting non-existent keys
 func testDeleteNonExistent(t *testing.T, ctx context.Context, backend CacheBackend) {
 	t.Helper()
 
@@ -183,29 +166,24 @@ func testDeleteNonExistent(t *testing.T, ctx context.Context, backend CacheBacke
 	assert.False(t, deleted, "Delete should return false for non-existent key")
 }
 
-// testExists verifies the Exists operation
 func testExists(t *testing.T, ctx context.Context, backend CacheBackend) {
 	t.Helper()
 
 	key := "exists-key"
 	value := []byte("exists-value")
 
-	// Check non-existent key
 	exists, err := backend.Exists(ctx, key)
 	require.NoError(t, err)
 	assert.False(t, exists, "Key should not exist initially")
 
-	// Set value
 	err = backend.Set(ctx, key, value, 1*time.Minute)
 	require.NoError(t, err)
 
-	// Check existing key
 	exists, err = backend.Exists(ctx, key)
 	require.NoError(t, err)
 	assert.True(t, exists, "Key should exist after Set")
 }
 
-// testTTLExpiration verifies TTL expiration behavior
 func testTTLExpiration(t *testing.T, ctx context.Context, backend CacheBackend, advanceClock func(d time.Duration)) {
 	t.Helper()
 
@@ -213,29 +191,23 @@ func testTTLExpiration(t *testing.T, ctx context.Context, backend CacheBackend, 
 	value := []byte("ttl-value")
 	shortTTL := 100 * time.Millisecond
 
-	// Set with short TTL
 	err := backend.Set(ctx, key, value, shortTTL)
 	require.NoError(t, err)
 
-	// Verify exists immediately
 	exists, err := backend.Exists(ctx, key)
 	require.NoError(t, err)
 	assert.True(t, exists, "Key should exist immediately after Set")
 
-	// Advance past expiration.
 	advanceClock(200 * time.Millisecond)
 
-	// Verify expired
 	exists, err = backend.Exists(ctx, key)
 	require.NoError(t, err)
 	assert.False(t, exists, "Key should not exist after TTL expiration")
 }
 
-// testClear verifies Clear operation
 func testClear(t *testing.T, ctx context.Context, backend CacheBackend) {
 	t.Helper()
 
-	// Set multiple keys
 	for i := 0; i < 5; i++ {
 		key := fmt.Sprintf("clear-key-%d", i)
 		value := []byte(fmt.Sprintf("clear-value-%d", i))
@@ -243,15 +215,11 @@ func testClear(t *testing.T, ctx context.Context, backend CacheBackend) {
 		require.NoError(t, err)
 	}
 
-	// Give async writes time to complete before clearing
-	// This prevents race conditions with async write workers
 	time.Sleep(50 * time.Millisecond)
 
-	// Clear all
 	err := backend.Clear(ctx)
 	require.NoError(t, err)
 
-	// Verify all keys are gone
 	for i := 0; i < 5; i++ {
 		key := fmt.Sprintf("clear-key-%d", i)
 		exists, err := backend.Exists(ctx, key)
@@ -260,7 +228,6 @@ func testClear(t *testing.T, ctx context.Context, backend CacheBackend) {
 	}
 }
 
-// testPing verifies Ping operation
 func testPing(t *testing.T, ctx context.Context, backend CacheBackend) {
 	t.Helper()
 
@@ -268,20 +235,17 @@ func testPing(t *testing.T, ctx context.Context, backend CacheBackend) {
 	assert.NoError(t, err, "Ping should succeed on healthy backend")
 }
 
-// testStats verifies GetStats operation
 func testStats(t *testing.T, ctx context.Context, backend CacheBackend) {
 	t.Helper()
 
 	stats := backend.GetStats()
 	assert.NotNil(t, stats, "Stats should not be nil")
 
-	// Stats should contain basic metrics
 	_, hasHits := stats["hits"]
 	_, hasMisses := stats["misses"]
 	assert.True(t, hasHits || hasMisses, "Stats should contain hits or misses")
 }
 
-// testConcurrentAccess verifies thread safety
 func testConcurrentAccess(t *testing.T, ctx context.Context, backend CacheBackend) {
 	t.Helper()
 
@@ -289,7 +253,6 @@ func testConcurrentAccess(t *testing.T, ctx context.Context, backend CacheBacken
 	goroutines := 10
 	iterations := 20
 
-	// Concurrent writes
 	for i := 0; i < goroutines; i++ {
 		wg.Add(1)
 		go func(id int) {
@@ -300,7 +263,6 @@ func testConcurrentAccess(t *testing.T, ctx context.Context, backend CacheBacken
 				err := backend.Set(ctx, key, value, 1*time.Minute)
 				assert.NoError(t, err)
 
-				// Read back
 				retrieved, _, exists, err := backend.Get(ctx, key)
 				assert.NoError(t, err)
 				if exists {
@@ -313,7 +275,6 @@ func testConcurrentAccess(t *testing.T, ctx context.Context, backend CacheBacken
 	wg.Wait()
 }
 
-// testLargeValues verifies handling of large values
 func testLargeValues(t *testing.T, ctx context.Context, backend CacheBackend) {
 	t.Helper()
 
@@ -329,7 +290,6 @@ func testLargeValues(t *testing.T, ctx context.Context, backend CacheBackend) {
 	assert.Equal(t, len(value), len(retrieved), "Large value should be retrieved intact")
 }
 
-// testEmptyValues verifies handling of empty values
 func testEmptyValues(t *testing.T, ctx context.Context, backend CacheBackend) {
 	t.Helper()
 
@@ -345,7 +305,6 @@ func testEmptyValues(t *testing.T, ctx context.Context, backend CacheBackend) {
 	assert.Equal(t, 0, len(retrieved), "Retrieved value should be empty")
 }
 
-// testSpecialCharactersInKeys verifies handling of special characters in keys
 func testSpecialCharactersInKeys(t *testing.T, ctx context.Context, backend CacheBackend) {
 	t.Helper()
 

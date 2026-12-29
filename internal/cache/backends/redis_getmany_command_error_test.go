@@ -19,8 +19,7 @@ func TestRedisBackend_GetMany_CommandErrorReplyIsNotAMiss(t *testing.T) {
 
 	require.NoError(t, backend.Set(ctx, "good-key", []byte("good-value"), time.Minute))
 
-	// Create a key holding a list, so a GET against it returns a RESP
-	// command-error reply (WRONGTYPE), not a nil/missing response.
+	// A GET on a list key answers WRONGTYPE.
 	_, err := mr.Lpush("test:bad-key", "listval")
 	require.NoError(t, err)
 

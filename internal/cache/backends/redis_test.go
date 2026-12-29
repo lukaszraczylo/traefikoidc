@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRedisBackend_BasicOperations tests basic Redis operations
 func TestRedisBackend_BasicOperations(t *testing.T) {
 	t.Parallel()
 
@@ -77,7 +76,6 @@ func TestRedisBackend_BasicOperations(t *testing.T) {
 	})
 }
 
-// TestRedisBackend_KeyPrefixing tests key namespace prefixing
 func TestRedisBackend_KeyPrefixing(t *testing.T) {
 	t.Parallel()
 
@@ -96,19 +94,16 @@ func TestRedisBackend_KeyPrefixing(t *testing.T) {
 	err = backend.Set(ctx, key, value, 1*time.Minute)
 	require.NoError(t, err)
 
-	// Check that key is stored with prefix
 	keys := mr.CheckKeys()
 	require.Len(t, keys, 1)
 	assert.Equal(t, "test:prefix:my-key", keys[0])
 
-	// Get should work without prefix
 	retrieved, _, exists, err := backend.Get(ctx, key)
 	require.NoError(t, err)
 	assert.True(t, exists)
 	assert.Equal(t, value, retrieved)
 }
 
-// TestRedisBackend_TTLExpiration tests TTL handling
 func TestRedisBackend_TTLExpiration(t *testing.T) {
 	t.Parallel()
 
@@ -128,15 +123,12 @@ func TestRedisBackend_TTLExpiration(t *testing.T) {
 		err := backend.Set(ctx, key, value, shortTTL)
 		require.NoError(t, err)
 
-		// Exists immediately
 		exists, err := backend.Exists(ctx, key)
 		require.NoError(t, err)
 		assert.True(t, exists)
 
-		// Fast forward time in miniredis
 		mr.FastForward(150 * time.Millisecond)
 
-		// Should be expired
 		exists, err = backend.Exists(ctx, key)
 		require.NoError(t, err)
 		assert.False(t, exists)
@@ -150,15 +142,12 @@ func TestRedisBackend_TTLExpiration(t *testing.T) {
 		err := backend.Set(ctx, key, value, ttl)
 		require.NoError(t, err)
 
-		// Get immediately
 		_, ttl1, exists, err := backend.Get(ctx, key)
 		require.NoError(t, err)
 		assert.True(t, exists)
 
-		// Fast forward 2 seconds
 		mr.FastForward(2 * time.Second)
 
-		// Check TTL is less
 		_, ttl2, exists, err := backend.Get(ctx, key)
 		require.NoError(t, err)
 		assert.True(t, exists)
@@ -166,7 +155,6 @@ func TestRedisBackend_TTLExpiration(t *testing.T) {
 	})
 }
 
-// TestRedisBackend_Clear tests clearing all keys
 func TestRedisBackend_Clear(t *testing.T) {
 	t.Parallel()
 
@@ -179,7 +167,6 @@ func TestRedisBackend_Clear(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Add multiple keys
 	for i := 0; i < 10; i++ {
 		key := fmt.Sprintf("clear-key-%d", i)
 		value := []byte(fmt.Sprintf("clear-value-%d", i))
@@ -187,30 +174,24 @@ func TestRedisBackend_Clear(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// Verify keys exist
 	keys := mr.CheckKeys()
 	assert.Len(t, keys, 10)
 
-	// Clear all
 	err = backend.Clear(ctx)
 	require.NoError(t, err)
 
-	// Verify all keys are gone
 	keys = mr.CheckKeys()
 	assert.Len(t, keys, 0)
 }
 
-// TestRedisBackend_ConnectionFailure tests behavior on connection failure
 func TestRedisBackend_ConnectionFailure(t *testing.T) {
 	t.Parallel()
 
-	// Try to connect to non-existent Redis
 	config := DefaultRedisConfig("localhost:9999")
 	_, err := NewRedisBackend(config)
 	assert.Error(t, err, "Should fail to connect to non-existent Redis")
 }
 
-// TestRedisBackend_RedisErrors tests handling of Redis errors
 func TestRedisBackend_RedisErrors(t *testing.T) {
 	t.Parallel()
 
@@ -222,22 +203,17 @@ func TestRedisBackend_RedisErrors(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Simulate Redis error
 	mr.SetError("simulated error")
 
-	// Operations should fail
 	err = backend.Set(ctx, "error-key", []byte("error-value"), 1*time.Minute)
 	assert.Error(t, err)
 
-	// Clear error
 	mr.ClearError()
 
-	// Operations should work again
 	err = backend.Set(ctx, "success-key", []byte("success-value"), 1*time.Minute)
 	assert.NoError(t, err)
 }
 
-// TestRedisBackend_ConcurrentAccess tests thread safety
 func TestRedisBackend_ConcurrentAccess(t *testing.T) {
 	t.Parallel()
 
@@ -284,7 +260,6 @@ func TestRedisBackend_ConcurrentAccess(t *testing.T) {
 	assert.Greater(t, hits+misses, int64(0))
 }
 
-// TestRedisBackend_Stats tests statistics tracking
 func TestRedisBackend_Stats(t *testing.T) {
 	t.Parallel()
 
@@ -296,12 +271,10 @@ func TestRedisBackend_Stats(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Initial stats
 	stats := backend.GetStats()
 	assert.Equal(t, int64(0), stats["hits"].(int64))
 	assert.Equal(t, int64(0), stats["misses"].(int64))
 
-	// Add and access items
 	backend.Set(ctx, "key1", []byte("value1"), 1*time.Minute)
 	backend.Get(ctx, "key1")         // Hit
 	backend.Get(ctx, "non-existent") // Miss
@@ -314,7 +287,6 @@ func TestRedisBackend_Stats(t *testing.T) {
 	assert.InDelta(t, 0.5, hitRate, 0.01)
 }
 
-// TestRedisBackend_Ping tests health check
 func TestRedisBackend_Ping(t *testing.T) {
 	t.Parallel()
 
@@ -329,13 +301,11 @@ func TestRedisBackend_Ping(t *testing.T) {
 	err = backend.Ping(ctx)
 	assert.NoError(t, err)
 
-	// Close and ping should fail
 	backend.Close()
 	err = backend.Ping(ctx)
 	assert.Error(t, err)
 }
 
-// TestRedisBackend_Close tests proper cleanup
 func TestRedisBackend_Close(t *testing.T) {
 	t.Parallel()
 
@@ -346,28 +316,23 @@ func TestRedisBackend_Close(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Add items
 	for i := 0; i < 10; i++ {
 		key := fmt.Sprintf("close-key-%d", i)
 		value := []byte(fmt.Sprintf("close-value-%d", i))
 		backend.Set(ctx, key, value, 1*time.Minute)
 	}
 
-	// Close
 	err = backend.Close()
 	require.NoError(t, err)
 
-	// Operations should fail
 	err = backend.Set(ctx, "after-close", []byte("value"), 1*time.Minute)
 	assert.Error(t, err)
 	assert.Equal(t, ErrBackendClosed, err)
 
-	// Double close should be safe
 	err = backend.Close()
 	assert.NoError(t, err)
 }
 
-// TestRedisBackend_UpdateExisting tests updating existing keys
 func TestRedisBackend_UpdateExisting(t *testing.T) {
 	t.Parallel()
 
@@ -383,15 +348,12 @@ func TestRedisBackend_UpdateExisting(t *testing.T) {
 	value1 := []byte("original-value")
 	value2 := []byte("updated-value")
 
-	// Set original
 	err = backend.Set(ctx, key, value1, 1*time.Minute)
 	require.NoError(t, err)
 
-	// Update
 	err = backend.Set(ctx, key, value2, 2*time.Minute)
 	require.NoError(t, err)
 
-	// Verify updated
 	retrieved, ttl, exists, err := backend.Get(ctx, key)
 	require.NoError(t, err)
 	assert.True(t, exists)
@@ -399,7 +361,6 @@ func TestRedisBackend_UpdateExisting(t *testing.T) {
 	assert.Greater(t, ttl, 1*time.Minute)
 }
 
-// TestRedisBackend_LargeValues tests handling of large values
 func TestRedisBackend_LargeValues(t *testing.T) {
 	t.Parallel()
 
@@ -423,7 +384,6 @@ func TestRedisBackend_LargeValues(t *testing.T) {
 	assert.Equal(t, len(largeValue), len(retrieved))
 }
 
-// TestRedisBackend_EmptyValues tests handling of empty values
 func TestRedisBackend_EmptyValues(t *testing.T) {
 	t.Parallel()
 
@@ -447,7 +407,6 @@ func TestRedisBackend_EmptyValues(t *testing.T) {
 	assert.Equal(t, 0, len(retrieved))
 }
 
-// TestRedisBackend_PipelineOperations tests batch operations
 func TestRedisBackend_PipelineOperations(t *testing.T) {
 	t.Parallel()
 
@@ -470,7 +429,6 @@ func TestRedisBackend_PipelineOperations(t *testing.T) {
 		err := backend.SetMany(ctx, items, 1*time.Minute)
 		require.NoError(t, err)
 
-		// Verify all items were set
 		for key, expectedValue := range items {
 			retrieved, _, exists, err := backend.Get(ctx, key)
 			require.NoError(t, err)
@@ -480,13 +438,11 @@ func TestRedisBackend_PipelineOperations(t *testing.T) {
 	})
 
 	t.Run("GetMany", func(t *testing.T) {
-		// Set test data
 		testData := GenerateTestData(5)
 		for key, value := range testData {
 			backend.Set(ctx, key, value, 1*time.Minute)
 		}
 
-		// Get all keys
 		keys := make([]string, 0, len(testData))
 		for key := range testData {
 			keys = append(keys, key)
@@ -519,7 +475,6 @@ func TestRedisBackend_PipelineOperations(t *testing.T) {
 	})
 }
 
-// TestRedisBackend_NoPrefix tests operation without prefix
 func TestRedisBackend_NoPrefix(t *testing.T) {
 	t.Parallel()
 
@@ -538,7 +493,6 @@ func TestRedisBackend_NoPrefix(t *testing.T) {
 	err = backend.Set(ctx, key, value, 1*time.Minute)
 	require.NoError(t, err)
 
-	// Check key is stored without prefix
 	keys := mr.CheckKeys()
 	require.Len(t, keys, 1)
 	assert.Equal(t, key, keys[0])

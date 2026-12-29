@@ -76,7 +76,6 @@ func TestSingleflightStressPanicUnblocks(t *testing.T) {
 
 	select {
 	case <-done:
-		// all waiters unblocked with the recovered error
 	case <-time.After(5 * time.Second):
 		t.Fatal("waiters stayed blocked after panicking fetcher (singleflight wedged)")
 	}

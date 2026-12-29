@@ -7,19 +7,14 @@ import (
 	"time"
 )
 
-// TestExecuteWithRetry_ReturnsConnOnPanic is a regression: executeWithRetry
-// returned the borrowed connection imperatively with no defer, so an operation
-// panic leaked the Redis connection out of the pool and desynced its counters.
-// The fix guarantees the connection is returned on all exit paths including
-// panic.
+// A panic in the operation must still return the connection to the pool.
 func TestExecuteWithRetry_ReturnsConnOnPanic(t *testing.T) {
 	pool, err := NewConnectionPool(&PoolConfig{MaxConnections: 1, ConnectTimeout: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatalf("NewConnectionPool: %v", err)
 	}
 
-	// Seed one available connection so executeWithRetry's Get succeeds without
-	// dialing (no Redis server needed).
+	// A seeded pipe connection: Get needs no Redis server.
 	pc, sw := net.Pipe()
 	defer sw.Close()
 	rc := &RedisConn{conn: pc, readTimeout: time.Second, writeTimeout: time.Second}

@@ -32,7 +32,6 @@ func TestFIX31_GetNoExpiryReturnsDistinctSentinel(t *testing.T) {
 	assert.Equal(t, NoExpiryTTL, ttl, "a key with no Redis expiry must report the distinct NoExpiryTTL sentinel, not 0")
 }
 
-// A key with a real TTL reports a positive duration.
 func TestFIX31_GetWithRealTTLReportsPositiveDuration(t *testing.T) {
 	t.Parallel()
 
@@ -51,10 +50,7 @@ func TestFIX31_GetWithRealTTLReportsPositiveDuration(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, exists)
 	assert.NotEqual(t, NoExpiryTTL, ttl)
-	// A lower bound near the full 10s pins the millisecond-precision PTTL
-	// contract: if Get is ever reverted to second-precision TTL while still
-	// being read as milliseconds, a ~10s key reports ~10ms and this bound
-	// catches it (a bare ttl>0 check would not).
+	// The bound near 10s catches a second-precision TTL read as milliseconds.
 	assert.Greater(t, ttl, 9*time.Second)
 	assert.LessOrEqual(t, ttl, 10*time.Second)
 }

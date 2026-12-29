@@ -62,10 +62,7 @@ func (p *errorReplyProxy) handleConn(client net.Conn) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 
-	// client -> server: intercept the first command containing trigger and
-	// answer it directly with errLine instead of forwarding it, so the
-	// command never reaches Redis at all (a definitive rejection, not a
-	// lost reply after Redis already applied the write).
+	// Answer the triggering command with errLine; it never reaches Redis.
 	go func() {
 		defer wg.Done()
 		buf := make([]byte, 4096)
@@ -95,7 +92,6 @@ func (p *errorReplyProxy) handleConn(client net.Conn) {
 		_ = server.Close()
 	}()
 
-	// server -> client: relay every real reply unchanged.
 	go func() {
 		defer wg.Done()
 		buf := make([]byte, 4096)
@@ -116,11 +112,7 @@ func (p *errorReplyProxy) handleConn(client net.Conn) {
 	wg.Wait()
 }
 
-// TestR4_RedisBackendSetNX_CommandErrorReply_ReturnsDefiniteError pins that a
-// SET NX rejected outright by Redis (a RESP '-' error reply) is reported as
-// a plain, definitive error — never backends.ErrSetNXAmbiguous, which means
-// "may have applied, outcome unknown" and is reserved for a reply lost
-// after the write (timeout/EOF/reset), a different failure mode entirely.
+// A RESP '-' reply to SET NX is a definite error, never ErrSetNXAmbiguous.
 func TestR4_RedisBackendSetNX_CommandErrorReply_ReturnsDefiniteError(t *testing.T) {
 	mr, err := miniredis.Run()
 	require.NoError(t, err)
@@ -147,9 +139,7 @@ func TestR4_RedisBackendSetNX_CommandErrorReply_ReturnsDefiniteError(t *testing.
 			"it proves the command was never applied, so it must not be reported "+
 			"as ErrSetNXAmbiguous, which tells callers the write may have landed")
 
-	// Confirm directly against miniredis (bypassing the proxy) that the
-	// write never applied — the command was answered by the proxy, not
-	// forwarded.
+	// The write was not applied.
 	_, verr := mr.Get(config.RedisPrefix + key)
 	assert.Error(t, verr, "the rejected SET NX must not have applied in Redis")
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// setupTestRedis creates a miniredis instance for testing
 func setupTestRedis(t *testing.T) (*miniredis.Miniredis, *RedisBackend) {
 	t.Helper()
 
@@ -36,7 +35,6 @@ func setupTestRedis(t *testing.T) (*miniredis.Miniredis, *RedisBackend) {
 	return mr, backend
 }
 
-// TestPipeline_Basic tests basic pipeline functionality
 func TestPipeline_Basic(t *testing.T) {
 	t.Parallel()
 
@@ -85,12 +83,10 @@ func TestPipeline_Basic(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, responses, 6)
 
-		// First 3 are SET responses
 		assert.Equal(t, "OK", responses[0])
 		assert.Equal(t, "OK", responses[1])
 		assert.Equal(t, "OK", responses[2])
 
-		// Last 3 are GET responses
 		assert.Equal(t, "value1", responses[3])
 		assert.Equal(t, "value2", responses[4])
 		assert.Equal(t, "value3", responses[5])
@@ -115,7 +111,6 @@ func TestPipeline_Basic(t *testing.T) {
 	})
 }
 
-// TestPipeline_SetMany tests pipelined SetMany
 func TestPipeline_SetMany(t *testing.T) {
 	t.Parallel()
 
@@ -131,7 +126,6 @@ func TestPipeline_SetMany(t *testing.T) {
 		err := backend.SetMany(ctx, items, time.Minute)
 		require.NoError(t, err)
 
-		// Verify all items were set
 		for key, expectedValue := range items {
 			value, _, exists, err := backend.Get(ctx, key)
 			require.NoError(t, err)
@@ -168,7 +162,6 @@ func TestPipeline_SetMany(t *testing.T) {
 		err := backend.SetMany(ctx, items, 0)
 		require.NoError(t, err)
 
-		// Keys should exist
 		for key := range items {
 			exists, err := backend.Exists(ctx, key)
 			require.NoError(t, err)
@@ -177,14 +170,12 @@ func TestPipeline_SetMany(t *testing.T) {
 	})
 }
 
-// TestPipeline_GetMany tests pipelined GetMany
 func TestPipeline_GetMany(t *testing.T) {
 	t.Parallel()
 
 	_, backend := setupTestRedis(t)
 	ctx := context.Background()
 
-	// Pre-populate cache
 	for i := 0; i < 10; i++ {
 		key := fmt.Sprintf("getmany-key-%d", i)
 		value := []byte(fmt.Sprintf("value-%d", i))
@@ -252,7 +243,6 @@ func TestPipeline_GetMany(t *testing.T) {
 	})
 }
 
-// TestPipeline_LargeBatch tests pipelining with large batches
 func TestPipeline_LargeBatch(t *testing.T) {
 	t.Parallel()
 
@@ -268,7 +258,6 @@ func TestPipeline_LargeBatch(t *testing.T) {
 		err := backend.SetMany(ctx, items, time.Minute)
 		require.NoError(t, err)
 
-		// Verify random samples
 		for _, i := range []int{0, 25, 50, 75, 99} {
 			key := fmt.Sprintf("large-batch-%d", i)
 			value, _, exists, err := backend.Get(ctx, key)
@@ -290,14 +279,12 @@ func TestPipeline_LargeBatch(t *testing.T) {
 	})
 }
 
-// TestPipeline_Stats tests that stats are tracked correctly with pipelining
 func TestPipeline_Stats(t *testing.T) {
 	t.Parallel()
 
 	_, backend := setupTestRedis(t)
 	ctx := context.Background()
 
-	// Set some items
 	items := map[string][]byte{
 		"stats-key-1": []byte("value1"),
 		"stats-key-2": []byte("value2"),
@@ -305,7 +292,6 @@ func TestPipeline_Stats(t *testing.T) {
 	err := backend.SetMany(ctx, items, time.Minute)
 	require.NoError(t, err)
 
-	// Get items (some exist, some don't)
 	keys := []string{
 		"stats-key-1",
 		"stats-key-2",
@@ -315,7 +301,6 @@ func TestPipeline_Stats(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, results, 2)
 
-	// Check stats
 	stats := backend.GetStats()
 	hits := stats["hits"].(int64)
 	misses := stats["misses"].(int64)
@@ -324,7 +309,6 @@ func TestPipeline_Stats(t *testing.T) {
 	assert.Equal(t, int64(1), misses, "Should have 1 miss")
 }
 
-// BenchmarkPipeline_SetMany benchmarks SetMany with pipelining
 func BenchmarkPipeline_SetMany(b *testing.B) {
 	mr, err := miniredis.Run()
 	if err != nil {
@@ -344,7 +328,6 @@ func BenchmarkPipeline_SetMany(b *testing.B) {
 
 	ctx := context.Background()
 
-	// Prepare items
 	items := make(map[string][]byte)
 	for i := 0; i < 100; i++ {
 		items[fmt.Sprintf("bench-key-%d", i)] = []byte(fmt.Sprintf("bench-value-%d", i))
@@ -356,7 +339,6 @@ func BenchmarkPipeline_SetMany(b *testing.B) {
 	}
 }
 
-// BenchmarkPipeline_GetMany benchmarks GetMany with pipelining
 func BenchmarkPipeline_GetMany(b *testing.B) {
 	mr, err := miniredis.Run()
 	if err != nil {
@@ -376,14 +358,12 @@ func BenchmarkPipeline_GetMany(b *testing.B) {
 
 	ctx := context.Background()
 
-	// Pre-populate cache
 	for i := 0; i < 100; i++ {
 		key := fmt.Sprintf("bench-key-%d", i)
 		value := []byte(fmt.Sprintf("bench-value-%d", i))
 		backend.Set(ctx, key, value, time.Hour)
 	}
 
-	// Prepare keys
 	keys := make([]string, 100)
 	for i := 0; i < 100; i++ {
 		keys[i] = fmt.Sprintf("bench-key-%d", i)
@@ -395,7 +375,6 @@ func BenchmarkPipeline_GetMany(b *testing.B) {
 	}
 }
 
-// BenchmarkPipeline_VsSequential benchmarks pipeline vs sequential operations
 func BenchmarkPipeline_VsSequential(b *testing.B) {
 	mr, err := miniredis.Run()
 	if err != nil {
@@ -415,7 +394,6 @@ func BenchmarkPipeline_VsSequential(b *testing.B) {
 
 	ctx := context.Background()
 
-	// Prepare items
 	items := make(map[string][]byte)
 	keys := make([]string, 50)
 	for i := 0; i < 50; i++ {
@@ -440,7 +418,6 @@ func BenchmarkPipeline_VsSequential(b *testing.B) {
 		}
 	})
 
-	// Pre-populate for get benchmarks
 	_ = backend.SetMany(ctx, items, time.Hour)
 
 	b.Run("Pipelined-Get", func(b *testing.B) {

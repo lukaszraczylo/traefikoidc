@@ -9,12 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestConnectionPool_CapHeldUnderBurst regresses the connection-pool cap
-// being non-atomic: ConnectionPool.Get checked `totalConns < MaxConnections`
-// and THEN dialed a new socket, so concurrent Gets could each pass the check
-// and spike the live connection count far above MaxConnections (FD / Redis
-// maxclients exhaustion under burst load). The cap must now be held
-// atomically so at most MaxConnections sockets are ever created at once.
+// Concurrent Gets must never open more than MaxConnections sockets.
 func TestConnectionPool_CapHeldUnderBurst(t *testing.T) {
 	mr := NewMiniredisServer(t)
 
@@ -39,8 +34,7 @@ func TestConnectionPool_CapHeldUnderBurst(t *testing.T) {
 			defer wg.Done()
 			conn, _ := pool.Get(ctx)
 			if conn != nil {
-				// Hold the connection (simulate an in-flight request) so the
-				// pool stays under pressure and the count is stable.
+				// Keep the connection held so the pool stays full.
 				_ = conn
 			}
 		}()
