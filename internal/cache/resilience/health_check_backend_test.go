@@ -68,7 +68,6 @@ func (f *fakeBackend) Ping(_ context.Context) error {
 	return nil
 }
 
-// HealthCheckBackend starts healthy, turns unhealthy under failures and recovers.
 func TestHealthCheckBackendTransitions(t *testing.T) {
 	bt := newFakeBackend()
 	cfg := &HealthCheckConfig{
@@ -85,7 +84,6 @@ func TestHealthCheckBackendTransitions(t *testing.T) {
 		t.Fatal("expected optimistic healthy start")
 	}
 
-	// Delegation: Set/Get pass through the wrapper to the backend.
 	ctx := context.Background()
 	if err := hc.Set(ctx, "k", []byte("v"), time.Minute); err != nil {
 		t.Fatalf("Set through wrapper: %v", err)
@@ -94,22 +92,18 @@ func TestHealthCheckBackendTransitions(t *testing.T) {
 		t.Fatalf("Get through wrapper returned ok=%v value=%q", ok, got)
 	}
 
-	// Fail the backend: the health loop must mark it unhealthy.
 	bt.fail.Store(true)
 	waitFor(t, 3*time.Second, "backend to become unhealthy", func() bool {
 		return !hc.IsHealthy()
 	})
 
-	// Restore the backend: it must recover to healthy.
 	bt.fail.Store(false)
 	waitFor(t, 3*time.Second, "backend to recover", hc.IsHealthy)
 
-	// Stats expose health state.
 	if _, ok := hc.GetStats()["health"]; !ok {
 		t.Fatal("expected health key in GetStats")
 	}
 
-	// Remaining delegation methods route through the wrapper cleanly.
 	if ok, err := hc.Exists(ctx, "k"); err != nil || !ok {
 		t.Fatalf("Exists through wrapper: ok=%v err=%v", ok, err)
 	}

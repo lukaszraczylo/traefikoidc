@@ -7,10 +7,8 @@ import (
 	"time"
 )
 
-// TestHalfOpenProbeLargeHalfOpenMaxRequests pins the gosec G115 fix: the
-// half-open gate compared against int32(HalfOpenMaxRequests), so a value
-// above MaxInt32 wrapped negative and the first half-open probe was rejected.
-// The short sleep waits out the breaker's own open Timeout.
+// A HalfOpenMaxRequests above MaxInt32 must not wrap negative and reject the
+// first probe. The sleep waits out the open Timeout.
 func TestHalfOpenProbeLargeHalfOpenMaxRequests(t *testing.T) {
 	if strconv.IntSize < 64 {
 		t.Skip("int cannot exceed MaxInt32 on this platform")

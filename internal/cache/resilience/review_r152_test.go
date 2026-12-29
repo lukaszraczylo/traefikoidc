@@ -18,7 +18,6 @@ func TestCircuitBreaker_HalfOpenGateNotExceeded(t *testing.T) {
 	cb := NewCircuitBreaker(config)
 	ctx := context.Background()
 
-	// Open the circuit.
 	for i := 0; i < 2; i++ {
 		cb.Execute(ctx, func() error { return errors.New("boom") })
 	}
@@ -28,8 +27,7 @@ func TestCircuitBreaker_HalfOpenGateNotExceeded(t *testing.T) {
 
 	time.Sleep(100 * time.Millisecond) // past timeout → cooldown expired
 
-	// Serially offer gate+overflow admission slots. The transition probe
-	// must count toward the gate; un-fixed code allows one extra.
+	// The opening probe counts toward the limit.
 	allowed := 0
 	for i := 0; i < config.HalfOpenMaxRequests+5; i++ {
 		if !cb.AllowRequest() {
