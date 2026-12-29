@@ -457,7 +457,7 @@ spec:
 # REDIS_PASSWORD=yourredispassword
 # REDIS_DB=0
 # REDIS_KEY_PREFIX=traefikoidc:
-# REDIS_CACHE_MODE=hybrid
+# REDIS_CACHE_MODE=redis
 # REDIS_POOL_SIZE=20
 # REDIS_ENABLE_CIRCUIT_BREAKER=true
 # REDIS_ENABLE_HEALTH_CHECK=true
@@ -477,7 +477,7 @@ spec:
 #     enabled: true
 #     address: "redis-master:6379"
 #     password: "strong-password"
-#     cacheMode: "hybrid"
+#     cacheMode: "redis"
 #     enableCircuitBreaker: true
 #     enableHealthCheck: true
 

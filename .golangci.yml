@@ -48,7 +48,7 @@ linters:
         - fmt.Fprintln
     goconst:
       min-len: 3
-      min-occurrences: 15  # Increased to reduce noise for standard OAuth2/OIDC strings and common patterns like "true"
+      min-occurrences: 15  # high to skip common OAuth2/OIDC strings and "true"
       ignore-tests: true
     gocritic:
       # Disable style-only checks that add noise
