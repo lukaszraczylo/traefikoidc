@@ -446,7 +446,6 @@ func TestVerifyToken(t *testing.T) {
 	}
 }
 
-// TestServeHTTP tests the ServeHTTP method
 func TestServeHTTP(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -564,7 +563,7 @@ func TestServeHTTP(t *testing.T) {
 			name:        "Authenticated request with expired token and successful refresh",
 			requestPath: "/protected",
 			setupSession: func(session *SessionData) {
-				// isUserAuthenticated reports false for an expired access token even when the flag
+				// isUserAuthenticatedRS reports false for an expired access token even when the flag
 				// is set, so needsRefresh and the refresh token drive the refresh.
 				session.SetAuthenticated(true)
 				session.SetUserIdentifier("user@example.com")
@@ -841,7 +840,7 @@ func TestServeHTTP(t *testing.T) {
 			}()
 
 			req := httptest.NewRequest("GET", tc.requestPath, nil)
-			// determineScheme and determineHost need these.
+			// utils.DetermineScheme and utils.DetermineHost read these.
 			req.Header.Set("X-Forwarded-Proto", "http")
 			req.Header.Set("X-Forwarded-Host", "testhost.com")
 			req.Host = "testhost.com"

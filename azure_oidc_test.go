@@ -330,7 +330,7 @@ func TestValidateGoogleTokens(t *testing.T) {
 				idToken, _ := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", idClaims)
 				accessToken, _ := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", accessClaims)
 
-				// validateTokenExpiry reads claims from the token cache.
+				// validateTokenExpiryRS reads claims from the token cache.
 				ts.tOidc.tokenCache.Set(idToken, idClaims, 1*time.Hour)
 				ts.tOidc.tokenCache.Set(accessToken, accessClaims, 1*time.Hour)
 
@@ -358,7 +358,7 @@ func TestValidateGoogleTokens(t *testing.T) {
 				}
 				idToken, _ := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", claims)
 
-				// validateTokenExpiry reads claims from the token cache.
+				// validateTokenExpiryRS reads claims from the token cache.
 				ts.tOidc.tokenCache.Set(idToken, claims, 30*time.Second)
 
 				session.SetIDToken(idToken)
