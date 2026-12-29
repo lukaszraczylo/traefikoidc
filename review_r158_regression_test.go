@@ -8,17 +8,8 @@ import (
 	"testing"
 )
 
-// R158 review-round regressions.
-
-// TestR158_DiscoveredSplitHostEndpointsPreserved guards the removal of the
-// same-host pin on the discovered token/revocation endpoints (main.go
-// updateMetadataEndpoints). The pin cleared any token endpoint on a
-// different host than providerURL, but mainstream providers split them
-// (Google: issuer accounts.google.com, token_endpoint
-// oauth2.googleapis.com) — so the real endpoint was discarded, tokenURL
-// stayed empty and every code exchange failed. SSRF defense is still
-// applied via validateDiscoveredEndpoint.
-// Fail-on-old: the split-host token/revoke URLs are cleared.
+// Discovered token and revocation endpoints on another host than the provider are kept (Google
+// splits them).
 func TestR158_DiscoveredSplitHostEndpointsPreserved(t *testing.T) {
 	tObj := &TraefikOidc{
 		logger:      GetSingletonNoOpLogger(),
@@ -42,16 +33,11 @@ func TestR158_DiscoveredSplitHostEndpointsPreserved(t *testing.T) {
 	}
 }
 
-// TestR158_ExchangeTokensRejectsBlankAccessToken guards the RFC 6749 §5.1
-// presence gate in exchangeTokens (helpers.go). A 200 response must
-// carry an access_token; previously any JSON-decodable 200 body was
-// treated as success even with a blank token, and each caller had to
-// re-check "AccessToken == \"\"" (several paths missed it).
-// Fail-on-old: a 200 with no access_token returns success (nil error).
+// A 200 token response without access_token is an error (RFC 6749 5.1).
 func TestR158_ExchangeTokensRejectsBlankAccessToken(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{}`)) // 200 but no tokens
+		_, _ = w.Write([]byte(`{}`)) // 200 without tokens
 	}))
 	defer ts.Close()
 

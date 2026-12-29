@@ -9,14 +9,7 @@ import (
 	"time"
 )
 
-// R154 review-round regressions.
-
-// TestSetRefreshToken_AbortPreservesPrevious covers the commit-on-success
-// rewrite of SetRefreshToken (session.go). Setting a new chunked refresh
-// token on a session whose request is nil (so the chunk write aborts)
-// must leave the previously-stored token intact. Fail-on-old: the setter
-// cleared the previous token before validating the new one's chunk layout,
-// so the abort lost the still-valid prior refresh token -> forced re-auth.
+// A failed chunk write of a new refresh token must leave the previous token intact.
 func TestSetRefreshToken_AbortPreservesPrevious(t *testing.T) {
 	oidc := newR154TestPlugin(t)
 
@@ -32,11 +25,10 @@ func TestSetRefreshToken_AbortPreservesPrevious(t *testing.T) {
 		t.Fatalf("setup: expected original token stored, got %q", got)
 	}
 
-	// Detach the session from its request so the chunked write of the new
-	// token aborts at the first chunk.
+	// With no request the chunked write aborts at the first chunk.
 	session.request = nil
 
-	big := incompressibleToken(4000) // > maxCookieSize after compression -> chunked
+	big := incompressibleToken(4000) // above maxCookieSize after compression, so chunked
 	session.SetRefreshToken(big)
 
 	if got := session.GetRefreshToken(); got != original {
@@ -44,8 +36,7 @@ func TestSetRefreshToken_AbortPreservesPrevious(t *testing.T) {
 	}
 }
 
-// TestSetIDToken_AbortPreservesPrevious is the ID-token analog of the
-// refresh-token test above.
+// The same for the ID token.
 func TestSetIDToken_AbortPreservesPrevious(t *testing.T) {
 	oidc := newR154TestPlugin(t)
 
@@ -55,9 +46,7 @@ func TestSetIDToken_AbortPreservesPrevious(t *testing.T) {
 		t.Fatalf("failed to get session: %v", err)
 	}
 
-	// ID token must be a 3-part JWT (dotCount == 2). Built from parts so the
-	// source holds no contiguous JWT literal (avoids a false-positive secret
-	// scan on this synthetic fixture); the assembled value is unchanged.
+	// Assembled from parts so no JWT literal trips the secret scanner.
 	const original = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0" + "." + "c2lnbmF0dXJl"
 	session.SetIDToken(original)
 	if got := session.GetIDToken(); got != original {
@@ -66,8 +55,7 @@ func TestSetIDToken_AbortPreservesPrevious(t *testing.T) {
 
 	session.request = nil
 
-	// A valid-format 3-part JWT (2 dots) with a large incompressible
-	// payload -> takes the chunked path, then aborts on the nil request.
+	// A large incompressible payload takes the chunked path, then aborts on the nil request.
 	big := "eyJhbGciOiJSUzI1NiJ9." + incompressibleToken(4000) + ".c2lnbmF0dXJl"
 	session.SetIDToken(big)
 
@@ -76,8 +64,7 @@ func TestSetIDToken_AbortPreservesPrevious(t *testing.T) {
 	}
 }
 
-// TestSetRefreshToken_ChunkedCommitted confirms the normal chunked path
-// still stores and reads back a large token (with a live request).
+// The chunked path stores and reads back a large token.
 func TestSetRefreshToken_ChunkedCommitted(t *testing.T) {
 	oidc := newR154TestPlugin(t)
 
@@ -94,21 +81,8 @@ func TestSetRefreshToken_ChunkedCommitted(t *testing.T) {
 	}
 }
 
-// TestRefreshCoordinator_ShutdownWaitsForInFlight originally verified that
-// Shutdown blocks until an in-flight refresh completes. The WaitGroup part
-// of that fix — moving Add before the operation is registered so a
-// concurrent Shutdown can never miss a registered-but-untracked new
-// operation — is unchanged and still covered here via wg tracking.
-//
-// FIX-36 replaced the "Shutdown blocks until it finishes naturally" contract
-// with "Shutdown cancels a coordinator-owned context so it returns promptly,
-// and the waiter gets an error instead of hanging". DECIDED follow-up:
-// canceling immediately discarded a refresh the IdP had already completed.
-// Shutdown now waits up to shutdownRefreshDrainTimeout for an in-flight
-// refresh to finish naturally before giving up (refresh_coordinator.go,
-// Shutdown / executeRefreshAsync). This test's refreshFunc never releases on
-// its own, so it exercises the "Shutdown gives up after the drain cap"
-// half of that contract.
+// Shutdown waits up to shutdownRefreshDrainTimeout for an in-flight refresh, then cancels rc.ctx.
+// refreshFunc never returns here, so this covers giving up at the cap.
 func TestRefreshCoordinator_ShutdownWaitsForInFlight(t *testing.T) {
 	logger := GetSingletonNoOpLogger()
 	cfg := DefaultRefreshCoordinatorConfig()
@@ -140,9 +114,7 @@ func TestRefreshCoordinator_ShutdownWaitsForInFlight(t *testing.T) {
 
 	select {
 	case <-shutdownDone:
-		// Expected: Shutdown waits out the drain cap, then cancels rc.ctx and
-		// returns without waiting any longer for the still-blocked
-		// refreshFunc.
+		// Shutdown waits out the cap and returns without waiting for refreshFunc.
 	case <-time.After(shutdownRefreshDrainTimeout + 2*time.Second):
 		t.Fatal("Shutdown did not return after the shutdown drain cap elapsed")
 	}
@@ -150,8 +122,7 @@ func TestRefreshCoordinator_ShutdownWaitsForInFlight(t *testing.T) {
 		t.Fatalf("Shutdown returned after %v, want at least the %v drain cap since the refresh never completed on its own", elapsed, shutdownRefreshDrainTimeout)
 	}
 
-	// R63/R154 wg tracking: Shutdown's wg.Wait must not return before the
-	// tracked executeRefreshAsync goroutine has recorded the aborted outcome.
+	// Shutdown's wg.Wait must not return before executeRefreshAsync records the aborted outcome.
 	if got := atomic.LoadInt32(&rc.circuitBreaker.failures); got != 1 {
 		t.Fatalf("Shutdown returned before the tracked refresh goroutine finished: circuit-breaker failures=%d, want 1", got)
 	}

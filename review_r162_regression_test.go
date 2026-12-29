@@ -14,10 +14,7 @@ import (
 	"time"
 )
 
-// flakyBackend is a backend whose Set can be made to fail. A successful
-// Set writes to the map; once failSet is true, Set errors and leaves the
-// previously-written (now stale) value in place. This reproduces the
-// R162 write-propagation window.
+// flakyBackend can fail Set and keep the older value.
 type flakyBackend struct {
 	m       map[string][]byte
 	failSet bool
@@ -53,13 +50,7 @@ func (b *flakyBackend) GetStats() map[string]interface{} { return nil }
 func (b *flakyBackend) Close() error                     { return nil }
 func (b *flakyBackend) Ping(_ context.Context) error     { return nil }
 
-// TestR162_CacheSetFailureServesFreshLocalNotStale guards the
-// UniversalCache write-through path (universal_cache.go). Previously a
-// failed backend Set left the OLD backend entry in place, and the next
-// Get treated it as authoritative, overwriting the just-written fresh
-// local value with stale data. The fix evicts the stale backend entry
-// on propagation failure so Get falls through to the fresh local value.
-// Fail-on-old: Get returns the stale backend value, not "fresh".
+// After a failed backend Set, Get must serve the fresh local value, not the stale backend one.
 func TestR162_CacheSetFailureServesFreshLocalNotStale(t *testing.T) {
 	fb := &flakyBackend{m: map[string][]byte{}}
 	uc := NewUniversalCacheWithBackend(UniversalCacheConfig{
@@ -70,10 +61,9 @@ func TestR162_CacheSetFailureServesFreshLocalNotStale(t *testing.T) {
 		EnableAutoCleanup: false,
 	}, fb)
 
-	// A real value reaches the backend (and local) while it works.
 	uc.Set("k1", "old", time.Minute)
-	fb.failSet = true                  // backend becomes unwritable
-	uc.Set("k1", "fresh", time.Minute) // local has the fresh value; backend still has "old"
+	fb.failSet = true                  // backend stops accepting writes
+	uc.Set("k1", "fresh", time.Minute) // local is fresh, backend still "old"
 
 	got, ok := uc.Get("k1")
 	if !ok {
@@ -84,14 +74,7 @@ func TestR162_CacheSetFailureServesFreshLocalNotStale(t *testing.T) {
 	}
 }
 
-// TestR162_TestKeyIdHeaderHonorsRevokedJti guards the removal of the
-// hardcoded test-header carve-out in verifyTokenWithOpts (token_manager.go).
-// Any JWT whose header is exactly {alg:RS256,kid:test-key-id,typ:JWT} —
-// a plausible production header — previously skipped BOTH jti blacklist
-// Get checks, silently disabling external jti revocation / replay
-// detection for that token. The fix drops the prefix special-case so the
-// jti is honored like any other token.
-// Fail-on-old: a test-key-id token whose jti was revoked still verifies OK.
+// A token with kid test-key-id gets no special case: its revoked jti is honored.
 func TestR162_TestKeyIdHeaderHonorsRevokedJti(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -113,10 +96,9 @@ func TestR162_TestKeyIdHeaderHonorsRevokedJti(t *testing.T) {
 		t.Fatalf("createTestJWT: %v", err)
 	}
 
-	// Populate the positive token cache so verifyTokenWithOpts takes the
-	// cache-short-circuit path (no signature verification needed).
+	// Cached claims take the cache path, with no signature check.
 	oidc.tokenCache.Set(token, map[string]interface{}{"jti": jti, "sub": "test-subject"}, 5*time.Minute)
-	// External revocation of this jti.
+	// Revoke the jti.
 	oidc.tokenBlacklist.Set(jti, true, 5*time.Minute)
 
 	if err := oidc.verifyTokenWithOpts(token); err == nil {
@@ -124,15 +106,8 @@ func TestR162_TestKeyIdHeaderHonorsRevokedJti(t *testing.T) {
 	}
 }
 
-// TestR162_DCRPrivateKeyJwtBuildsSigner guards the R162 reconciliation in
-// performDynamicClientRegistration (main.go). When DCR registers a client
-// whose token-endpoint auth method is private_key_jwt but the static
-// config did not set ClientAuthMethod=private_key_jwt, no
-// ClientAssertionSigner was built at construction and every token
-// exchange silently fell back to client_secret (empty for a secretless
-// private_key_jwt client) and failed invalid_client. The fix builds the
-// signer from the static key material after registration.
-// Fail-on-old: after DCR, clientAssertion stays nil.
+// When DCR registers private_key_jwt without ClientAuthMethod set statically, the signer is built
+// after registration.
 func TestR162_DCRPrivateKeyJwtBuildsSigner(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -6,13 +6,8 @@ import (
 	"testing"
 )
 
-// TestR161_NonceFailureReturns400 guards the callback nonce-failure status
-// (auth_flow.go). Nonce validity is a client-side authorization-request
-// integrity check, the same class as the state/CSRF checks which
-// correctly return 400. Previously the three nonce branches returned 500
-// (client fault surfaced as an upstream outage), misleading
-// intermediaries. This test drives the nonce-missing-in-session branch.
-// Fail-on-old: returns 500.
+// A missing or wrong nonce is a client-side integrity failure and returns 400, like state and
+// CSRF.
 func TestR161_NonceFailureReturns400(t *testing.T) {
 	logger := NewLogger("error")
 	sm, err := NewSessionManager(
@@ -36,9 +31,7 @@ func TestR161_NonceFailureReturns400(t *testing.T) {
 		authURL:             "https://auth.example.com/authorize",
 	}
 
-	// Token exchange returns an id_token whose nonce does NOT match the
-	// session (here the session nonce is left empty, exercising the
-	// nonce-missing-in-session branch).
+	// The session nonce is empty, so this hits the nonce-missing branch.
 	oidc.tokenExchanger = &EnhancedMockTokenExchanger{
 		ExchangeResponse: &TokenResponse{
 			AccessToken:  "access-token-value",
@@ -56,7 +49,6 @@ func TestR161_NonceFailureReturns400(t *testing.T) {
 		}, nil
 	}
 
-	// First request to establish the session (CSRF set, nonce left empty).
 	csrfToken := "valid-csrf-token"
 	req := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrfToken, nil)
 	rw := httptest.NewRecorder()
@@ -65,13 +57,12 @@ func TestR161_NonceFailureReturns400(t *testing.T) {
 		t.Fatalf("GetSession: %v", err)
 	}
 	session.SetCSRF(csrfToken)
-	// note: no SetNonce — session nonce remains empty
+	// no SetNonce
 	if err := session.Save(req, rw); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	session.returnToPoolSafely()
 
-	// Real callback request with the established cookies.
 	req2 := httptest.NewRequest(http.MethodGet, "/callback?code=auth-code&state="+csrfToken, nil)
 	for _, c := range rw.Result().Cookies() {
 		req2.AddCookie(c)

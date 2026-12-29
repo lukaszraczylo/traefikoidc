@@ -11,24 +11,8 @@ import (
 	"time"
 )
 
-// R155 review-round regressions.
-
-// TestR155_ServeHTTP_PanicAfterCommitKeepsBodyIntact guards the
-// middleware panic-recovery fix (middleware.go). The deferred recover at
-// the top of ServeHTTP used to WriteHeader(500) + Write("Internal
-// Server Error") unconditionally. WriteHeader after commit is an
-// idempotent no-op, but the Write appends to an already-emitted valid
-// body - so a panic in the downstream handler after it had written a
-// 200 + payload corrupted the response. A later re-review
-// (middleware.go:466) found that the fix which followed -- silently
-// swallowing the panic and returning once next had been called --
-// instead reported the committed 200 + "VALID PAYLOAD" as a clean
-// success, hiding that a panic happened after the payload was cut short.
-// The current fix re-panics the original value instead, so the caller (in
-// production, net/http's own top-level recovery, or Traefik's compiled
-// recovery middleware) can tell the connection was aborted after commit.
-// Fail-on-old: ServeHTTP swallows "boom-after-commit" and returns
-// normally instead of re-panicking it.
+// A panic after next wrote a 200 and body must not append a 500 body or be swallowed: ServeHTTP
+// re-panics the original value.
 func TestR155_ServeHTTP_PanicAfterCommitKeepsBodyIntact(t *testing.T) {
 	var nextCalled bool
 	oidc := &TraefikOidc{
@@ -76,12 +60,8 @@ func TestR155_ServeHTTP_PanicAfterCommitKeepsBodyIntact(t *testing.T) {
 	}
 }
 
-// TestR155_ScopeFilter_NoSupportedReturnsCopy guards the scope_filter
-// aliasing fix. FilterSupportedScopes returned the caller's requested
-// slice directly when the provider declared no supported scopes, so any
-// later append/mutation on the returned slice shared (and mutated) the
-// caller's backing array. The fix returns a copy.
-// Fail-on-old: mutating result[0] also rewrites requested[0].
+// FilterSupportedScopes returns a copy when the provider lists no scopes, so the caller's array is
+// not aliased.
 func TestR155_ScopeFilter_NoSupportedReturnsCopy(t *testing.T) {
 	filter := NewScopeFilter(&mockScopeFilterLogger{})
 	requested := []string{"openid", "profile"}
@@ -96,11 +76,8 @@ func TestR155_ScopeFilter_NoSupportedReturnsCopy(t *testing.T) {
 	}
 }
 
-// validInflatedIDToken returns a structurally-valid JWT whose encoded
-// length is > headerTemplateMaxLen (8192): a proper header, a JSON
-// payload with an exp claim plus a large random (non-repeating) claim,
-// and a random signature. It must survive the ChunkManager's strict ID
-// validation so SetIDToken/GetIDToken round-trip it unchanged.
+// validInflatedIDToken returns a JWT longer than headerTemplateMaxLen that passes the chunk
+// manager's ID token validation.
 func validInflatedIDToken(t *testing.T, fieldBytes int) string {
 	t.Helper()
 	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
@@ -128,20 +105,10 @@ func validInflatedIDToken(t *testing.T, fieldBytes int) string {
 	return hdr + "." + payload + "." + sig
 }
 
-// TestR155_XAuthRequestToken_DroppedWhenOverHeaderBudget guards the
-// X-Auth-Request-Token length bound (middleware.go). The header originally
-// set the raw ID token with no bound, unlike every other header on the
-// request, letting a large token push the request past 431 limits. R155
-// capped it at headerTemplateMaxLen (8192) like rendered template values,
-// but a truncated JWT is structurally invalid, so FIX-34 drops the header
-// instead of forwarding a corrupted value (fail-closed, matching the
-// X-Forwarded-User / X-Auth-Request-User pattern in the same function).
-// Fail-on-old (pre-FIX-34): the header is present, truncated to exactly
-// headerTemplateMaxLen bytes.
+// An ID token over headerTemplateMaxLen is dropped from X-Auth-Request-Token, not truncated.
 func TestR155_XAuthRequestToken_DroppedWhenOverHeaderBudget(t *testing.T) {
 	oidc := newR154TestPlugin(t)
-	// Ensure claim extraction returns a parseable map despite the large
-	// synthetic token, so the roles/header pipeline proceeds.
+	// Stub claim extraction so the header pipeline runs with the synthetic token.
 	oidc.extractClaimsFunc = func(string) (map[string]interface{}, error) {
 		return map[string]interface{}{"email": "user@example.com"}, nil
 	}

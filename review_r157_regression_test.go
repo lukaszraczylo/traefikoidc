@@ -11,16 +11,8 @@ import (
 	"time"
 )
 
-// R157 review-round regressions.
-
-// TestR157_Retry4xxWithCertWordNotRetried guards the isRetryableError
-// reordering (error_recovery.go). isCertificateError string-matches
-// "certificate"/"tls"/"ssl" and used to run BEFORE the HTTP-status
-// check, so a real terminal 4xx whose body merely mentions such a word
-// (e.g. IdP: "invalid_grant: certificate mismatch") was classified
-// retryable and repeated to MaxAttempts on a permanent error (R123
-// class). The fix classifies any real HTTP status (<500, !=429) first.
-// Fail-on-old: 4xx mentioning "certificate" → retried → 3 calls.
+// A permanent 4xx that mentions "certificate" is not retried: the HTTP status is classified before
+// the text.
 func TestR157_Retry4xxWithCertWordNotRetried(t *testing.T) {
 	re := NewRetryExecutor(RetryConfig{
 		MaxAttempts:     3,
@@ -34,7 +26,7 @@ func TestR157_Retry4xxWithCertWordNotRetried(t *testing.T) {
 	var calls int32
 	err := re.ExecuteWithContext(context.Background(), func() error {
 		atomic.AddInt32(&calls, 1)
-		// A permanent 4xx whose message contains a cert keyword.
+		// Permanent 4xx with a certificate keyword.
 		return &HTTPError{StatusCode: 400, Message: "invalid_grant: certificate mismatch"}
 	})
 	if err == nil {
@@ -45,13 +37,7 @@ func TestR157_Retry4xxWithCertWordNotRetried(t *testing.T) {
 	}
 }
 
-// TestR157_GoroutineManagerPrunesFinished guards the goroutine manager map
-// pruning (goroutine_manager.go). Finished goroutines used to linger in
-// m.goroutines forever (only running=false was set), so any caller that
-// started distinct-named goroutines grew the map unboundedly and
-// GetStatus returned stale dead entries. The fix deletes the entry when
-// the goroutine exits.
-// Fail-on-old: all finished entries remain in the map.
+// Finished goroutines are removed from the manager's map.
 func TestR157_GoroutineManagerPrunesFinished(t *testing.T) {
 	gm := NewGoroutineManager(GetSingletonNoOpLogger())
 	defer func() { _ = gm.Shutdown(time.Second) }()
@@ -59,10 +45,10 @@ func TestR157_GoroutineManagerPrunesFinished(t *testing.T) {
 	const n = 8
 	for i := 0; i < n; i++ {
 		name := fmt.Sprintf("worker-%d", i)
-		gm.StartGoroutine(name, func(ctx context.Context) {}) // returns immediately
+		gm.StartGoroutine(name, func(ctx context.Context) {}) // returns at once
 	}
 
-	// Wait until every goroutine has actually finished (running=false).
+	// Wait until all have finished.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		allDone := true
@@ -80,22 +66,14 @@ func TestR157_GoroutineManagerPrunesFinished(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 
-	// All are finished: the map must have been pruned.
+	// The map is pruned.
 	if got := len(gm.GetStatus()); got > 0 {
 		t.Errorf("finished goroutines should be pruned from the map; got %d stale entries", got)
 	}
 }
 
-// TestR157_DCRReconcilesClientAuthMethod guards the DCR auth-method
-// reconciliation (main.go performDynamicClientRegistration +
-// dynamic_client_registration.go). The IdP provisions the registered
-// client with the token_endpoint_auth_method from ClientMetadata, but
-// the runtime authenticated with the independent Config.ClientAuthMethod
-// and never adopted the registered method — so a DCR deployment using a
-// non-default auth method (e.g. client_secret_basic) diverged and every
-// token exchange failed. The fix points the runtime at the effectively
-// registered method.
-// Fail-on-old: runtime clientAuthMethod stays at the static default.
+// After DCR the runtime uses the registered token_endpoint_auth_method, not the static
+// ClientAuthMethod.
 func TestR157_DCRReconcilesClientAuthMethod(t *testing.T) {
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -122,7 +100,7 @@ func TestR157_DCRReconcilesClientAuthMethod(t *testing.T) {
 				TokenEndpointAuthMethod: "client_secret_basic",
 			},
 		},
-		clientAuthMethod: "client_secret_post", // static runtime default
+		clientAuthMethod: "client_secret_post", // static default
 	}
 
 	tObj.performDynamicClientRegistration()

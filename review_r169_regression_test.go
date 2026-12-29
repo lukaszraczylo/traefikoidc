@@ -9,14 +9,7 @@ import (
 	"testing"
 )
 
-// TestR169_DiscoveryRequiresJwksURI regresses the required-field gate in
-// metadata_cache.go (GetProviderMetadata): a discovery document that provides
-// authorization_endpoint and token_endpoint but OMITS jwks_uri (a required
-// field per OIDC Discovery 1.0) must be rejected at discovery time. Old code
-// checked only auth/token and accepted+adopted the document, leaving
-// t.jwksURL empty (jwksURL has no non-discovery source); JWT signature
-// verification then failed only at runtime on the first request. Failing at
-// discovery surfaces the misconfiguration at startup.
+// Discovery without jwks_uri is rejected (required by OIDC Discovery 1.0).
 func TestR169_DiscoveryRequiresJwksURI(t *testing.T) {
 	mc := NewMetadataCacheWithLogger(nil, newNoOpLogger())
 
@@ -27,7 +20,7 @@ func TestR169_DiscoveryRequiresJwksURI(t *testing.T) {
 			"issuer":                 serverURL,
 			"authorization_endpoint": serverURL + "/authorize",
 			"token_endpoint":         serverURL + "/token",
-			// deliberately no jwks_uri
+			// no jwks_uri
 		})
 	}))
 	defer server.Close()
@@ -42,8 +35,7 @@ func TestR169_DiscoveryRequiresJwksURI(t *testing.T) {
 	}
 }
 
-// TestR169_DiscoveryAcceptsCompleteGuards the positive case: a discovery
-// document with auth, token and jwks_uri passes the required-field gate.
+// A document with auth, token and jwks_uri passes.
 func TestR169_DiscoveryAcceptsComplete(t *testing.T) {
 	mc := NewMetadataCacheWithLogger(nil, newNoOpLogger())
 

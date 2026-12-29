@@ -9,14 +9,8 @@ import (
 	"time"
 )
 
-// TestR159_RefreshResultDedupAcrossSerializingCache guards the
-// lookupCachedRefreshResult cross-backend decode (token_manager.go). The
-// refresh-result dedup stored a *TokenResponse but the serializing
-// backend returns it as a JSON map, so the *TokenResponse type-assert
-// always failed and every replica still posted the refresh token — the
-// advertised cross-replica grant coalescing was silently inert. The fix
-// normalizes serialized forms back to *TokenResponse.
-// Fail-on-old: lookup returns nil/false on a serializing backend.
+// A serializing backend returns the cached refresh result as a map; lookupCachedRefreshResult must
+// decode it to *TokenResponse, or cross-replica coalescing is inert.
 func TestR159_RefreshResultDedupAcrossSerializingCache(t *testing.T) {
 	tObj := &TraefikOidc{
 		refreshResultCache: &serializingCache{m: map[string]interface{}{}},
@@ -37,15 +31,8 @@ func TestR159_RefreshResultDedupAcrossSerializingCache(t *testing.T) {
 	}
 }
 
-// TestR159_BearerOpaqueTokenIntrospectedWhenRequired guards the bearer
-// opaque-token path (bearer_auth.go). The JWT-shape gate
-// (strings.Count(token,'.') != 2) ran before the introspection branch,
-// so every opaque bearer access token got a 401 even when
-// requireTokenIntrospection was enabled for exactly that purpose. The fix
-// introspects opaque tokens on the bearer path (mirroring the session
-// path's validateOpaqueToken) and forwards with the introspected
-// subject.
-// Fail-on-old: opaque token rejected (401) despite active introspection.
+// With requireTokenIntrospection, an opaque bearer token is introspected, not rejected by the JWT
+// shape check.
 func TestR159_BearerOpaqueTokenIntrospectedWhenRequired(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -53,13 +40,9 @@ func TestR159_BearerOpaqueTokenIntrospectedWhenRequired(t *testing.T) {
 			"active":     true,
 			"sub":        "opaque-user",
 			"token_type": "Bearer",
-			// client_id binds the introspected token to this client
-			// (FIX-03): audience==clientID here, so buildPrincipalFromOpaqueIntrospection
-			// requires a matching client_id or aud.
+			// audience == clientID here, so client_id (or aud) must match.
 			"client_id": "https://api.example.com",
-			// iat is required (FIX-03): buildPrincipalFromOpaqueIntrospection
-			// bounds it via enforceIatAge, and makeBearerOIDC sets
-			// maxTokenAge=24h, so a response with no iat is rejected.
+			// iat is required: maxTokenAge is 24h.
 			"iat": time.Now().Unix(),
 		})
 	}))
@@ -73,7 +56,7 @@ func TestR159_BearerOpaqueTokenIntrospectedWhenRequired(t *testing.T) {
 
 	oidc := makeBearerOIDC(t, next)
 	oidc.requireTokenIntrospection = true
-	// FIX-03: opaque bearer tokens additionally require allowOpaqueTokens.
+	// allowOpaqueTokens is also required.
 	oidc.allowOpaqueTokens = true
 	oidc.introspectionURL = ts.URL
 	oidc.httpClient = ts.Client()
