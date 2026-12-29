@@ -17,8 +17,8 @@ var allowedRootTokenFields = map[string]bool{
 }
 
 // validateTemplateParseFuncs is the function set the parser is told about. Only
-// get/default exist; every other identifier used as a command (printf, call,
-// index, js, ...) then fails to parse and is rejected — no blocklist needed.
+// get/default/toJson exist; every other command identifier (printf, call,
+// index, js) then fails to parse, so no blocklist is needed.
 var validateTemplateParseFuncs = map[string]any{
 	"get":     struct{}{},
 	"default": struct{}{},
