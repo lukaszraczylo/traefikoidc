@@ -11,83 +11,70 @@ import (
 	"github.com/gorilla/sessions"
 )
 
-// TestTokenValidatorJWT tests JWT validation using TokenValidator
 func TestTokenValidatorJWT(t *testing.T) {
 	validator := NewTokenValidator()
 
-	// Test valid JWT format (using base64url encoded parts that are long enough)
 	validJWT := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c" // trufflehog:ignore
 	err := validator.ValidateJWTFormat(validJWT, "test")
 	if err != nil {
 		t.Errorf("Expected valid JWT to pass, got error: %v", err)
 	}
 
-	// Test invalid JWT format - too few parts
 	invalidJWT := "header.payload"
 	err = validator.ValidateJWTFormat(invalidJWT, "test")
 	if err == nil {
 		t.Error("Expected invalid JWT to fail validation")
 	}
 
-	// Test invalid JWT format - too many parts
 	invalidJWT2 := "header.payload.signature.extra"
 	err = validator.ValidateJWTFormat(invalidJWT2, "test")
 	if err == nil {
 		t.Error("Expected invalid JWT with extra parts to fail validation")
 	}
 
-	// Test empty JWT
 	err = validator.ValidateJWTFormat("", "test")
 	if err != nil {
 		t.Error("Expected empty JWT to pass validation (empty is allowed)")
 	}
 }
 
-// TestTokenValidatorOpaqueToken tests opaque token validation using TokenValidator
 func TestTokenValidatorOpaqueToken(t *testing.T) {
 	validator := NewTokenValidator()
 	config := AccessTokenConfig
 
-	// Test valid opaque token with more entropy
 	validOpaque := "z8Bx5mP9qK3nL4wR7tY2uI0oE6cV1aS"
 	err := validator.ValidateTokenContent(validOpaque, config)
 	if err != nil {
 		t.Errorf("Expected valid opaque token to pass, got error: %v", err)
 	}
 
-	// Test too short opaque token
 	shortOpaque := "short"
 	err = validator.ValidateTokenContent(shortOpaque, config)
 	if err == nil {
 		t.Error("Expected short opaque token to fail validation")
 	}
 
-	// Test empty opaque token
 	err = validator.ValidateTokenContent("", config)
 	if err != nil {
 		t.Error("Expected empty opaque token to pass validation (empty is allowed)")
 	}
 }
 
-// TestTokenValidatorTokenSize tests token size validation using TokenValidator
 func TestTokenValidatorTokenSize(t *testing.T) {
 	validator := NewTokenValidator()
 
-	// Test normal token size
 	normalToken := strings.Repeat("a", 1000)
 	err := validator.ValidateTokenSize(normalToken, AccessTokenConfig)
 	if err != nil {
 		t.Errorf("Expected normal token to pass size validation, got error: %v", err)
 	}
 
-	// Test oversized token
 	oversizedToken := strings.Repeat("a", AccessTokenConfig.MaxLength+1)
 	err = validator.ValidateTokenSize(oversizedToken, AccessTokenConfig)
 	if err == nil {
 		t.Error("Expected oversized token to fail validation")
 	}
 
-	// Test undersized token
 	undersizedToken := "ab"
 	err = validator.ValidateTokenSize(undersizedToken, AccessTokenConfig)
 	if err == nil {
@@ -95,25 +82,21 @@ func TestTokenValidatorTokenSize(t *testing.T) {
 	}
 }
 
-// TestTokenValidatorTokenContent tests token content validation using TokenValidator
 func TestTokenValidatorTokenContent(t *testing.T) {
 	validator := NewTokenValidator()
 
-	// Test normal token content with good entropy
 	normalToken := "A9zZ8yX7wV6uT5sR4qP3oN2mL1kJ0iH"
 	err := validator.ValidateTokenContent(normalToken, AccessTokenConfig)
 	if err != nil {
 		t.Errorf("Expected normal token to pass content validation, got error: %v", err)
 	}
 
-	// Test token with null bytes
 	nullByteToken := "token_with\x00null_byte"
 	err = validator.ValidateTokenContent(nullByteToken, AccessTokenConfig)
 	if err == nil {
 		t.Error("Expected token with null bytes to fail validation")
 	}
 
-	// Test token with control characters
 	controlCharToken := "token_with\x01control"
 	err = validator.ValidateTokenContent(controlCharToken, AccessTokenConfig)
 	if err == nil {
@@ -121,14 +104,11 @@ func TestTokenValidatorTokenContent(t *testing.T) {
 	}
 }
 
-// TestChunkManagerSingleTokenValidation tests single token validation path
 func TestChunkManagerSingleTokenValidation(t *testing.T) {
 	cm := NewChunkManager(nil)
 
-	// Create a valid opaque token with good entropy
 	validToken := "oP8qW7rE6tY5uI4oP3aS2dF1gH9jK0lZ3xC6vB5nM4"
 
-	// Test valid token processing
 	result := cm.processSingleToken(validToken, false, AccessTokenConfig)
 	if result.Error != nil {
 		t.Errorf("Expected valid token to process successfully, got error: %v", result.Error)
@@ -137,7 +117,6 @@ func TestChunkManagerSingleTokenValidation(t *testing.T) {
 		t.Error("Expected token to be returned unchanged")
 	}
 
-	// Test invalid token processing
 	invalidToken := "invalid.token"
 	result = cm.processSingleToken(invalidToken, false, IDTokenConfig) // ID tokens require JWT format
 	if result.Error == nil {
@@ -145,7 +124,6 @@ func TestChunkManagerSingleTokenValidation(t *testing.T) {
 	}
 }
 
-// TestTokenConfigValidation tests different token configurations
 func TestTokenConfigValidation(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -167,7 +145,6 @@ func TestTokenConfigValidation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Verify config has expected fields
 			if tt.config.Type == "" {
 				t.Error("Expected config to have Type set")
 			}
@@ -181,8 +158,9 @@ func TestTokenConfigValidation(t *testing.T) {
 	}
 }
 
-// TestSessionMapBounds_HardLimitEnforcement tests that the session map enforces hard limits
-// and prevents unbounded memory growth
+// The key generators give only 10 distinct keys per prefix, and
+// CleanupExpiredSessions does nothing within 1h of lastCleanup. These entries
+// bypass StoreSession, so this test does not exercise any limit.
 func TestSessionMapBounds_HardLimitEnforcement(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -223,20 +201,16 @@ func TestSessionMapBounds_HardLimitEnforcement(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Create chunk manager with custom limits
 			cm := NewChunkManager(nil)
 			cm.maxSessions = tt.maxSessions
 
-			// Record initial memory
 			runtime.GC()
 			var m1 runtime.MemStats
 			runtime.ReadMemStats(&m1)
 
-			// Create sessions by storing them in the session map
 			for i := 0; i < tt.sessionCount; i++ {
 				sessionKey := generateSessionKey(i)
 
-				// Create a mock session entry
 				cm.mutex.Lock()
 				cm.sessionMap[sessionKey] = &SessionEntry{
 					Session:   &sessions.Session{Values: make(map[interface{}]interface{})},
@@ -245,33 +219,27 @@ func TestSessionMapBounds_HardLimitEnforcement(t *testing.T) {
 				}
 				cm.mutex.Unlock()
 
-				// Trigger cleanup every 10 sessions to test enforcement
 				if i%10 == 9 {
 					cm.CleanupExpiredSessions()
 				}
 			}
 
-			// Force final cleanup to enforce limits
 			cm.CleanupExpiredSessions()
 
-			// Check final session count
 			cm.mutex.RLock()
 			finalSessionCount := len(cm.sessionMap)
 			cm.mutex.RUnlock()
 
-			// Verify hard limit enforcement
 			if finalSessionCount > tt.maxSessions {
 				t.Errorf("Hard limit not enforced: %s\nMax sessions: %d\nFinal session count: %d\nExpected eviction: %v",
 					tt.description, tt.maxSessions, finalSessionCount, tt.expectEviction)
 			}
 
-			// Verify eviction occurred if expected
 			if tt.expectEviction && finalSessionCount >= tt.sessionCount {
 				t.Errorf("Expected eviction did not occur: %s\nCreated sessions: %d\nFinal sessions: %d",
 					tt.description, tt.sessionCount, finalSessionCount)
 			}
 
-			// Record final memory
 			runtime.GC()
 			var m2 runtime.MemStats
 			runtime.ReadMemStats(&m2)
@@ -280,7 +248,6 @@ func TestSessionMapBounds_HardLimitEnforcement(t *testing.T) {
 			t.Logf("Test %s: Created %d sessions, Final count: %d, Memory growth: %d bytes",
 				tt.name, tt.sessionCount, finalSessionCount, memoryGrowth)
 
-			// Verify memory growth is bounded
 			maxExpectedMemoryPerSession := int64(1024) // 1KB per session
 			maxExpectedMemory := int64(tt.maxSessions) * maxExpectedMemoryPerSession
 			if int64(memoryGrowth) > maxExpectedMemory*2 { // Allow 2x tolerance
@@ -291,15 +258,13 @@ func TestSessionMapBounds_HardLimitEnforcement(t *testing.T) {
 	}
 }
 
-// TestSessionMapBounds_EmergencyCleanup tests that emergency cleanup triggers when approaching limits
 func TestSessionMapBounds_EmergencyCleanup(t *testing.T) {
 	cm := NewChunkManager(nil)
 	cm.maxSessions = 50
 
-	// Force lastCleanup to be old so cleanup will run
+	// CleanupExpiredSessions runs only when lastCleanup is over 1h old.
 	cm.lastCleanup = time.Now().Add(-2 * time.Hour)
 
-	// Fill sessions to near capacity
 	nearCapacity := cm.maxSessions - 5
 	for i := 0; i < nearCapacity; i++ {
 		sessionKey := generateSessionKey(i)
@@ -312,7 +277,6 @@ func TestSessionMapBounds_EmergencyCleanup(t *testing.T) {
 		cm.mutex.Unlock()
 	}
 
-	// Add some expired sessions that should be cleaned up
 	expiredCount := 10
 	for i := 0; i < expiredCount; i++ {
 		sessionKey := generateExpiredSessionKey(i)
@@ -325,15 +289,12 @@ func TestSessionMapBounds_EmergencyCleanup(t *testing.T) {
 		cm.mutex.Unlock()
 	}
 
-	// Record state before emergency cleanup
 	cm.mutex.RLock()
 	beforeCleanup := len(cm.sessionMap)
 	cm.mutex.RUnlock()
 
-	// Trigger emergency cleanup
 	cm.CleanupExpiredSessions()
 
-	// Check that expired sessions were removed
 	cm.mutex.RLock()
 	afterCleanup := len(cm.sessionMap)
 	cm.mutex.RUnlock()
@@ -344,7 +305,6 @@ func TestSessionMapBounds_EmergencyCleanup(t *testing.T) {
 			cleanedUp, expiredCount)
 	}
 
-	// Verify we're still within limits
 	if afterCleanup > cm.maxSessions {
 		t.Errorf("Emergency cleanup failed to enforce limits: %d sessions > %d max",
 			afterCleanup, cm.maxSessions)
@@ -354,12 +314,12 @@ func TestSessionMapBounds_EmergencyCleanup(t *testing.T) {
 		beforeCleanup, afterCleanup, cleanedUp)
 }
 
-// TestSessionMapBounds_EvictionUnderHighLoad tests session eviction under high concurrent load
+// The key generators give only 10 distinct keys per prefix and lastCleanup is
+// recent, so this checks concurrent map access, not eviction.
 func TestSessionMapBounds_EvictionUnderHighLoad(t *testing.T) {
 	cm := NewChunkManager(nil)
 	cm.maxSessions = 100
 
-	// Record initial memory
 	runtime.GC()
 	var m1 runtime.MemStats
 	runtime.ReadMemStats(&m1)
@@ -368,7 +328,6 @@ func TestSessionMapBounds_EvictionUnderHighLoad(t *testing.T) {
 	const sessionsPerGoroutine = 50
 	var wg sync.WaitGroup
 
-	// Create sessions concurrently to simulate high load
 	for g := 0; g < numGoroutines; g++ {
 		wg.Add(1)
 		go func(goroutineID int) {
@@ -383,7 +342,6 @@ func TestSessionMapBounds_EvictionUnderHighLoad(t *testing.T) {
 					LastUsed:  time.Now(),
 				}
 
-				// Randomly trigger cleanup to test concurrent access
 				if i%10 == goroutineID%10 {
 					cm.mutex.Unlock()
 					cm.CleanupExpiredSessions()
@@ -391,7 +349,6 @@ func TestSessionMapBounds_EvictionUnderHighLoad(t *testing.T) {
 					cm.mutex.Unlock()
 				}
 
-				// Small delay to increase concurrency contention
 				time.Sleep(time.Microsecond)
 			}
 		}(g)
@@ -399,10 +356,8 @@ func TestSessionMapBounds_EvictionUnderHighLoad(t *testing.T) {
 
 	wg.Wait()
 
-	// Final cleanup
 	cm.CleanupExpiredSessions()
 
-	// Verify limits are still enforced
 	cm.mutex.RLock()
 	finalCount := len(cm.sessionMap)
 	cm.mutex.RUnlock()
@@ -411,7 +366,6 @@ func TestSessionMapBounds_EvictionUnderHighLoad(t *testing.T) {
 		t.Errorf("High load caused limit breach: %d sessions > %d max", finalCount, cm.maxSessions)
 	}
 
-	// Check memory usage
 	runtime.GC()
 	var m2 runtime.MemStats
 	runtime.ReadMemStats(&m2)
@@ -420,7 +374,6 @@ func TestSessionMapBounds_EvictionUnderHighLoad(t *testing.T) {
 	t.Logf("High load test: Created %d total sessions, Final count: %d, Memory growth: %d bytes",
 		numGoroutines*sessionsPerGoroutine, finalCount, memoryGrowth)
 
-	// Verify memory is bounded
 	maxExpectedMemory := int64(cm.maxSessions * 2048) // 2KB per session
 	if int64(memoryGrowth) > maxExpectedMemory {
 		t.Errorf("Memory growth under high load: %d bytes > %d expected max",
@@ -428,7 +381,8 @@ func TestSessionMapBounds_EvictionUnderHighLoad(t *testing.T) {
 	}
 }
 
-// TestSessionMapBounds_NoMemoryGrowthBeyondLimits tests that memory doesn't grow beyond configured limits
+// The key generators give only 10 distinct keys per prefix per wave: this
+// does not reach the session limit.
 func TestSessionMapBounds_NoMemoryGrowthBeyondLimits(t *testing.T) {
 	const maxSessions = 200
 	const testIterations = 1000 // Create way more sessions than limit
@@ -436,15 +390,12 @@ func TestSessionMapBounds_NoMemoryGrowthBeyondLimits(t *testing.T) {
 	cm := NewChunkManager(nil)
 	cm.maxSessions = maxSessions
 
-	// Record baseline memory
 	runtime.GC()
 	runtime.GC()
 	var baseline runtime.MemStats
 	runtime.ReadMemStats(&baseline)
 
-	// Create sessions in waves, exceeding limits
 	for wave := 0; wave < 5; wave++ {
-		// Create burst of sessions
 		for i := 0; i < testIterations/5; i++ {
 			sessionKey := generateWaveSessionKey(wave, i)
 
@@ -456,16 +407,13 @@ func TestSessionMapBounds_NoMemoryGrowthBeyondLimits(t *testing.T) {
 			}
 			cm.mutex.Unlock()
 
-			// Periodic cleanup
 			if i%50 == 49 {
 				cm.CleanupExpiredSessions()
 			}
 		}
 
-		// Force cleanup after each wave
 		cm.CleanupExpiredSessions()
 
-		// Check session count doesn't exceed limits
 		cm.mutex.RLock()
 		currentCount := len(cm.sessionMap)
 		cm.mutex.RUnlock()
@@ -475,13 +423,11 @@ func TestSessionMapBounds_NoMemoryGrowthBeyondLimits(t *testing.T) {
 				wave, currentCount, maxSessions)
 		}
 
-		// Check memory growth is bounded
 		runtime.GC()
 		var current runtime.MemStats
 		runtime.ReadMemStats(&current)
 		memoryGrowth := current.Alloc - baseline.Alloc
 
-		// Memory should not grow linearly with total sessions created
 		maxExpectedMemory := uint64(maxSessions * 3072) // 3KB per session with overhead
 		if memoryGrowth > maxExpectedMemory {
 			t.Errorf("Memory growth exceeded bounds in wave %d: %d bytes > %d expected",
@@ -493,15 +439,14 @@ func TestSessionMapBounds_NoMemoryGrowthBeyondLimits(t *testing.T) {
 	}
 }
 
-// TestSessionMapBounds_LRUEvictionOrder tests that LRU eviction maintains correct order
+// The key generators give only 10 distinct keys per prefix: 10 entries
+// exist and CleanupExpiredSessions does nothing, so no eviction is tested.
 func TestSessionMapBounds_LRUEvictionOrder(t *testing.T) {
 	cm := NewChunkManager(nil)
 	cm.maxSessions = 10
 
-	// Create sessions with known access patterns
 	sessionOrder := make([]string, 0, 15)
 
-	// Create initial sessions
 	for i := 0; i < 15; i++ {
 		sessionKey := generateOrderedSessionKey(i)
 		sessionOrder = append(sessionOrder, sessionKey)
@@ -515,10 +460,8 @@ func TestSessionMapBounds_LRUEvictionOrder(t *testing.T) {
 		cm.mutex.Unlock()
 	}
 
-	// Force eviction
 	cm.CleanupExpiredSessions()
 
-	// Check that oldest sessions were evicted
 	cm.mutex.RLock()
 	remainingSessions := make([]string, 0, len(cm.sessionMap))
 	for key := range cm.sessionMap {
@@ -526,14 +469,11 @@ func TestSessionMapBounds_LRUEvictionOrder(t *testing.T) {
 	}
 	cm.mutex.RUnlock()
 
-	// Should have exactly maxSessions remaining
 	if len(remainingSessions) != cm.maxSessions {
 		t.Errorf("Incorrect number of sessions after eviction: got %d, expected %d",
 			len(remainingSessions), cm.maxSessions)
 	}
 
-	// Check that the most recently used sessions remain
-	// (sessions with lower indices have more recent LastUsed times)
 	expectedRemaining := sessionOrder[:cm.maxSessions]
 	for _, expectedKey := range expectedRemaining {
 		found := false
@@ -548,8 +488,6 @@ func TestSessionMapBounds_LRUEvictionOrder(t *testing.T) {
 		}
 	}
 }
-
-// Helper functions for generating unique session keys
 
 func generateSessionKey(id int) string {
 	return "session_" + strings.Repeat("0", 5-len(string(rune(id)))) + string(rune('0'+id%10))
@@ -571,12 +509,10 @@ func generateOrderedSessionKey(id int) string {
 	return "ordered_" + strings.Repeat("0", 5-len(string(rune(id)))) + string(rune('0'+id%10))
 }
 
-// BenchmarkSessionMapBounds_EvictionPerformance benchmarks the performance of session eviction
 func BenchmarkSessionMapBounds_EvictionPerformance(b *testing.B) {
 	cm := NewChunkManager(nil)
 	cm.maxSessions = 1000
 
-	// Pre-populate with sessions at capacity
 	for i := 0; i < cm.maxSessions; i++ {
 		sessionKey := generateSessionKey(i)
 		cm.mutex.Lock()
@@ -591,7 +527,6 @@ func BenchmarkSessionMapBounds_EvictionPerformance(b *testing.B) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		// Add session that will trigger eviction
 		sessionKey := generateSessionKey(cm.maxSessions + i)
 		cm.mutex.Lock()
 		cm.sessionMap[sessionKey] = &SessionEntry{
@@ -601,17 +536,14 @@ func BenchmarkSessionMapBounds_EvictionPerformance(b *testing.B) {
 		}
 		cm.mutex.Unlock()
 
-		// Force eviction
 		cm.CleanupExpiredSessions()
 	}
 }
 
-// BenchmarkSessionMapBounds_ConcurrentAccess benchmarks concurrent session access with bounds checking
 func BenchmarkSessionMapBounds_ConcurrentAccess(b *testing.B) {
 	cm := NewChunkManager(nil)
 	cm.maxSessions = 500
 
-	// Pre-populate sessions
 	for i := 0; i < cm.maxSessions/2; i++ {
 		sessionKey := generateSessionKey(i)
 		cm.mutex.Lock()
@@ -630,7 +562,6 @@ func BenchmarkSessionMapBounds_ConcurrentAccess(b *testing.B) {
 		for pb.Next() {
 			sessionKey := generateSessionKey(i)
 
-			// Mix of operations: create, cleanup, access
 			switch i % 3 {
 			case 0:
 				cm.mutex.Lock()
@@ -652,7 +583,6 @@ func BenchmarkSessionMapBounds_ConcurrentAccess(b *testing.B) {
 	})
 }
 
-// TestEstimateChunkCount tests the EstimateChunkCount function
 func TestEstimateChunkCount(t *testing.T) {
 	cs := NewChunkSerializer(nil)
 
@@ -705,7 +635,6 @@ func TestEstimateChunkCount(t *testing.T) {
 	}
 }
 
-// TestMaxTokenSizeForChunks tests the MaxTokenSizeForChunks function
 func TestMaxTokenSizeForChunks(t *testing.T) {
 	cs := NewChunkSerializer(nil)
 
@@ -752,7 +681,6 @@ func TestMaxTokenSizeForChunks(t *testing.T) {
 	}
 }
 
-// TestValidateJWTContent tests JWT content validation
 func TestValidateJWTContent(t *testing.T) {
 	validator := NewTokenValidator()
 	config := IDTokenConfig
@@ -802,7 +730,6 @@ func TestValidateJWTContent(t *testing.T) {
 	}
 }
 
-// TestValidateJWTHeader tests JWT header validation
 func TestValidateJWTHeader(t *testing.T) {
 	validator := NewTokenValidator()
 	config := IDTokenConfig
@@ -858,7 +785,6 @@ func TestValidateJWTHeader(t *testing.T) {
 	}
 }
 
-// TestValidateJWTPayload tests JWT payload validation
 func TestValidateJWTPayload(t *testing.T) {
 	validator := NewTokenValidator()
 
@@ -919,7 +845,6 @@ func TestValidateJWTPayload(t *testing.T) {
 	}
 }
 
-// TestValidateJWTSignature tests JWT signature validation
 func TestValidateJWTSignature(t *testing.T) {
 	validator := NewTokenValidator()
 	config := IDTokenConfig
@@ -969,7 +894,6 @@ func TestValidateJWTSignature(t *testing.T) {
 	}
 }
 
-// TestValidateChunkStructure tests chunk structure validation
 func TestValidateChunkStructure(t *testing.T) {
 	validator := NewTokenValidator()
 	config := AccessTokenConfig
@@ -1049,7 +973,6 @@ func TestValidateChunkStructure(t *testing.T) {
 	}
 }
 
-// TestValidateChunkData tests individual chunk data validation
 func TestValidateChunkData(t *testing.T) {
 	validator := NewTokenValidator()
 	config := AccessTokenConfig
@@ -1130,7 +1053,6 @@ func TestValidateChunkData(t *testing.T) {
 	}
 }
 
-// TestChunkErrorMethod tests the Error method of ChunkError
 func TestChunkErrorMethod(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -1176,7 +1098,6 @@ func TestChunkErrorMethod(t *testing.T) {
 	}
 }
 
-// TestValidationErrorMethod tests the Error method of ValidationError
 func TestValidationErrorMethod(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -1213,7 +1134,6 @@ func TestValidationErrorMethod(t *testing.T) {
 	}
 }
 
-// TestGetToken tests the main GetToken function
 func TestGetToken(t *testing.T) {
 	cm := NewChunkManager(nil)
 
@@ -1277,7 +1197,6 @@ func TestGetToken(t *testing.T) {
 		},
 	}
 
-	// Mock compressor
 	compressor := &mockTokenCompressor{}
 
 	for _, tt := range tests {
@@ -1297,18 +1216,14 @@ func TestGetToken(t *testing.T) {
 	}
 }
 
-// TestStoreSessionGetSession tests session storage and retrieval
 func TestStoreSessionGetSession(t *testing.T) {
 	cm := NewChunkManager(nil)
 
-	// Test storing and retrieving a session
 	key := "test_session_key"
 	session := &sessions.Session{Values: map[interface{}]interface{}{"test": "value"}}
 
-	// Store session
 	cm.StoreSession(key, session)
 
-	// Retrieve session
 	retrieved := cm.GetSession(key)
 	if retrieved == nil {
 		t.Error("Expected to retrieve stored session, but got nil")
@@ -1318,13 +1233,12 @@ func TestStoreSessionGetSession(t *testing.T) {
 		t.Error("Retrieved session does not match stored session")
 	}
 
-	// Test retrieving non-existent session
 	nonExistent := cm.GetSession("non_existent_key")
 	if nonExistent != nil {
 		t.Error("Expected nil for non-existent session, but got a session")
 	}
 
-	// Test session limit enforcement
+	// StoreSession evicts when the map is at maxSessions.
 	cm.maxSessions = 2
 	for i := 0; i < 5; i++ {
 		key := fmt.Sprintf("session_%d", i)
@@ -1341,21 +1255,16 @@ func TestStoreSessionGetSession(t *testing.T) {
 	}
 }
 
-// TestNoOpLogger tests the no-op logger implementation
 func TestNoOpLogger(t *testing.T) {
 	logger := NewNoOpLogger()
 
-	// Test all methods (they should not panic or error)
 	logger.Debug("test message")
 	logger.Debugf("test format %s", "message")
 	logger.Error("test error")
 	logger.Errorf("test error %s", "formatted")
 
-	// Since these are no-op methods, we mainly test that they don't panic
-	// The fact that the test completes successfully indicates they work
 }
 
-// TestSerializeTokenToChunks tests token serialization
 func TestSerializeTokenToChunks(t *testing.T) {
 	cs := NewChunkSerializer(NewNoOpLogger())
 	config := AccessTokenConfig
@@ -1404,7 +1313,6 @@ func TestSerializeTokenToChunks(t *testing.T) {
 			}
 
 			if !tt.expectError && len(chunks) > 0 {
-				// Verify chunk structure
 				expectedChunks := len(chunks)
 				for _, chunk := range chunks {
 					if chunk.Total != expectedChunks {
@@ -1422,12 +1330,10 @@ func TestSerializeTokenToChunks(t *testing.T) {
 	}
 }
 
-// TestDeserializeTokenFromChunks tests token deserialization
 func TestDeserializeTokenFromChunks(t *testing.T) {
 	cs := NewChunkSerializer(NewNoOpLogger())
 	config := AccessTokenConfig
 
-	// First serialize a token to get valid chunks
 	originalToken := strings.Repeat("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOP", 40) // Make it large enough for multiple chunks
 	chunks, err := cs.SerializeTokenToChunks(originalToken, config)
 	if err != nil {
@@ -1517,7 +1423,6 @@ func TestDeserializeTokenFromChunks(t *testing.T) {
 	}
 }
 
-// TestEncodeDecodeChunk tests chunk encoding and decoding
 func TestEncodeDecodeChunk(t *testing.T) {
 	cs := NewChunkSerializer(NewNoOpLogger())
 
@@ -1553,7 +1458,6 @@ func TestEncodeDecodeChunk(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Encode chunk
 			encoded, err := cs.EncodeChunk(tt.chunk)
 			if tt.expectError && err == nil {
 				t.Errorf("Expected encoding error for %s, but got none", tt.description)
@@ -1563,13 +1467,11 @@ func TestEncodeDecodeChunk(t *testing.T) {
 			}
 
 			if !tt.expectError && encoded != "" {
-				// Decode chunk
 				decoded, err := cs.DecodeChunk(encoded)
 				if err != nil {
 					t.Errorf("Expected no decoding error for %s, but got: %v", tt.description, err)
 				}
 
-				// Verify decoded chunk matches original
 				if decoded.Index != tt.chunk.Index {
 					t.Errorf("Index mismatch: got %d, expected %d", decoded.Index, tt.chunk.Index)
 				}
@@ -1586,7 +1488,6 @@ func TestEncodeDecodeChunk(t *testing.T) {
 		})
 	}
 
-	// Test decoding invalid data
 	invalidTests := []struct {
 		name        string
 		encoded     string
@@ -1614,7 +1515,6 @@ func TestEncodeDecodeChunk(t *testing.T) {
 	}
 }
 
-// TestValidateChunkIntegrity tests chunk integrity validation
 func TestValidateChunkIntegrity(t *testing.T) {
 	cs := NewChunkSerializer(NewNoOpLogger())
 
@@ -1716,7 +1616,6 @@ func TestValidateChunkIntegrity(t *testing.T) {
 	}
 }
 
-// TestCalculateChecksum tests checksum calculation
 func TestCalculateChecksum(t *testing.T) {
 	cs := NewChunkSerializer(NewNoOpLogger())
 
@@ -1757,15 +1656,12 @@ func TestCalculateChecksum(t *testing.T) {
 	}
 }
 
-// Mock token compressor for testing
 type mockTokenCompressor struct{}
 
 func (m *mockTokenCompressor) CompressToken(token string) string {
-	// Simple mock - just return the original token
 	return token
 }
 
 func (m *mockTokenCompressor) DecompressToken(compressed string) string {
-	// Simple mock - just return the original token
 	return compressed
 }
