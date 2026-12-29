@@ -17,9 +17,7 @@ import (
 	"github.com/lukaszraczylo/traefikoidc/internal/pool"
 )
 
-// TokenConfig defines validation and storage parameters for different token types.
-// It specifies size limits, format requirements, and security constraints to ensure
-// tokens can be safely stored in browser cookies while maintaining security.
+// TokenConfig sets the validation and storage limits of one token type.
 type TokenConfig struct {
 	Type              string
 	MinLength         int
@@ -35,9 +33,8 @@ type TokenConfig struct {
 	FallbackToOpaque bool
 }
 
-// claimsJWT reports whether the first segment decodes to a JSON header with an
-// "alg" member. A token that does so claims to be a JWT, so a malformed one
-// must stay rejected rather than fall back to opaque validation.
+// claimsJWT reports a header with an "alg" member. Such a token claims to be a
+// JWT, so a malformed one is rejected, not treated as opaque.
 func claimsJWT(token string) bool {
 	seg, _, _ := strings.Cut(token, ".")
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(seg, "="))
@@ -62,26 +59,22 @@ func (c TokenConfig) opaqueShaped(token string) bool {
 	return c.AllowOpaqueTokens && (c.AlwaysOpaque || !strings.Contains(token, "."))
 }
 
-// Global session tracking to prevent memory leaks across all instances
+// Session counters shared by all instances.
 var (
 	globalSessionCount int64 = 0
 )
 
-// ResetGlobalSessionCounters resets global session tracking for testing
 func ResetGlobalSessionCounters() {
 	atomic.StoreInt64(&globalSessionCount, 0)
 }
 
-// Predefined configurations for each token type
 var (
 	AccessTokenConfig = TokenConfig{
 		Type:      "access",
 		MinLength: 5,
 		MaxLength: 100 * 1024,
-		// Must be >= the write path's hard chunk cap (session.go Set*Token
-		// allows up to 50 chunks) so a token that was written can always be
-		// read back. A lower read limit silently made written tokens
-		// unreadable (data loss / forced re-auth) — see R95.
+		// Must be >= the write path's cap (50 chunks in Set*Token), else a written
+		// token cannot be read back.
 		MaxChunks:         50,
 		MaxChunkSize:      maxCookieSize,
 		AllowOpaqueTokens: true,
@@ -92,7 +85,7 @@ var (
 		Type:              "refresh",
 		MinLength:         5,
 		MaxLength:         50 * 1024,
-		MaxChunks:         50, // R95: match write-path cap (see AccessTokenConfig)
+		MaxChunks:         50, // write-path cap, see AccessTokenConfig
 		MaxChunkSize:      maxCookieSize,
 		AllowOpaqueTokens: true,
 		RequireJWTFormat:  false,
@@ -103,25 +96,20 @@ var (
 		Type:              "id",
 		MinLength:         5,
 		MaxLength:         75 * 1024,
-		MaxChunks:         50, // R95: match write-path cap (see AccessTokenConfig)
+		MaxChunks:         50, // write-path cap, see AccessTokenConfig
 		MaxChunkSize:      maxCookieSize,
 		AllowOpaqueTokens: false,
 		RequireJWTFormat:  true,
 	}
 )
 
-// TokenRetrievalResult represents the outcome of a token retrieval operation.
-// It contains either the successfully retrieved token or an error describing
-// what went wrong during retrieval.
+// TokenRetrievalResult holds a token or the error.
 type TokenRetrievalResult struct {
 	Error error
 	Token string
 }
 
-// ChunkManager handles the complex logic of storing and retrieving large tokens
-// across multiple HTTP cookies. It provides comprehensive validation, security checks,
-// and error handling to ensure data integrity and prevent security vulnerabilities
-// throughout the process.
+// ChunkManager reassembles and validates tokens stored in cookies.
 type ChunkManager struct {
 	lastCleanup time.Time
 	ctx         context.Context
@@ -143,7 +131,6 @@ type ChunkManager struct {
 	cleanupRunning int32
 }
 
-// SessionEntry represents a session with expiration tracking
 type SessionEntry struct {
 	Session      *sessions.Session
 	ExpiresAt    time.Time
@@ -151,13 +138,8 @@ type SessionEntry struct {
 	SizeEstimate int64 // Estimated memory usage
 }
 
-// NewChunkManager creates a new ChunkManager instance with proper initialization.
-// It sets up logging and synchronization primitives for safe concurrent access.
-// Parameters:
-//   - logger: Logger instance for debugging and error reporting (nil creates no-op logger).
-//
-// Returns:
-//   - A new ChunkManager instance ready for use.
+// NewChunkManager creates a ChunkManager and starts its cleanup goroutine. A nil
+// logger logs nothing.
 func NewChunkManager(logger *Logger) *ChunkManager {
 	if logger == nil {
 		logger = GetSingletonNoOpLogger()
@@ -172,28 +154,24 @@ func NewChunkManager(logger *Logger) *ChunkManager {
 		cancel:       cancel,
 		sessionMap:   make(map[string]*SessionEntry),
 		contentValid: make(map[string]tokenTimes),
-		maxSessions:  200,              // CRITICAL FIX: Reduced from 1000 to 200 per instance
-		sessionTTL:   15 * time.Minute, // CRITICAL FIX: Reduced from 24h to 15 minutes
+		maxSessions:  200, // per instance
+		sessionTTL:   15 * time.Minute,
 		lastCleanup:  time.Now(),
 	}
 
-	// Start background cleanup routine
 	cm.wg.Add(1)
 	go cm.backgroundCleanupRoutine()
 
 	return cm
 }
 
-// Shutdown gracefully shuts down the ChunkManager
 func (cm *ChunkManager) Shutdown() {
 	if cm.cancel != nil {
 		cm.cancel()
 	}
 
-	// Wait for background cleanup routine to actually finish
 	cm.wg.Wait()
 
-	// Final cleanup
 	cm.mutex.Lock()
 	sessionCount := len(cm.sessionMap)
 	for key, entry := range cm.sessionMap {
@@ -207,7 +185,6 @@ func (cm *ChunkManager) Shutdown() {
 	}
 }
 
-// backgroundCleanupRoutine runs periodic cleanup tasks
 func (cm *ChunkManager) backgroundCleanupRoutine() {
 	defer cm.wg.Done()                         // Signal completion when this goroutine exits
 	ticker := time.NewTicker(10 * time.Minute) // Cleanup every 10 minutes
@@ -226,9 +203,7 @@ func (cm *ChunkManager) backgroundCleanupRoutine() {
 	}
 }
 
-// performPeriodicCleanup executes regular maintenance
 func (cm *ChunkManager) performPeriodicCleanup() {
-	// Only run one cleanup at a time
 	if !atomic.CompareAndSwapInt32(&cm.cleanupRunning, 0, 1) {
 		return
 	}
@@ -238,9 +213,7 @@ func (cm *ChunkManager) performPeriodicCleanup() {
 
 	cm.CleanupExpiredSessions()
 
-	// Track memory stats for monitoring but DO NOT force GC
-	// Forced GC causes significant CPU spikes every cleanup interval
-	// Let the Go runtime handle GC scheduling efficiently
+	// No forced GC: it spiked CPU every interval.
 	currentSessions := atomic.LoadInt64(&cm.peakSessions)
 	allocatedBytes := atomic.LoadInt64(&cm.bytesAllocated)
 
@@ -258,17 +231,8 @@ func (cm *ChunkManager) performPeriodicCleanup() {
 	}
 }
 
-// GetToken retrieves and validates a token from either single-cookie or chunked storage.
-// It handles decompression, validates format and content, and performs comprehensive
-// security checks before returning the token.
-// Parameters:
-//   - singleToken: Token stored in a single cookie (empty if using chunks).
-//   - compressed: Whether the token data is gzip-compressed.
-//   - chunks: Map of chunk sessions for tokens split across multiple cookies.
-//   - config: Token configuration specifying validation rules and limits.
-//
-// Returns:
-//   - TokenRetrievalResult containing the token or an error.
+// GetToken returns the token from a single cookie value or from chunks, after
+// decompression and all checks of config.
 func (cm *ChunkManager) GetToken(
 	singleToken string,
 	compressed bool,
@@ -289,15 +253,7 @@ func (cm *ChunkManager) GetToken(
 	return cm.processChunkedToken(chunks, config)
 }
 
-// processSingleToken handles tokens stored in a single cookie.
-// It checks for corruption markers, decompresses if necessary, and validates the token.
-// Parameters:
-//   - token: The token string from a single cookie.
-//   - compressed: Whether the token is compressed.
-//   - config: Token configuration for validation.
-//
-// Returns:
-//   - TokenRetrievalResult containing the processed token or an error.
+// processSingleToken validates a single-cookie token.
 func (cm *ChunkManager) processSingleToken(token string, compressed bool, config TokenConfig) TokenRetrievalResult {
 	if isCorruptionMarker(token) {
 		err := fmt.Errorf("%s token contains corruption marker", config.Type)
@@ -323,15 +279,7 @@ func (cm *ChunkManager) processSingleToken(token string, compressed bool, config
 	return cm.validateToken(finalToken, config)
 }
 
-// validateToken performs comprehensive validation of a retrieved token.
-// It checks size, format, content, expiration, and security requirements
-// based on the token configuration.
-// Parameters:
-//   - token: The token to validate.
-//   - config: Token configuration specifying validation rules.
-//
-// Returns:
-//   - TokenRetrievalResult with the validated token or validation error.
+// validateToken checks size, format, content, expiry and freshness.
 func (cm *ChunkManager) validateToken(token string, config TokenConfig) TokenRetrievalResult {
 	if config.FallbackToOpaque && strings.Contains(token, ".") && !claimsJWT(token) {
 		config.AlwaysOpaque = true
@@ -364,8 +312,6 @@ func (cm *ChunkManager) validateToken(token string, config TokenConfig) TokenRet
 		return TokenRetrievalResult{Token: "", Error: freshnessErr}
 	}
 
-	// Determine if token is opaque or JWT based on format
-	// JWT tokens have exactly 2 dots (3 parts: header.payload.signature)
 	if cached {
 		return TokenRetrievalResult{Token: token, Error: nil}
 	}
@@ -373,21 +319,16 @@ func (cm *ChunkManager) validateToken(token string, config TokenConfig) TokenRet
 	isJWT := strings.Count(token, ".") == 2 && !config.AlwaysOpaque
 
 	if config.RequireJWTFormat && !config.AllowOpaqueTokens {
-		// Only accept JWT format tokens
 		if validationErr := cm.validateJWTFormat(token, config.Type); validationErr != nil {
 			return TokenRetrievalResult{Token: "", Error: validationErr}
 		}
 	} else if config.AllowOpaqueTokens {
-		// Accept both JWT and opaque tokens
 		if isJWT {
 			// Token looks like JWT, validate as JWT
 			if validationErr := cm.validateJWTFormat(token, config.Type); validationErr != nil {
-				// If JWT validation fails but opaque tokens are allowed,
-				// still return an error as the token claims to be JWT but is malformed
 				return TokenRetrievalResult{Token: "", Error: validationErr}
 			}
 		} else {
-			// Token is opaque, validate as opaque
 			if validationErr := cm.validateOpaqueToken(token, config.Type); validationErr != nil {
 				return TokenRetrievalResult{Token: "", Error: validationErr}
 			}
@@ -398,19 +339,8 @@ func (cm *ChunkManager) validateToken(token string, config TokenConfig) TokenRet
 	return TokenRetrievalResult{Token: token, Error: nil}
 }
 
-// processChunkedToken handles tokens stored across multiple chunks.
-// It validates chunk count, assembles chunks in order, checks for corruption,
-// and reconstructs the original token with integrity verification.
-// Parameters:
-//   - chunks: Map of chunk sessions indexed by chunk number.
-//   - config: Token configuration for validation and limits.
-//
-// Returns:
-//   - TokenRetrievalResult with the reassembled token or error.
-//
-// tokenTimes holds a token's parsed exp and iat claims. They are part of the
-// token content, so a content-cache entry keeps them to avoid re-parsing the
-// payload on every request. The checks that use them still run each time.
+// tokenTimes holds a token's parsed exp and iat, kept in the content cache to
+// avoid re-parsing. The checks on them run on every request.
 type tokenTimes struct {
 	exp, iat       *time.Time
 	expErr, iatErr error
@@ -467,21 +397,14 @@ func (cm *ChunkManager) processChunkedToken(chunks map[int]*sessions.Session, co
 		return TokenRetrievalResult{Token: "", Error: err}
 	}
 
-	// Verify the chunk count matches the total recorded when the token was
-	// written. Without this, silently losing the trailing chunk(s) (browser
-	// cookie eviction, dropped Set-Cookie, attacker dropping a cookie) would
-	// reassemble a truncated prefix with no error and trust it as the token.
-	// The write path stores token_total on every chunk; check it on chunk 0.
-	// Guard against a sparse set missing index 0 (the assembly loop below
-	// reports the missing chunk; don't nil-deref here) (R148).
+	// Compare with token_total (stored on every chunk, read from chunk 0): a lost
+	// trailing chunk would otherwise give a truncated token without error. A sparse
+	// set may lack index 0; the loop below reports it.
 	if first, has0 := chunks[0]; has0 && first != nil {
 		if total, ok := first.Values["token_total"].(int); ok {
 			if len(chunks) > total {
-				// Stale higher-index chunks left behind when a token was
-				// rewritten with fewer chunks (Set*Token writes 0..n-1 but does
-				// not clear cookies above n). token_total is the authoritative
-				// count; drop the excess rather than failing — which forced a
-				// re-auth and discarded the still-valid new token (R129).
+				// A shorter rewrite leaves higher chunks behind; token_total wins, so drop them
+				// instead of failing.
 				for i := range chunks {
 					if i >= total {
 						delete(chunks, i)
@@ -497,7 +420,6 @@ func (cm *ChunkManager) processChunkedToken(chunks map[int]*sessions.Session, co
 		}
 	}
 
-	// Sequential chunk validation and assembly
 	var tokenParts []string
 	totalSize := 0
 
@@ -546,16 +468,8 @@ func (cm *ChunkManager) processChunkedToken(chunks map[int]*sessions.Session, co
 
 	reassembledToken := strings.Join(tokenParts, "")
 
-	// Cross-chunk integrity: chunk 0 (and every chunk, on new writes)
-	// carries a SHA-256 of the assembled chunk string. Each chunk is
-	// already individually authenticated by its own securecookie MAC, so
-	// forgery is impossible; this binds the chunks to ONE another, so an
-	// authentic-but-mixed set (a stale chunk from an earlier session
-	// combined with chunks from the current one, when counts still match)
-	// is detected here instead of assembling a wrong token that would only
-	// surface as a downstream JWT-validation failure. Absent (old
-	// sessions written before this) → verification is skipped, keeping
-	// backward compatibility (R188).
+	// chunk_integrity, a SHA-256 of the assembled string, rejects a mix of authentic
+	// chunks from different sets. Sessions without it skip the check.
 	if first, has0 := chunks[0]; has0 && first != nil {
 		if want, ok := first.Values["chunk_integrity"].(string); ok && want != "" {
 			got := fmt.Sprintf("%x", sha256.Sum256([]byte(reassembledToken)))
@@ -581,15 +495,7 @@ func (cm *ChunkManager) processChunkedToken(chunks map[int]*sessions.Session, co
 	return cm.validateToken(reassembledToken, config)
 }
 
-// validateJWTFormat performs enhanced JWT format validation.
-// It checks the three-part structure, validates base64url encoding,
-// and ensures proper JWT format according to RFC 7519.
-// Parameters:
-//   - token: The JWT token to validate.
-//   - tokenType: The type of token for error messages.
-//
-// Returns:
-//   - An error if the JWT format is invalid, nil if valid.
+// validateJWTFormat checks for three base64url parts.
 func (cm *ChunkManager) validateJWTFormat(token string, tokenType string) error {
 	dotCount := strings.Count(token, ".")
 	if dotCount != 2 {
@@ -652,22 +558,13 @@ func (cm *ChunkManager) validateJWTFormat(token string, tokenType string) error 
 	return nil
 }
 
-// validateOpaqueToken performs validation for opaque (non-JWT) tokens.
-// It checks for spaces, control characters, and entropy to ensure
-// the token appears to be a legitimate opaque token.
-// Parameters:
-//   - token: The opaque token to validate.
-//   - tokenType: The type of token for error messages.
-//
-// Returns:
-//   - An error if the opaque token format is invalid, nil if valid.
+// validateOpaqueToken rejects an opaque token that is empty, shorter than 20
+// bytes, has spaces or control characters, or has too little entropy.
 func (cm *ChunkManager) validateOpaqueToken(token string, tokenType string) error {
-	// Check for empty token
 	if token == "" {
 		return fmt.Errorf("%s opaque token cannot be empty", tokenType)
 	}
 
-	// Check minimum length
 	if len(token) < 20 {
 		return fmt.Errorf("%s opaque token too short (length: %d, minimum: 20)", tokenType, len(token))
 	}
@@ -698,15 +595,7 @@ func (cm *ChunkManager) validateOpaqueToken(token string, tokenType string) erro
 	return nil
 }
 
-// validateTokenSize performs comprehensive token size validation.
-// It checks overall token size, individual JWT part sizes, and applies
-// different limits based on token type (JWT vs opaque).
-// Parameters:
-//   - token: The token to validate size constraints for.
-//   - config: Token configuration with size limits.
-//
-// Returns:
-//   - An error if size validation fails, nil if within limits.
+// validateTokenSize enforces config's limits on the token and its JWT parts.
 func (cm *ChunkManager) validateTokenSize(token string, config TokenConfig) error {
 	tokenLen := len(token)
 
@@ -756,15 +645,8 @@ func (cm *ChunkManager) validateTokenSize(token string, config TokenConfig) erro
 	return nil
 }
 
-// validateChunkingEfficiency warns about potential inefficiencies in token
-// storage strategies based on the token's length. It is advisory only: the
-// actual chunk budget is enforced at write time on the stored (compressed)
-// representation (session.go), and the read path size-bounds tokens via
-// validateTokenSize. It must NOT hard-reject on the read path, which sees
-// the *decompressed* token: a large access token legitimately stored
-// compressed (e.g. decompressing to > MaxChunks*MaxChunkSize bytes) would
-// otherwise be permanently rejected on every read, forcing re-auth while
-// the valid token sits in the browser (R104).
+// validateChunkingEfficiency only warns. It must not reject: it sees the
+// decompressed token, which may be far larger than the stored form.
 func (cm *ChunkManager) validateChunkingEfficiency(token string, config TokenConfig) {
 	tokenLen := len(token)
 
@@ -775,15 +657,7 @@ func (cm *ChunkManager) validateChunkingEfficiency(token string, config TokenCon
 	}
 }
 
-// validateTokenContent performs comprehensive token content validation.
-// It sanitizes the token for security issues and applies format-specific
-// validation for JWT or opaque tokens.
-// Parameters:
-//   - token: The token to validate content for.
-//   - config: Token configuration specifying content requirements.
-//
-// Returns:
-//   - An error if content validation fails, nil if content is acceptable.
+// validateTokenContent sanitizes the token and checks its JWT or opaque content.
 func (cm *ChunkManager) validateTokenContent(token string, config TokenConfig) error {
 	if err := cm.validateTokenSanitization(token, config); err != nil {
 		return err
@@ -804,15 +678,8 @@ func (cm *ChunkManager) validateTokenContent(token string, config TokenConfig) e
 	return nil
 }
 
-// validateTokenSanitization checks for basic security issues in token content.
-// It detects null bytes, line breaks, suspicious patterns, and other indicators
-// of potential security threats or data corruption.
-// Parameters:
-//   - token: The token to sanitize and check.
-//   - config: Token configuration for context.
-//
-// Returns:
-//   - An error if security issues are detected, nil if token appears safe.
+// validateTokenSanitization rejects null bytes, line breaks, control characters
+// and suspicious patterns.
 func (cm *ChunkManager) validateTokenSanitization(token string, config TokenConfig) error {
 	if strings.Contains(token, "\x00") {
 		err := fmt.Errorf("%s token contains null bytes", config.Type)
@@ -854,15 +721,7 @@ func (cm *ChunkManager) validateTokenSanitization(token string, config TokenConf
 	return nil
 }
 
-// validateJWTContent performs JWT-specific content validation.
-// It validates the header, payload, and signature parts of a JWT
-// for proper encoding and structure.
-// Parameters:
-//   - token: The JWT token to validate.
-//   - config: Token configuration for validation context.
-//
-// Returns:
-//   - An error if JWT content validation fails, nil if valid.
+// validateJWTContent checks header, payload and signature encoding.
 func (cm *ChunkManager) validateJWTContent(token string, config TokenConfig) error {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -885,15 +744,7 @@ func (cm *ChunkManager) validateJWTContent(token string, config TokenConfig) err
 	return nil
 }
 
-// validateJWTHeader validates JWT header content.
-// It checks that the header is properly base64url encoded
-// and not empty.
-// Parameters:
-//   - header: The JWT header part to validate.
-//   - config: Token configuration for error context.
-//
-// Returns:
-//   - An error if header validation fails, nil if valid.
+// validateJWTHeader checks a non-empty base64url header.
 func (cm *ChunkManager) validateJWTHeader(header string, config TokenConfig) error {
 	if len(header) == 0 {
 		err := fmt.Errorf("%s JWT header is empty", config.Type)
@@ -908,15 +759,7 @@ func (cm *ChunkManager) validateJWTHeader(header string, config TokenConfig) err
 	return nil
 }
 
-// validateJWTPayload validates JWT payload content.
-// It checks that the payload is properly base64url encoded
-// and contains data.
-// Parameters:
-//   - payload: The JWT payload part to validate.
-//   - config: Token configuration for error context.
-//
-// Returns:
-//   - An error if payload validation fails, nil if valid.
+// validateJWTPayload checks a non-empty base64url payload.
 func (cm *ChunkManager) validateJWTPayload(payload string, config TokenConfig) error {
 	if len(payload) == 0 {
 		err := fmt.Errorf("%s JWT payload is empty", config.Type)
@@ -931,15 +774,7 @@ func (cm *ChunkManager) validateJWTPayload(payload string, config TokenConfig) e
 	return nil
 }
 
-// validateJWTSignature validates JWT signature content.
-// It checks that the signature is properly base64url encoded
-// and present.
-// Parameters:
-//   - signature: The JWT signature part to validate.
-//   - config: Token configuration for error context.
-//
-// Returns:
-//   - An error if signature validation fails, nil if valid.
+// validateJWTSignature checks a non-empty base64url signature.
 func (cm *ChunkManager) validateJWTSignature(signature string, config TokenConfig) error {
 	if len(signature) == 0 {
 		err := fmt.Errorf("%s JWT signature is empty", config.Type)
@@ -954,15 +789,7 @@ func (cm *ChunkManager) validateJWTSignature(signature string, config TokenConfi
 	return nil
 }
 
-// validateOpaqueTokenContent validates opaque token content.
-// It analyzes character distribution, checks for legitimate prefixes,
-// and ensures the token appears to be a proper opaque token.
-// Parameters:
-//   - token: The opaque token to validate.
-//   - config: Token configuration for validation context.
-//
-// Returns:
-//   - An error if opaque token content is invalid, nil if acceptable.
+// validateOpaqueTokenContent checks character distribution and known prefixes.
 func (cm *ChunkManager) validateOpaqueTokenContent(token string, config TokenConfig) error {
 	if len(token) >= 10 {
 		alphabetic := 0
@@ -1011,15 +838,7 @@ func (cm *ChunkManager) validateOpaqueTokenContent(token string, config TokenCon
 	return nil
 }
 
-// detectRepeatedCharacters detects potential buffer overflow attempts.
-// It analyzes character repetition patterns and frequency distribution
-// to identify suspicious tokens that might be crafted for attacks.
-// Parameters:
-//   - token: The token to analyze for repeated characters.
-//   - config: Token configuration for error context.
-//
-// Returns:
-//   - An error if suspicious repetition patterns are detected, nil if normal.
+// detectRepeatedCharacters rejects suspicious repetition in a token.
 func (cm *ChunkManager) detectRepeatedCharacters(token string, config TokenConfig) error {
 	if len(token) < 10 {
 		return nil
@@ -1029,8 +848,7 @@ func (cm *ChunkManager) detectRepeatedCharacters(token string, config TokenConfi
 	currentRepeated := 1
 	var lastChar rune
 
-	// Index loops, not range: under yaegi, ranging over a string allocates
-	// O(n²) bytes, which dominated per-request cost for 1-2 KB tokens.
+	// Index loops, not range: under Yaegi ranging a string allocates O(n^2) bytes.
 	for i := 0; i < len(token); {
 		char, size := rune(token[i]), 1
 		if char >= utf8.RuneSelf {
@@ -1079,15 +897,8 @@ func (cm *ChunkManager) detectRepeatedCharacters(token string, config TokenConfi
 	return nil
 }
 
-// validateTokenExpiration validates token expiration during storage/retrieval.
-// It extracts and checks JWT expiration claims to ensure tokens are not expired
-// and detects tokens with suspicious expiration times.
-// Parameters:
-//   - times: The token's parsed claims (see tokenTimesOf).
-//   - config: Token configuration for error context.
-//
-// Returns:
-//   - An error if the token is expired or has invalid expiration, nil if valid.
+// validateTokenExpiration does not reject expired tokens (the caller applies the
+// grace period); it only logs, also for an exp more than 10 years ahead.
 //
 //nolint:unparam // error return kept for API consistency and future use
 func (cm *ChunkManager) validateTokenExpiration(times tokenTimes, config TokenConfig) error {
@@ -1102,13 +913,8 @@ func (cm *ChunkManager) validateTokenExpiration(times tokenTimes, config TokenCo
 	}
 
 	if expiration != nil && time.Now().After(*expiration) {
-		// Don't reject expired tokens during retrieval - they need to be checked for grace period
-		// The grace period logic is handled at a higher level
 		cm.logger.Debugf("%s token is expired (expired at: %v) - allowing retrieval for grace period check",
 			config.Type, expiration.Format(time.RFC3339))
-		// Don't return error here - let higher level decide what to do with expired tokens
-		// err := fmt.Errorf("%s token is expired (expired at: %v)", config.Type, expiration.Format(time.RFC3339))
-		// return err
 	}
 
 	if expiration != nil {
@@ -1122,16 +928,7 @@ func (cm *ChunkManager) validateTokenExpiration(times tokenTimes, config TokenCo
 	return nil
 }
 
-// extractJWTExpiration extracts the expiration time from a JWT token.
-// It decodes the payload and parses the 'exp' claim according to JWT standards.
-// Parameters:
-//   - token: The JWT token to extract expiration from.
-//
-// Returns:
-//   - The expiration time if present, nil if no 'exp' claim.
-//   - An error if JWT parsing fails.
-//
-// extractJWTClaim extracts a time claim from a JWT token
+// extractJWTClaim returns a numeric time claim of a JWT, or nil when absent.
 func (cm *ChunkManager) extractJWTClaim(token, claimName string) (*time.Time, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -1143,7 +940,6 @@ func (cm *ChunkManager) extractJWTClaim(token, claimName string) (*time.Time, er
 		return nil, fmt.Errorf("failed to decode JWT payload: %w", err)
 	}
 
-	// Parse the JSON payload using pooled decoder
 	var claims map[string]interface{}
 	pm := pool.Get()
 	decoder := pm.GetJSONDecoder(bytes.NewReader(payload))
@@ -1158,7 +954,6 @@ func (cm *ChunkManager) extractJWTClaim(token, claimName string) (*time.Time, er
 		return nil, nil
 	}
 
-	// Convert claim to time.Time
 	var claimTime time.Time
 	switch v := claimValue.(type) {
 	case float64:
@@ -1178,15 +973,8 @@ func (cm *ChunkManager) extractJWTExpiration(token string) (*time.Time, error) {
 	return cm.extractJWTClaim(token, "exp")
 }
 
-// validateTokenFreshness checks if token is fresh enough for storage.
-// It examines the 'iat' (issued at) claim to detect tokens issued too far
-// in the future or suspiciously old tokens that might indicate replay attacks.
-// Parameters:
-//   - times: The token's parsed claims (see tokenTimesOf).
-//   - config: Token configuration for error context.
-//
-// Returns:
-//   - An error if the token freshness is suspicious, nil if acceptable.
+// validateTokenFreshness rejects an iat more than 5 minutes in the future; an old
+// token (over 24h) is only logged.
 func (cm *ChunkManager) validateTokenFreshness(times tokenTimes, config TokenConfig) error {
 	if !times.jwt {
 		return nil
@@ -1217,30 +1005,19 @@ func (cm *ChunkManager) validateTokenFreshness(times tokenTimes, config TokenCon
 	return nil
 }
 
-// extractJWTIssuedAt extracts the issued at time from a JWT token.
-// It decodes the payload and parses the 'iat' claim to determine
-// when the token was originally issued.
-// Parameters:
-//   - token: The JWT token to extract issued time from.
-//
-// Returns:
-//   - The issued at time if present, nil if no 'iat' claim.
-//   - An error if JWT parsing fails.
+// extractJWTIssuedAt returns the iat claim, or nil when absent.
 func (cm *ChunkManager) extractJWTIssuedAt(token string) (*time.Time, error) {
 	return cm.extractJWTClaim(token, "iat")
 }
 
-// CleanupExpiredSessions removes expired sessions to prevent memory leaks.
-// This is called periodically to maintain memory efficiency and prevent unbounded growth.
-// It can be called with force=true to bypass time restrictions for testing.
+// CleanupExpiredSessions drops expired entries, at most hourly unless an entry
+// has expired or force is true.
 func (cm *ChunkManager) CleanupExpiredSessions(force ...bool) {
 	cm.mutex.Lock()
 	defer cm.mutex.Unlock()
 
-	// Check if we should bypass time restrictions
 	forceCleanup := len(force) > 0 && force[0]
 
-	// Check if we have expired sessions that need immediate attention
 	now := time.Now()
 	hasExpiredSessions := false
 	for _, entry := range cm.sessionMap {
@@ -1250,21 +1027,18 @@ func (cm *ChunkManager) CleanupExpiredSessions(force ...bool) {
 		}
 	}
 
-	// Only cleanup if enough time has passed, unless forced or we have expired sessions
 	if !forceCleanup && !hasExpiredSessions && time.Since(cm.lastCleanup) < time.Hour {
 		return
 	}
 
 	expiredKeys := make([]string, 0)
 
-	// Find expired sessions
 	for key, entry := range cm.sessionMap {
 		if now.After(entry.ExpiresAt) || now.Sub(entry.LastUsed) > cm.sessionTTL {
 			expiredKeys = append(expiredKeys, key)
 		}
 	}
 
-	// Remove expired sessions and track memory
 	totalBytesFreed := int64(0)
 	for _, key := range expiredKeys {
 		if entry, exists := cm.sessionMap[key]; exists {

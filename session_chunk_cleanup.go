@@ -32,7 +32,6 @@ func (m *SessionChunkManager) CleanupChunks(chunks map[int]*sessions.Session, w 
 	if w != nil {
 		for _, session := range chunks {
 			if session != nil && session.Options != nil {
-				// Set MaxAge to -1 to expire the cookie
 				session.Options.MaxAge = -1
 				_ = session.Save(nil, w) // Safe to ignore: best effort cleanup of expired chunk
 			}
