@@ -1,0 +1,5 @@
+base: main
+gates:
+  - "go vet ./..."
+  - "go test -count=1 ./..."
+gate_timeout: 30m
