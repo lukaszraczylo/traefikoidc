@@ -128,7 +128,7 @@ http:
             keyPrefix: "traefikoidc:prod:"
 
             # Cache Strategy
-            cacheMode: "hybrid"  # Fast local cache + shared Redis
+            cacheMode: "hybrid"  # Not supported yet: runs as "redis"
 
             # Connection Pooling
             poolSize: 20
@@ -161,8 +161,8 @@ http:
             tlsSkipVerify: false  # Verify certificates in production
             cacheMode: "redis"
 
-    # Example 4: Hybrid Mode (Best Performance + Consistency)
-    # Local cache for hot data, Redis for consistency across replicas
+    # Example 4: Hybrid mode (not supported yet, runs as "redis")
+    # The hybridL1* settings have no effect.
     oidc-hybrid:
       plugin:
         traefikoidc:
@@ -178,7 +178,7 @@ http:
             password: "REPLACE_WITH_YOUR_REDIS_PASSWORD"
             cacheMode: "hybrid"
 
-            # Hybrid mode L1 cache settings
+            # Unused while hybrid is unsupported
             hybridL1Size: 1000        # Number of items in local cache
             hybridL1MemoryMB: 20      # MB of memory for local cache
 
@@ -491,6 +491,6 @@ spec:
 #     cacheMode: "redis"
 
 # Cache Modes:
-#   - "memory": Local cache only (default, no Redis needed)
-#   - "redis": Redis only (consistent, shared across replicas)
-#   - "hybrid": Local L1 + Redis L2 (best performance + consistency)
+#   - "memory": Local cache only
+#   - "redis": Shared across replicas (default when Redis is enabled)
+#   - "hybrid": Not supported yet, runs as "redis"
