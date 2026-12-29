@@ -58,9 +58,8 @@ func (lt *LazyBackgroundTask) Stop() {
 	lt.started = false
 }
 
-// NewLazyCacheWithLogger creates a cache that doesn't start cleanup until first use.
-// This reduces memory overhead by avoiding unnecessary cleanup goroutines
-// for caches that may remain empty or be used infrequently.
+// NewLazyCacheWithLogger returns a UniversalCache adapter with a 10 minute
+// cleanup interval.
 func NewLazyCacheWithLogger(logger *Logger) CacheInterface {
 	if logger == nil {
 		logger = GetSingletonNoOpLogger()
@@ -73,8 +72,7 @@ func NewLazyCacheWithLogger(logger *Logger) CacheInterface {
 	return NewCacheAdapter(unifiedCache)
 }
 
-// NewLazyCache creates a cache with delayed cleanup initialization.
-// Uses the default no-op logger and defers cleanup task creation.
+// NewLazyCache is NewLazyCacheWithLogger with the no-op logger.
 func NewLazyCache() CacheInterface {
 	return NewLazyCacheWithLogger(nil)
 }

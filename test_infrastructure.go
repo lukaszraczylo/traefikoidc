@@ -78,7 +78,7 @@ func (g *GlobalTestCleanup) CleanupAll() {
 				case <-done:
 					// Task stopped successfully
 				case <-time.After(1 * time.Second):
-					// Task didn't stop in time - log warning but continue
+					// Task did not stop in time: give up on it.
 					runtime.GC() // Force GC to help clean up leaked resources
 				}
 			}(task)
@@ -121,8 +121,6 @@ func (g *GlobalTestCleanup) CleanupAll() {
 	// Reset global session counters to prevent overflow in memory calculations
 	ResetGlobalSessionCounters()
 
-	// Reset global session counters in chunking package as well
-	// Note: This calls the function in session/chunking package
 	resetChunkingGlobalSessionCounters()
 
 	// Give background tasks time to finish cleanup
@@ -650,9 +648,7 @@ func (r *TestSuiteRunner) RunTests(t *testing.T, tests []TableTestCase) {
 						}
 					}()
 				}
-
-				// Execute the actual test logic here
-				// This would be filled in by specific test implementations
+				// RunTests runs setup and teardown only: it does not execute a test body.
 			}()
 
 			select {
@@ -946,7 +942,7 @@ func (h *PerformanceTestHelper) GetPercentile(percentile float64) time.Duration 
 		return 0
 	}
 
-	// Simple percentile calculation (could be improved with sorting)
+	// Indexes the samples in insertion order, not sorted.
 	index := int(float64(len(h.samples)) * percentile / 100.0)
 	if index >= len(h.samples) {
 		index = len(h.samples) - 1
