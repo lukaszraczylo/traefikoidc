@@ -803,7 +803,6 @@ var safeClaimsFields = map[string]bool{
 	"updated_at":     true, // Last update time
 }
 
-
 // isValidSecureURL reports an absolute HTTPS URL, or HTTP to a loopback host.
 func isValidSecureURL(s string) bool {
 	u, err := url.Parse(s)
@@ -850,7 +849,7 @@ func isValidLogLevel(level string) bool {
 // Logger is a three-level logger.
 type Logger struct {
 	logError *log.Logger
-	logInfo *log.Logger
+	logInfo  *log.Logger
 	logDebug *log.Logger
 }
 
