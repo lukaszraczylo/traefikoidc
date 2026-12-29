@@ -29,8 +29,7 @@ const (
 	CacheTypeSession       CacheType = "session"
 	CacheTypeGeneral       CacheType = "general"
 
-	// maxCacheEntrySize defines the maximum size for a single cache entry (64 MiB)
-	// This prevents integer overflow when allocating memory for serialization
+	// maxCacheEntrySize bounds one entry, so serialization cannot overflow.
 	maxCacheEntrySize = 64 * 1024 * 1024
 )
 
@@ -52,17 +51,9 @@ type UniversalCacheConfig struct {
 	EnableCompression bool
 	SkipAutoCleanup   bool
 
-	// MonotonicMarkers marks a cache whose failed Set must never Delete a
-	// pre-existing backend entry for the same key, regardless of the error
-	// (FIX-04). Two different caches share this flag, and it does NOT mean
-	// their entries are never stale:
-	//   - blacklist: a revocation marker is idempotent, so an existing
-	//     entry is never stale.
-	//   - session invalidation: entries are Unix timestamps compared by
-	//     value, so an existing (older) backend entry CAN be stale next
-	//     to a newer logout whose Set failed. UniversalCache.Get guards
-	//     this by preferring the local value while the key is marked
-	//     backend-stale (see UniversalCache.staleBackend).
+	// MonotonicMarkers: a failed Set must never Delete the backend entry (blacklist,
+	// session invalidation). An invalidation timestamp kept this way can be stale; Get
+	// covers that through staleBackend.
 	MonotonicMarkers bool
 
 	// RetainUnexpired never evicts a live entry for capacity. A full cache
@@ -138,35 +129,15 @@ type UniversalCache struct {
 	ownsBackend bool
 	lastPurge   time.Time // guarded by mu
 
-	// staleBackend marks keys whose backend entry is known to be older than
-	// the local one: Set skipped the post-failure Delete for this key
-	// (a context deadline/timeout, or a MonotonicMarkers cache) so the
-	// backend still holds whatever it had before the failed write. Get
-	// prefers the local value over the backend value for a marked key while
-	// the local entry is still live AND the mark has not exceeded
-	// backendStaleMarkTTL (FIX-04; time-bounded per R4 cache review round 2
-	// — see backendStaleLocalValue). The map value is when the key was
-	// marked, so the bound can be enforced. Guarded by mu; cleared by
-	// removeItem/Clear and by the next successful backend Set for the key.
+	// staleBackend marks keys whose backend entry is older than the local one (the
+	// delete after a failed Set was skipped); the value is the mark time. Get prefers
+	// the local value while it lives and the mark is younger than
+	// backendStaleMarkTTL. Guarded by mu.
 	staleBackend map[string]time.Time
 
-	// legacyBlacklistMissMu and legacyBlacklistMissUntil bound
-	// checkLegacyBlacklistMarker's Redis cost (R4 cache review): a blacklist
-	// Get almost always misses, and every miss used to pay for a full
-	// legacy-namespace GET (plus PTTL when something happened to be cached
-	// there) with no memory of the last attempt. A miss (or a legacy hit
-	// that turned out to be a CacheTypeToken claims map, not the boolean
-	// marker) is remembered here per key until the deadline, so a repeat
-	// blacklist check for the SAME key inside that window skips the legacy
-	// lookup entirely. Only meaningful for CacheTypeBlacklist; empty and
-	// unused otherwise. Pruned opportunistically by cleanup(), and bounded
-	// at c.config.MaxSize by recordLegacyBlacklistMiss (R4 cache review
-	// round 2, major, universal_cache.go:1193): checkLegacyBlacklistMarker
-	// runs on the raw bearer token before signature verification, a
-	// caller-controlled input, and the 5-minute cleanup tick alone left this
-	// map unbounded between ticks. Keyed by a fixed-size sha256 digest of
-	// the lookup key, not the raw string, so an entry's size does not grow
-	// with token length.
+	// legacyBlacklistMissUntil remembers keys that missed the legacy namespace, to
+	// save a Redis GET per blacklist check. Keys are sha256 digests and the size is
+	// capped at MaxSize, as callers control them before signature verification.
 	legacyBlacklistMissMu    sync.Mutex
 	legacyBlacklistMissUntil map[[sha256.Size]byte]time.Time
 }
@@ -186,10 +157,8 @@ func NewUniversalCacheWithBackend(config UniversalCacheConfig, cacheBackend back
 
 // createUniversalCache is the internal constructor
 func createUniversalCache(config UniversalCacheConfig) *UniversalCache {
-	// Apply type-specific defaults first (including MaxSize)
 	applyTypeDefaults(&config)
 
-	// Set general defaults only if not already set by type defaults
 	if config.MaxSize <= 0 {
 		config.MaxSize = 1000
 	}
@@ -220,9 +189,7 @@ func createUniversalCache(config UniversalCacheConfig) *UniversalCache {
 		legacyBlacklistMissUntil: make(map[[sha256.Size]byte]time.Time),
 	}
 
-	// Start cleanup routine only if not skipped
-	// When cleanup is managed externally (e.g., by UniversalCacheManager),
-	// skip per-cache cleanup to reduce goroutine count
+	// UniversalCacheManager cleans up instead when SkipAutoCleanup is set.
 	if !config.SkipAutoCleanup {
 		cache.startCleanup()
 	}
@@ -260,7 +227,6 @@ func applyTypeDefaults(config *UniversalCacheConfig) {
 				},
 			}
 		}
-		// Only set defaults if not already specified
 		if config.MaxSize == 0 {
 			config.MaxSize = 100 // Fewer providers
 		}
@@ -292,7 +258,6 @@ func applyTypeDefaults(config *UniversalCacheConfig) {
 		}
 
 	default:
-		// General cache defaults already set
 	}
 }
 
@@ -308,51 +273,28 @@ func (c *UniversalCache) storeKey(key string) string {
 // Set stores a value in the cache
 func (c *UniversalCache) Set(key string, value interface{}, ttl time.Duration) error {
 	key = c.storeKey(key)
-	// Only use default TTL if ttl is exactly zero (not specified)
-	// Negative TTL means the item should expire in the past
+	// Only a zero ttl means the default; negative means already expired.
 	if ttl == 0 {
 		ttl = c.config.DefaultTTL
 	}
 
 	stored := false
 
-	// If we have a backend, use it for distributed caching
 	if c.backend != nil {
-		// Serialize the value
 		data, err := c.serialize(value)
 		if err != nil {
 			c.logger.Errorf("Failed to serialize value for key %s: %v", key, err)
 			return err
 		}
 
-		// Store in backend
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
 
 		if err := c.backend.Set(ctx, c.prefixKey(key), data, ttl); err != nil {
 			c.logger.Infof("Backend set error for key %s: %v", key, err)
-			// The backend still holds an OLDER entry for this key. If we
-			// leave it in place, a subsequent Get treats the backend as
-			// authoritative and (via updateLocalCache) overwrites the
-			// just-written local value with the stale one (R162). Evict the
-			// stale backend entry so Get falls through to the fresh local
-			// value instead of resurrecting the old one.
-			//
-			// Two cases must NOT evict (FIX-04):
-			//   - A context deadline/timeout error: the SET may have reached
-			//     Redis and applied after the client gave up waiting for the
-			//     reply. Deleting here would erase a write that actually
-			//     landed.
-			//   - MonotonicMarkers caches (blacklist, session invalidation):
-			//     deleting a pre-existing entry on any failed Set risks
-			//     erasing a marker another replica still needs.
-			//
-			// Either way, the backend entry the next Get sees for this key
-			// may be older than the local write just made (skipping the
-			// Delete does not make the old entry disappear, and for
-			// MonotonicMarkers it can be a genuinely older value, not only
-			// a survived write). Mark the key backend-stale so Get prefers
-			// the fresh local value instead of resurrecting the old one.
+			// Delete the older backend entry so Get does not restore it over this write.
+			// Exceptions: a timeout (the write may have landed) and MonotonicMarkers caches
+			// (another replica may need the marker). Either way mark the key backend-stale.
 			if !c.config.MonotonicMarkers && !isTimeoutOrDeadlineError(err) {
 				dctx, dcancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 				if _, derr := c.backend.Delete(dctx, c.prefixKey(key)); derr != nil {
@@ -400,12 +342,9 @@ func (c *UniversalCache) LostBefore() int64 {
 	return atomic.LoadInt64(&c.lostAt)
 }
 
-// SetLocal stores a value only in the in-memory LRU, bypassing any
-// distributed backend. Use for values that don't survive JSON round-tripping
-// — interfaces holding concrete crypto keys, *big.Int, or types whose
-// unexported fields yaegi exposes under an X prefix on Marshal. Each replica
-// caches independently; correctness must not depend on cross-replica
-// coherence for these keys.
+// SetLocal stores in memory only, for values that a JSON round trip breaks
+// (crypto keys, *big.Int, unexported fields that Yaegi exposes on Marshal). Each
+// replica caches on its own.
 func (c *UniversalCache) SetLocal(key string, value interface{}, ttl time.Duration) error {
 	key = c.storeKey(key)
 	if ttl == 0 {
@@ -414,8 +353,7 @@ func (c *UniversalCache) SetLocal(key string, value interface{}, ttl time.Durati
 	return c.setLocal(key, value, ttl)
 }
 
-// setLocal performs the in-memory portion of a write. ttl must already be
-// resolved against DefaultTTL by the caller.
+// setLocal writes in memory; ttl is already resolved.
 func (c *UniversalCache) setLocal(key string, value interface{}, ttl time.Duration) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -447,18 +385,12 @@ func (c *UniversalCache) hasRoomLocked(key string) bool {
 	return len(c.items) < c.config.MaxSize
 }
 
-// setLocalLocked performs the in-memory write. Caller must already hold
-// c.mu — extracted from setLocal so SetIfAbsent can run its presence check
-// and this insert inside a single critical section (FIX-17), rather than
-// setLocal re-acquiring c.mu itself.
+// setLocalLocked writes in memory; the caller holds c.mu, so SetIfAbsent can
+// check and insert atomically.
 func (c *UniversalCache) setLocalLocked(key string, value interface{}, ttl time.Duration) {
 	size := c.estimateSize(value)
 
-	// For an existing key the replace below frees the OLD value's size, so the
-	// memory cap should only be checked against the NET growth (new - old), not
-	// the full new size while currentMemory still holds the old size. Using the
-	// full size here over-triggers eviction and drops live entries that would
-	// have fit once the old value was released.
+	// Check the memory cap against the net growth, not the full new size.
 	growth := size
 	if existing, exists := c.items[key]; exists {
 		growth = size - existing.Size
@@ -468,27 +400,19 @@ func (c *UniversalCache) setLocalLocked(key string, value interface{}, ttl time.
 		return
 	}
 
-	// Check memory limits
 	if !c.config.RetainUnexpired && c.config.MaxMemoryBytes > 0 {
-		// Evict items if necessary to make room
 		for c.currentMemory+growth > c.config.MaxMemoryBytes && c.lruList.Len() > 0 {
 			c.evictOldest()
 		}
 	}
 
-	// Check size limits — only evict when inserting a NEW key. An in-place
-	// update of an existing key adds no net entry, so evicting would drop an
-	// unrelated live LRU entry and leave the cache one below capacity (cache
-	// thrashes under sustained traffic at MaxSize). Mirror of the shard
-	// backend fix (R139 F2).
+	// Evict only for a new key, or the cache thrashes one below capacity.
 	if _, present := c.items[key]; !present && !c.config.RetainUnexpired && c.lruList.Len() >= c.config.MaxSize {
 		c.evictOldest()
 	}
 
-	// Update or create item
 	now := time.Now()
 	if existing, exists := c.items[key]; exists {
-		// Update existing item
 		c.currentMemory -= existing.Size
 		c.lruList.Remove(existing.element)
 
@@ -498,11 +422,9 @@ func (c *UniversalCache) setLocalLocked(key string, value interface{}, ttl time.
 		existing.LastAccessed = now
 		existing.AccessCount++
 
-		// Move to front
 		existing.element = c.lruList.PushFront(key)
 		c.currentMemory += size
 	} else {
-		// Create new item
 		item := &CacheItem{
 			Key:          key,
 			Value:        value,
@@ -527,60 +449,21 @@ func (c *UniversalCache) setLocalLocked(key string, value interface{}, ttl time.
 	}
 }
 
-// backendSetNXer is the optional distributed check-and-set primitive a
-// CacheBackend can provide: RedisBackend implements it via Redis SET key
-// value NX PX <ttl-ms>, and resilience.CircuitBreakerBackend /
-// resilience.HealthCheckBackend forward to it when the backend they wrap
-// does (FIX-17 round-2). CacheBackend itself is not widened to require it —
-// every other implementer and test double would need a method only
-// SetIfAbsent needs — so SetIfAbsent reaches it through this type
-// assertion instead (FIX-17).
+// backendSetNXer is the optional atomic claim (Redis SET NX PX), forwarded by the
+// circuit breaker and health check wrappers. Asserted, not part of CacheBackend.
 type backendSetNXer interface {
 	SetNX(ctx context.Context, key string, value []byte, ttl time.Duration) (bool, error)
 }
 
-// errSetIfAbsentUnsupported is returned by SetIfAbsent when a distributed
-// backend is attached but does not (even transitively, through a wrapper)
-// implement backendSetNXer. Round-2 correction: this used to silently fall
-// back to setIfAbsentLocal instead, which is safe only when every caller
-// sharing the key is in this same process. For a distributed cache — the
-// whole point of attaching a backend — two replicas each taking the
-// local-only path both observe "absent" and both claim, exactly the
-// double-accept FIX-17 exists to close (this is what happened before
-// resilience.CircuitBreakerBackend/HealthCheckBackend gained a SetNX
-// passthrough). Erroring loudly instead lets a caller like
-// checkAndMarkLogoutJTIProcessed fall through to its own shared-backend
-// Get+Set fallback rather than get a false "claimed" from either replica.
-//
-// Compared with == only: no errors.As, no fmt.Errorf %w — an interpreted
-// value wrapped with %w loses its type under yaegi v0.16.1, and errors.As
-// with an interpreted target type panics there.
+// errSetIfAbsentUnsupported: the backend has no SetNX. Do not fall back to a
+// local claim, which lets two replicas both win; callers such as
+// checkAndMarkLogoutJTIProcessed fall back to Get and Set. Compare with ==: under
+// Yaegi errors.As panics and %w loses interpreted types.
 var errSetIfAbsentUnsupported = errors.New("cache backend does not support atomic SetIfAbsent")
 
-// SetIfAbsent atomically stores value under key only if key is not already
-// present, and reports whether THIS call performed the store. It replaces
-// the TOCTOU-prone pattern of a separate Get followed by a Set with one
-// atomic check-and-set (FIX-17, R36 correction).
-//
-// With no distributed backend attached, the check and the insert happen
-// inside a single c.mu critical section, so concurrent SetIfAbsent callers
-// racing the same key in this process can never both observe "absent".
-//
-// With a backend attached that implements the optional backendSetNXer
-// primitive (RedisBackend does, and so do the circuit-breaker/health-check
-// wrappers when the backend underneath does), that call is the sole source
-// of truth for "did this claim the key", so the check is atomic across
-// every replica sharing that backend too — closing the gap
-// backchannelLogoutJTIMu's process-local mutex could never cover. A
-// successful backend claim is then mirrored into the local cache as a
-// best-effort read-through; a failure to mirror it does not change the
-// (already-correct) return value.
-//
-// A backend that does not implement backendSetNXer at all returns
-// errSetIfAbsentUnsupported instead of falling back to the local-only path
-// (FIX-17 round-2): the local-only path is correct only within this
-// process, and silently taking it for an attached distributed backend lets
-// two replicas both observe "absent" and both claim.
+// SetIfAbsent stores value only if key is absent and reports whether this call
+// stored it. Without a backend it is atomic under c.mu; with one, the backend
+// SetNX decides for all replicas.
 func (c *UniversalCache) SetIfAbsent(key string, value interface{}, ttl time.Duration) (bool, error) {
 	key = c.storeKey(key)
 	if ttl == 0 {
@@ -599,10 +482,7 @@ func (c *UniversalCache) SetIfAbsent(key string, value interface{}, ttl time.Dur
 	return c.setIfAbsentLocal(key, value, ttl)
 }
 
-// setIfAbsentBackend claims key in the distributed backend first — the one
-// operation every replica shares — then mirrors a successful claim into the
-// local cache. The mirror is best-effort: if it fails, the backend claim
-// still stands and this call still correctly reports true.
+// setIfAbsentBackend claims in the backend, then mirrors locally (best effort).
 func (c *UniversalCache) setIfAbsentBackend(nx backendSetNXer, key string, value interface{}, ttl time.Duration) (bool, error) {
 	data, err := c.serialize(value)
 	if err != nil {
@@ -626,9 +506,7 @@ func (c *UniversalCache) setIfAbsentBackend(nx backendSetNXer, key string, value
 	return true, nil
 }
 
-// setIfAbsentLocal performs the presence check and the insert inside one
-// c.mu critical section, so no other Set/SetIfAbsent call on this cache can
-// interleave between them.
+// setIfAbsentLocal checks and inserts under one c.mu.
 func (c *UniversalCache) setIfAbsentLocal(key string, value interface{}, ttl time.Duration) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -648,7 +526,6 @@ func (c *UniversalCache) setIfAbsentLocal(key string, value interface{}, ttl tim
 func (c *UniversalCache) Get(key string) (interface{}, bool) {
 	given := key
 	key = c.storeKey(given)
-	// Try backend first if available (for distributed consistency)
 	if c.backend != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
@@ -656,60 +533,21 @@ func (c *UniversalCache) Get(key string) (interface{}, bool) {
 		data, ttl, exists, err := c.backend.Get(ctx, c.prefixKey(key))
 		if err != nil {
 			c.logger.Debugf("Backend get error for key %s: %v", key, err)
-			// Fall through to local cache
 		} else if exists {
-			// Deserialize the value
 			var value interface{}
 			if err := c.deserialize(data, &value); err != nil {
 				c.logger.Errorf("Failed to deserialize value for key %s: %v", key, err)
-				// Fall through to local cache
 			} else if localValue, stale := c.backendStaleLocalValue(key); stale && !(c.config.MonotonicMarkers && backendValueIsNewer(value, localValue)) {
-				// A prior Set skipped the Delete for this key (FIX-04) and
-				// the backend entry may be older than the local one — for a
-				// MonotonicMarkers cache (session invalidation) it can be a
-				// genuinely older, meaningfully different value, not only a
-				// survived write. Serve the fresher local value instead and
-				// do not let updateLocalCache overwrite it with the stale
-				// backend one.
-				//
-				// backendValueIsNewer guards the other direction (R4 cache
-				// review) for a MonotonicMarkers cache ONLY (R4 cache review
-				// round 2, minor, universal_cache.go:546): the mark only
-				// records "this replica's own write may not have landed",
-				// not "the backend can never be ahead". A DIFFERENT replica
-				// can write a genuinely newer value to the same key (e.g. a
-				// later cross-replica backchannel logout) while this key is
-				// still marked stale here. For a MonotonicMarkers cache,
-				// when both values decode to a comparable timestamp and the
-				// backend's is not older, trust it instead of pinning this
-				// replica's stale local one. Gated on MonotonicMarkers
-				// because a plain numeric cache has no such guarantee that
-				// "larger" means "newer" — trusting it there risks the exact
-				// clobber FIX-04 exists to prevent. Every other cache (and
-				// every value backendValueIsNewer cannot compare, e.g. the
-				// blacklist cache's bool markers or a string/map/struct
-				// value) instead recovers once the mark itself ages out —
-				// see backendStaleLocalValue's backendStaleMarkTTL bound.
+				// A Set skipped its Delete, so the backend may be older: serve the local value.
+				// For MonotonicMarkers only, a comparable backend timestamp that is not older
+				// wins, as another replica may have written it.
 				atomic.AddInt64(&c.hits, 1)
 				return localValue, true
 			} else {
 				atomic.AddInt64(&c.hits, 1)
-				// Re-populate local cache with the backend entry's REAL remaining
-				// TTL, not the federated DefaultTTL, so the in-memory copy
-				// cannot outlive the authoritative backend entry. Previously a
-				// short-TTL backend value (e.g. a 5-minute token) was cached
-				// locally for up to DefaultTTL (often 1h); if the backend then
-				// became unreachable, getLocal kept serving it well past its
-				// intended expiry.
-				//
-				// ttl==backends.NoExpiryTTL means the backend key genuinely has
-				// no expiry (Redis PTTL -1): federate DefaultTTL, same as
-				// before. Any other non-positive ttl means the backend key is
-				// expiring now or already gone (FIX-31) — serve this read, but
-				// do not repopulate the local copy: caching it for DefaultTTL
-				// would keep serving the value locally long after the backend
-				// expires it (R59), up to 25h for the session-invalidation
-				// cache.
+				// Copy locally with the backend's remaining TTL, so the copy never outlives the
+				// entry. NoExpiryTTL uses DefaultTTL; any other non-positive TTL means expiring:
+				// do not cache it.
 				switch {
 				case ttl == backends.NoExpiryTTL:
 					_ = c.updateLocalCache(key, value, c.config.DefaultTTL)
@@ -719,19 +557,9 @@ func (c *UniversalCache) Get(key string) (interface{}, bool) {
 				return value, true
 			}
 		} else if c.config.Type == CacheTypeBlacklist {
-			// R128 renamed the blacklist backend namespace from
-			// CacheTypeToken's "token:" prefix to CacheTypeBlacklist's
-			// "blacklist:" prefix with no migration. For one release, a
-			// miss on the new namespace also checks the legacy "token:"
-			// namespace so revocations written before the upgrade (TTL up
-			// to 24h, see token_manager.go blacklistDuration) keep denying
-			// already-issued tokens (FIX-16). This shim works in ONE
-			// direction only: an upgraded replica keeps honoring
-			// revocations a pre-upgrade replica wrote under "token:". A
-			// pre-upgrade replica has no knowledge of "blacklist:" and so
-			// does NOT see revocations an upgraded replica writes during
-			// the same rolling deploy. Writes stay on the new namespace
-			// only (see Set/prefixKey).
+			// One release of compatibility: revocations written under "token:" before the
+			// "blacklist:" namespace must keep denying. Older replicas do not see new ones
+			// during a rolling deploy.
 			if blacklisted, ok := c.checkLegacyBlacklistMarker(ctx, given); ok {
 				atomic.AddInt64(&c.hits, 1)
 				_ = c.updateLocalCache(key, blacklisted, c.config.DefaultTTL)
@@ -743,22 +571,15 @@ func (c *UniversalCache) Get(key string) (interface{}, bool) {
 	return c.getLocal(key)
 }
 
-// GetLocal retrieves a value only from the in-memory LRU, never querying the
-// distributed backend. Pair with SetLocal for values that aren't safe to
-// serialize (see SetLocal docstring).
+// GetLocal reads memory only; pair it with SetLocal.
 func (c *UniversalCache) GetLocal(key string) (interface{}, bool) {
 	return c.getLocal(c.storeKey(key))
 }
 
-// getLocal returns the in-memory entry for key honoring expiry, grace
-// periods, and the RLock fast path used by token/JWK/session/introspection/
-// blacklist caches.
+// getLocal returns the in-memory entry, honoring expiry and grace.
 func (c *UniversalCache) getLocal(key string) (interface{}, bool) {
-	// Fast read path for caches whose eviction is dominated by TTL rather than
-	// access-recency (token, JWK, session, introspection, blacklist). Holding
-	// only an RLock here lets all concurrent readers verify cached tokens in
-	// parallel — under yaegi the previous unconditional Lock serialized every
-	// JWT verify on a single mutex and pinned a CPU under load.
+	// TTL-evicted caches read under RLock: under Yaegi a Lock per verification
+	// serializes all requests.
 	switch c.config.Type {
 	case CacheTypeToken, CacheTypeJWK, CacheTypeSession, CacheTypeIntrospection, CacheTypeBlacklist:
 		c.mu.RLock()
@@ -775,14 +596,8 @@ func (c *UniversalCache) getLocal(key string) (interface{}, bool) {
 			return value, true
 		}
 		c.mu.RUnlock()
-		// Expired — return miss immediately. The periodic cleanup goroutine
-		// will evict the stale entry. NEVER fall through to the write-locked
-		// slow path for Token/JWK/Session caches: under Yaegi the write Lock
-		// at line 403 costs 10-100ms per acquisition, and Go's RWMutex
-		// writer-priority semantics block ALL new RLock callers while a Lock
-		// is pending. A single expired-token event turns every concurrent
-		// request from read-parallel into write-serialized — the exact
-		// convoy that produced the 737-goroutine pileup at 0x400275a608.
+		// Miss without the write lock: a pending writer blocks every reader, so expired
+		// tokens would serialize all requests. Cleanup removes the entry.
 		atomic.AddInt64(&c.misses, 1)
 		return nil, false
 	}
@@ -796,13 +611,10 @@ func (c *UniversalCache) getLocal(key string) (interface{}, bool) {
 		return nil, false
 	}
 
-	// Check expiration
 	now := time.Now()
 	if now.After(item.ExpiresAt) {
-		// For metadata cache, check if we should apply grace period
-		// Grace periods are only extended if explicitly marked or if this is a retry after failure
+		// Metadata grace applies only once activated.
 		if c.config.Type == CacheTypeMetadata && c.config.MetadataConfig != nil {
-			// Check if grace period has been explicitly activated (e.g., due to provider outage)
 			if gracePeriod, ok := item.Metadata["grace_period_active"].(bool); ok && gracePeriod {
 				if c.shouldExtendGracePeriod(item, now) {
 					newExpiry := c.calculateNewExpiry(item, now)
@@ -812,32 +624,26 @@ func (c *UniversalCache) getLocal(key string) (interface{}, bool) {
 					item.ExpiresAt = newExpiry
 					c.logger.Infof("UniversalCache[%s]: Extended grace period for key=%s until %v",
 						c.config.Type, key, newExpiry)
-					// Continue to return the cached value during grace period
 				} else {
-					// Grace period has expired completely
 					c.removeItem(key, item)
 					atomic.AddInt64(&c.misses, 1)
 					return nil, false
 				}
 			} else {
-				// No grace period active, remove expired item
 				c.removeItem(key, item)
 				atomic.AddInt64(&c.misses, 1)
 				return nil, false
 			}
 		} else {
-			// Non-metadata cache or no grace period config
 			c.removeItem(key, item)
 			atomic.AddInt64(&c.misses, 1)
 			return nil, false
 		}
 	}
 
-	// Update access time and count
 	item.LastAccessed = now
 	item.AccessCount++
 
-	// Move to front of LRU
 	c.lruList.MoveToFront(item.element)
 
 	atomic.AddInt64(&c.hits, 1)
@@ -847,14 +653,12 @@ func (c *UniversalCache) getLocal(key string) (interface{}, bool) {
 // Delete removes a key from the cache
 func (c *UniversalCache) Delete(key string) bool {
 	key = c.storeKey(key)
-	// Delete from backend if available
 	if c.backend != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
 
 		if _, err := c.backend.Delete(ctx, c.prefixKey(key)); err != nil {
 			c.logger.Debugf("Backend delete error for key %s: %v", key, err)
-			// Continue with local delete
 		}
 	}
 
@@ -872,14 +676,12 @@ func (c *UniversalCache) Delete(key string) bool {
 
 // Clear removes all items from the cache
 func (c *UniversalCache) Clear() {
-	// Clear backend if available
 	if c.backend != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 		defer cancel()
 
 		if err := c.backend.Clear(ctx); err != nil {
 			c.logger.Infof("Backend clear error: %v", err)
-			// Continue with local clear
 		}
 	}
 
@@ -938,7 +740,7 @@ func (c *UniversalCache) GetMetrics() map[string]interface{} {
 	}
 }
 
-// Cleanup manually triggers cleanup of expired items
+// Cleanup removes expired items.
 func (c *UniversalCache) Cleanup() {
 	c.cleanup()
 }
@@ -947,12 +749,10 @@ func (c *UniversalCache) Cleanup() {
 func (c *UniversalCache) Close() error {
 	c.cancel()
 
-	// Stop cleanup ticker
 	if c.cleanupTicker != nil {
 		c.cleanupTicker.Stop()
 	}
 
-	// Wait for cleanup routine to finish with timeout
 	done := make(chan struct{})
 	go func() {
 		c.wg.Wait()
@@ -961,17 +761,13 @@ func (c *UniversalCache) Close() error {
 
 	select {
 	case <-done:
-		// Cleanup routine finished normally
 	case <-time.After(2 * time.Second):
-		// Timeout waiting for cleanup routine
 		c.logger.Debug("UniversalCache[%s]: Timeout waiting for cleanup routine", c.config.Type)
 	}
 
-	// Drop local items only. A shared backend such as Redis holds other
-	// managers' and replicas' data, so closing must never delete it.
+	// Never clear a shared backend: other managers and replicas use it.
 	c.clearLocal()
 
-	// Close backend only if this cache owns it (not shared)
 	if c.backend != nil && c.ownsBackend {
 		if err := c.backend.Close(); err != nil {
 			c.logger.Infof("Failed to close cache backend: %v", err)
@@ -1006,12 +802,7 @@ func (c *UniversalCache) evictOldest() {
 		}
 		return
 	}
-	// Defensive forward-progress guard: the back node is dangling — its key is
-	// absent from c.items, or c.items[key] points at a newer node (a stale
-	// duplicate). Drop the node directly so an eviction loop
-	// (`for ... && c.lruList.Len() > 0`) is guaranteed to terminate and can
-	// never spin holding c.mu.Lock(). With the updateLocalCache replace-in-place
-	// fix this branch should be unreachable, but it makes the spin impossible.
+	// Dangling node: drop it directly so an eviction loop always terminates.
 	c.lruList.Remove(elem)
 	if c.currentSize > 0 {
 		c.currentSize--
@@ -1044,7 +835,6 @@ func (c *UniversalCache) SetMaxSize(newSize int) {
 	oldSize := c.config.MaxSize
 	c.config.MaxSize = newSize
 
-	// If the new size is smaller, evict items until we meet the new limit
 	if newSize < oldSize && !c.config.RetainUnexpired {
 		for c.lruList.Len() > newSize {
 			c.evictOldest()
@@ -1096,15 +886,12 @@ func (c *UniversalCache) cleanup() {
 
 	for key, item := range c.items {
 		if now.After(item.ExpiresAt) {
-			// Special handling for metadata cache grace periods
 			if c.config.Type == CacheTypeMetadata && c.config.MetadataConfig != nil {
-				// Only keep items that have active grace period and are still within limits
 				if gracePeriod, ok := item.Metadata["grace_period_active"].(bool); ok && gracePeriod {
 					if !c.shouldExtendGracePeriod(item, now) {
 						toRemove = append(toRemove, key)
 					}
 				} else {
-					// No grace period active, remove expired item
 					toRemove = append(toRemove, key)
 				}
 			} else {
@@ -1125,19 +912,16 @@ func (c *UniversalCache) cleanup() {
 	}
 }
 
-// estimateSize estimates the memory size of a value
+// estimateSize roughly estimates the size of value.
 func (c *UniversalCache) estimateSize(value interface{}) int64 {
-	// Basic size estimation - can be enhanced based on type
 	switch v := value.(type) {
 	case string:
 		return int64(len(v))
 	case []byte:
 		return int64(len(v))
 	case map[string]interface{}:
-		// Rough estimate for maps
 		return int64(len(v) * 100)
 	default:
-		// Default estimate
 		return 64
 	}
 }
@@ -1151,10 +935,8 @@ func (c *UniversalCache) shouldExtendGracePeriod(item *CacheItem, now time.Time)
 		return false
 	}
 
-	// Check if we're within the maximum grace period
 	maxGrace := c.config.MetadataConfig.MaxGracePeriod
 
-	// Check if this is a security-critical field
 	if fieldName, ok := item.Metadata["field"].(string); ok {
 		for _, critical := range c.config.MetadataConfig.SecurityCriticalFields {
 			if fieldName == critical {
@@ -1164,7 +946,6 @@ func (c *UniversalCache) shouldExtendGracePeriod(item *CacheItem, now time.Time)
 		}
 	}
 
-	// Measure from the first expiry: later extensions overwrite ExpiresAt.
 	origin := item.ExpiresAt
 	if o, ok := item.Metadata[graceOriginKey].(time.Time); ok {
 		origin = o
@@ -1179,7 +960,6 @@ func (c *UniversalCache) calculateNewExpiry(item *CacheItem, now time.Time) time
 		return now.Add(c.config.DefaultTTL)
 	}
 
-	// Progressive grace period based on access count
 	var gracePeriod time.Duration
 	switch {
 	case item.AccessCount < 5:
@@ -1190,7 +970,6 @@ func (c *UniversalCache) calculateNewExpiry(item *CacheItem, now time.Time) time
 		gracePeriod = c.config.MetadataConfig.MaxGracePeriod
 	}
 
-	// Apply security limits
 	if fieldName, ok := item.Metadata["field"].(string); ok {
 		for _, critical := range c.config.MetadataConfig.SecurityCriticalFields {
 			if fieldName == critical && gracePeriod > c.config.MetadataConfig.SecurityCriticalMaxGracePeriod {
@@ -1202,8 +981,6 @@ func (c *UniversalCache) calculateNewExpiry(item *CacheItem, now time.Time) time
 
 	return now.Add(gracePeriod)
 }
-
-// Type-specific helper methods
 
 // SetWithMetadata sets a value with additional metadata
 func (c *UniversalCache) SetWithMetadata(key string, value interface{}, ttl time.Duration, metadata map[string]interface{}) error {
@@ -1224,7 +1001,7 @@ func (c *UniversalCache) SetWithMetadata(key string, value interface{}, ttl time
 	return nil
 }
 
-// TokenCacheOperations provides token-specific operations
+// BlacklistToken marks token revoked for ttl.
 func (c *UniversalCache) BlacklistToken(token string, ttl time.Duration) error {
 	if c.config.Type != CacheTypeToken {
 		return fmt.Errorf("blacklist operation only available for token cache")
@@ -1258,8 +1035,6 @@ func (c *UniversalCache) IsTokenBlacklisted(token string) bool {
 	return false
 }
 
-// Getters for backward compatibility with tests
-
 // Mutex returns the cache mutex for backward compatibility
 func (c *UniversalCache) Mutex() *sync.RWMutex {
 	return &c.mu
@@ -1272,38 +1047,31 @@ func (c *UniversalCache) Strategy() CacheStrategy {
 
 // serialize converts a value to bytes for backend storage
 func (c *UniversalCache) serialize(value interface{}) ([]byte, error) {
-	// If value is already a byte slice (e.g., pre-marshaled JSON from metadata_cache),
-	// store it directly with a marker to prevent double-encoding.
-	// This fixes the issue where []byte was being JSON-marshaled, causing Base64 encoding.
+	// []byte is stored raw with a marker, not JSON-encoded to base64.
 	if bytes, ok := value.([]byte); ok {
-		// Validate size to prevent integer overflow
 		if len(bytes) > maxCacheEntrySize {
 			return nil, fmt.Errorf("cache entry size %d exceeds maximum allowed size %d", len(bytes), maxCacheEntrySize)
 		}
-		// Check for potential overflow when adding marker byte
 		if len(bytes) == maxCacheEntrySize {
 			return nil, fmt.Errorf("cache entry size would overflow when adding marker byte")
 		}
 
-		// Prepend marker byte 0x00 to indicate raw bytes (not JSON-encoded)
+		// Marker 0x00: raw bytes.
 		result := make([]byte, len(bytes)+1)
 		result[0] = 0x00
 		copy(result[1:], bytes)
 		return result, nil
 	}
 
-	// For all other types (maps, strings, etc.), use JSON encoding
-	// Prepend marker byte 0x01 to indicate JSON-encoded data
+	// Marker 0x01: JSON.
 	jsonData, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
 	}
 
-	// Validate size to prevent integer overflow
 	if len(jsonData) > maxCacheEntrySize {
 		return nil, fmt.Errorf("serialized cache entry size %d exceeds maximum allowed size %d", len(jsonData), maxCacheEntrySize)
 	}
-	// Check for potential overflow when adding marker byte
 	if len(jsonData) == maxCacheEntrySize {
 		return nil, fmt.Errorf("serialized cache entry size would overflow when adding marker byte")
 	}
@@ -1320,9 +1088,7 @@ func (c *UniversalCache) deserialize(data []byte, value interface{}) error {
 		return fmt.Errorf("cannot deserialize empty data")
 	}
 
-	// Check for type marker (added by serialize)
 	if data[0] == 0x00 {
-		// Raw bytes - strip marker and return as-is
 		rawBytes := data[1:]
 		if ptr, ok := value.(*interface{}); ok {
 			*ptr = rawBytes
@@ -1332,14 +1098,11 @@ func (c *UniversalCache) deserialize(data []byte, value interface{}) error {
 	}
 
 	if data[0] == 0x01 {
-		// JSON-encoded - strip marker and unmarshal
 		return json.Unmarshal(data[1:], value)
 	}
 
-	// Legacy data without marker (for backward compatibility)
-	// Try to unmarshal as JSON
+	// Unmarked legacy data: try JSON, else raw bytes.
 	if err := json.Unmarshal(data, value); err != nil {
-		// If unmarshal fails, treat as raw bytes
 		if ptr, ok := value.(*interface{}); ok {
 			*ptr = data
 			return nil
@@ -1354,48 +1117,24 @@ func (c *UniversalCache) prefixKey(key string) string {
 	return fmt.Sprintf("%s:%s", c.config.Type, key)
 }
 
-// legacyBlacklistPrefix is the backend key prefix blacklist entries were
-// written under before the R128 rename (CacheTypeToken's "token:" prefix;
-// see newBlacklistCacheConfig in universal_cache_singleton.go). Used only
-// by checkLegacyBlacklistMarker (FIX-16).
+// legacyBlacklistPrefix is the former namespace of blacklist entries.
 const legacyBlacklistPrefix = "token:"
 
-// legacyBlacklistMissCacheTTL bounds how long checkLegacyBlacklistMarker
-// remembers that a key missed the legacy namespace before it will ask Redis
-// about that same key again (R4 cache review). A blacklist Get almost
-// always misses — most tokens are never revoked — so without this bound
-// every single blacklist check paid for an extra Redis round trip, forever,
-// on the verify hot path. A legacy marker still present in Redis when the
-// window ends is honored on the next check; this only stops re-asking for
-// the SAME key more than once per window while nothing has changed.
+// legacyBlacklistMissCacheTTL: how long a legacy miss is remembered, to spare a
+// Redis round trip on the verification path.
 const legacyBlacklistMissCacheTTL = 30 * time.Second
 
-// legacyBlacklistTrueMarker is the exact byte encoding UniversalCache.
-// serialize(true) produces: marker byte 0x01 (JSON-encoded) followed by
-// json.Marshal(true). checkLegacyBlacklistMarker compares the raw legacy
-// value against this directly so it can reject the common case — a
-// CacheTypeToken claims map cached under the same raw token — without
-// JSON-decoding the whole map just to learn it isn't a bool (R4 cache
-// review: that decode ran on the verify hot path for every cached token).
+// legacyBlacklistTrueMarker is serialize(true). Comparing bytes avoids decoding
+// cached claims maps under the same key.
 var legacyBlacklistTrueMarker = []byte{0x01, 't', 'r', 'u', 'e'}
 
-// legacyBlacklistTrueMarkerNoTypeByte is legacyBlacklistTrueMarker with the
-// 0x01 type-marker byte stripped: the encoding serialize wrote before #117
-// (commit 775de2a, 2026-01-08; every tag up to and including v0.8.17) —
-// plain json.Marshal(true) with no type marker at all. deserialize's
-// "Legacy data without marker" fallback still accepts this encoding, so the
-// pre-byte-compare checkLegacyBlacklistMarker (which deserialized instead of
-// comparing bytes) honored these markers too. The byte compare must keep
-// doing so: a Redis-mode upgrade straight from v0.8.17 or earlier can still
-// have markers in this exact shape, live for up to the blacklist's TTL
-// after the upgrade (R4 cache review round 2, minor, universal_cache.go:1193).
+// The unmarked form written up to v0.8.17; keep honoring it after upgrades.
 var legacyBlacklistTrueMarkerNoTypeByte = legacyBlacklistTrueMarker[1:]
 
-// checkLegacyBlacklistMarker reads the revocation markers that earlier releases
-// name by the raw key: "blacklist:" and the older "token:". Only a stored
-// boolean true counts, because "token:" also held claims maps (FIX-16). A miss
-// is remembered, so a marker a previous-release replica writes during a rolling
-// upgrade can take legacyBlacklistMissCacheTTL to apply.
+// checkLegacyBlacklistMarker reads markers that older releases store under the
+// raw key, in "blacklist:" and "token:". Only boolean true counts, as "token:"
+// also holds claims. Misses are cached, so a marker from an older replica can take
+// legacyBlacklistMissCacheTTL to apply.
 func (c *UniversalCache) checkLegacyBlacklistMarker(ctx context.Context, key string) (bool, bool) {
 	if c.legacyBlacklistRecentlyMissed(key) {
 		return false, false
@@ -1412,8 +1151,7 @@ func (c *UniversalCache) checkLegacyBlacklistMarker(ctx context.Context, key str
 	return false, false
 }
 
-// bytesEqual reports whether a and b hold the same bytes. A small local
-// helper rather than importing "bytes" for one comparison.
+// bytesEqual avoids importing bytes.
 func bytesEqual(a, b []byte) bool {
 	if len(a) != len(b) {
 		return false
@@ -1426,11 +1164,8 @@ func bytesEqual(a, b []byte) bool {
 	return true
 }
 
-// legacyBlacklistMissDigest reduces a lookup key to a fixed-size digest for
-// legacyBlacklistMissUntil, so an entry's size does not grow with the raw
-// key's length — the lookup key is a raw bearer token, which can be up to
-// AccessTokenConfig.MaxLength (100 KiB), and is fully caller-controlled
-// (R4 cache review round 2, major, universal_cache.go:1193).
+// legacyBlacklistMissDigest keeps map entries small; the key is a caller-supplied
+// token.
 func legacyBlacklistMissDigest(key string) [sha256.Size]byte {
 	return sha256.Sum256([]byte(key))
 }
@@ -1444,22 +1179,8 @@ func (c *UniversalCache) legacyBlacklistRecentlyMissed(key string) bool {
 	return ok && time.Now().Before(until)
 }
 
-// recordLegacyBlacklistMiss remembers that key's legacy-namespace lookup
-// just missed (or found something other than the boolean marker), so the
-// next checkLegacyBlacklistMarker call for it skips Redis until the window
-// elapses.
-//
-// The map is capped at c.config.MaxSize (always >0, see createUniversalCache)
-// — the same cap already enforced on the blacklist's local LRU — because
-// checkLegacyBlacklistMarker runs on the raw bearer token before signature
-// verification, so a caller who can send unique tokens fully controls how
-// many distinct keys arrive here. When the map is at the cap, expired
-// entries are pruned inline first (cleanup()'s 5-minute tick alone is too
-// infrequent to bound this between ticks); if it is still full afterward,
-// the miss is simply not recorded. The only cost of not recording it is one
-// extra legacy lookup on the next check for this key — exactly what every
-// check paid before this bound existed (R4 cache review round 2, major,
-// universal_cache.go:1193).
+// recordLegacyBlacklistMiss remembers a miss. The map is capped at MaxSize
+// (callers control the keys before verification): prune, else do not record.
 func (c *UniversalCache) recordLegacyBlacklistMiss(key string) {
 	digest := legacyBlacklistMissDigest(key)
 	now := time.Now()
@@ -1482,11 +1203,7 @@ func (c *UniversalCache) recordLegacyBlacklistMiss(key string) {
 	c.legacyBlacklistMissUntil[digest] = now.Add(legacyBlacklistMissCacheTTL)
 }
 
-// pruneLegacyBlacklistMisses drops expired entries so
-// legacyBlacklistMissUntil does not grow without bound over the life of the
-// process. Called from cleanup(), which already runs on a timer for every
-// cache (including CacheTypeBlacklist, whose cleanup is externally managed
-// but still periodically invoked — see UniversalCacheManager).
+// pruneLegacyBlacklistMisses drops expired entries from cleanup.
 func (c *UniversalCache) pruneLegacyBlacklistMisses(now time.Time) {
 	c.legacyBlacklistMissMu.Lock()
 	defer c.legacyBlacklistMissMu.Unlock()
@@ -1497,11 +1214,7 @@ func (c *UniversalCache) pruneLegacyBlacklistMisses(now time.Time) {
 	}
 }
 
-// isTimeoutOrDeadlineError reports whether err indicates the backend
-// operation's outcome is unknown because the caller's context expired or a
-// network timeout fired, rather than the operation genuinely failing. In
-// that case the write may have reached the backend and applied after the
-// client gave up waiting for the reply (FIX-04).
+// isTimeoutOrDeadlineError: the outcome is unknown, the write may still land.
 func isTimeoutOrDeadlineError(err error) bool {
 	if err == nil {
 		return false
@@ -1516,51 +1229,26 @@ func isTimeoutOrDeadlineError(err error) bool {
 	return false
 }
 
-// backendStaleMarkTTL bounds how long a backend-stale mark (markBackendStale)
-// can pin the local value over the backend one (R4 cache review round 2).
-// FIX-04 assumed the backend value could only ever be OLDER than the local
-// one — true for a same-replica write that may have landed after a timeout
-// — and originally let the mark stand for as long as the local entry stayed
-// live (up to DefaultTTL, e.g. 25h for session invalidation, 100*365 days
-// for the DCR credentials cache). That let a mark pin a stale local value
-// over a genuinely NEWER value a different replica wrote, for any value type
-// backendValueIsNewer cannot compare (strings, maps, structs — the numeric
-// newer-wins comparison only ever applies to MonotonicMarkers caches; see
-// UniversalCache.Get). Bounding the mark keeps the original timeout-race
-// protection (500ms Set timeout plus generous margin for the write to land)
-// while guaranteeing a later cross-replica write is not ignored forever.
-// A package-level var, not a const, so tests can shrink it instead of
-// sleeping for the production value.
+// backendStaleMarkTTL bounds a stale mark, so a newer write of another replica is
+// not ignored forever. A var for tests.
 var backendStaleMarkTTL = 5 * time.Second
 
-// markBackendStale records that the backend entry for key may be older than
-// the local one, because Set just skipped the post-failure Delete for it
-// (FIX-04). Get consults this to avoid serving the stale backend value over
-// a live local entry, for up to backendStaleMarkTTL.
+// markBackendStale marks key after Set skipped its Delete.
 func (c *UniversalCache) markBackendStale(key string) {
 	c.mu.Lock()
 	c.staleBackend[key] = time.Now()
 	c.mu.Unlock()
 }
 
-// clearBackendStale removes the backend-stale mark for key, called after a
-// backend Set for it succeeds: the backend now holds the latest value, so
-// Get can trust it again.
+// clearBackendStale runs after a successful backend Set.
 func (c *UniversalCache) clearBackendStale(key string) {
 	c.mu.Lock()
 	delete(c.staleBackend, key)
 	c.mu.Unlock()
 }
 
-// backendStaleLocalValue returns the local value for key when the key is
-// marked backend-stale, the mark is still within backendStaleMarkTTL, AND
-// the local entry is still live. It reports found only in that case, so
-// callers fall through to the normal backend-value path once the local
-// entry expires OR the mark itself ages out — the latter is what lets a
-// later cross-replica write eventually win for a value type
-// backendValueIsNewer cannot compare (R4 cache review round 2). An
-// expired mark is deleted here so it does not have to be re-evaluated (or
-// pruned separately) on every subsequent Get for the same key.
+// backendStaleLocalValue returns the live local value while key is marked, and
+// drops an expired mark.
 func (c *UniversalCache) backendStaleLocalValue(key string) (interface{}, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1569,11 +1257,8 @@ func (c *UniversalCache) backendStaleLocalValue(key string) (interface{}, bool) 
 	if !stale {
 		return nil, false
 	}
-	// A MonotonicMarkers cache keeps its mark until the local entry expires:
-	// letting it age out would fall back to an OLDER backend marker and stop
-	// enforcing this replica's newer one (for example, a logout whose Redis
-	// write failed). Get's newer-wins compare still lets a newer marker that
-	// another replica wrote take over.
+	// A MonotonicMarkers mark lasts as long as the entry: aging it out would return to
+	// an older backend marker and drop a logout whose Redis write failed.
 	if !c.config.MonotonicMarkers && time.Since(markedAt) > backendStaleMarkTTL {
 		delete(c.staleBackend, key)
 		return nil, false
@@ -1585,20 +1270,8 @@ func (c *UniversalCache) backendStaleLocalValue(key string) (interface{}, bool) 
 	return item.Value, true
 }
 
-// backendValueIsNewer reports whether backendValue is not older than
-// localValue, for the narrow set of marker values a MonotonicMarkers cache
-// actually stores: Unix timestamps (session invalidation) written as the
-// native int64 locally and read back as float64 after a backend's JSON
-// round-trip. It returns false whenever either value does not decode to a
-// comparable number — including the blacklist cache's bool markers — so
-// Get's backend-stale branch keeps its original FIX-04 behavior (always
-// prefer local) for anything this comparison cannot make sense of.
-//
-// Callers MUST gate this on c.config.MonotonicMarkers (see Get) before
-// trusting the result: for a cache that is not MonotonicMarkers, a larger
-// number is not necessarily a newer write, so calling this at all (let
-// alone trusting a "newer" result) risks the exact clobber FIX-04 exists to
-// prevent (R4 cache review round 2, minor, universal_cache.go:546).
+// backendValueIsNewer reports a backend timestamp not older than the local one;
+// false for non-numbers. Only for MonotonicMarkers: elsewhere larger is not newer.
 func backendValueIsNewer(backendValue, localValue interface{}) bool {
 	backendNum, backendOK := comparableTimestamp(backendValue)
 	localNum, localOK := comparableTimestamp(localValue)
@@ -1608,10 +1281,7 @@ func backendValueIsNewer(backendValue, localValue interface{}) bool {
 	return backendNum >= localNum
 }
 
-// comparableTimestamp converts a cache marker value into an int64 for
-// backendValueIsNewer's comparison, regardless of which representation
-// produced it (a native Go int64 from a local write, or a float64/
-// json.Number from decoding backend JSON).
+// comparableTimestamp converts int64, float64 or json.Number to int64.
 func comparableTimestamp(v interface{}) (int64, bool) {
 	switch n := v.(type) {
 	case int64:
@@ -1637,14 +1307,12 @@ func (c *UniversalCache) updateLocalCache(key string, value interface{}, ttl tim
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// A full RetainUnexpired cache skips the copy; the backend still holds it.
+	// A full RetainUnexpired cache skips the copy.
 	if !c.hasRoomLocked(key) {
 		return nil
 	}
 
-	// Evict against NET growth for an existing key (the replace below frees the
-	// old size), so the memory cap isn't over-triggered and live entries aren't
-	// needlessly evicted. See setLocal.
+	// Net growth, as in setLocal.
 	growth := size
 	if existing, exists := c.items[key]; exists {
 		growth = size - existing.Size
@@ -1654,30 +1322,20 @@ func (c *UniversalCache) updateLocalCache(key string, value interface{}, ttl tim
 		return nil
 	}
 
-	// Check memory limits
 	if !c.config.RetainUnexpired && c.config.MaxMemoryBytes > 0 {
 		for c.currentMemory+growth > c.config.MaxMemoryBytes && c.lruList.Len() > 0 {
 			c.evictOldest()
 		}
 	}
 
-	// Check size limits — only evict when inserting a NEW key. An in-place
-	// update adds no net entry (the replace below frees the old size), so
-	// evicting would drop an unrelated live LRU entry and leave the cache
-	// one below capacity. See setLocal (R141).
+	// Evict only for a new key.
 	if _, present := c.items[key]; !present && !c.config.RetainUnexpired && c.lruList.Len() >= c.config.MaxSize {
 		c.evictOldest()
 	}
 
 	now := time.Now()
-	// Replace an existing entry in place: update the item and move its single
-	// list node to the front. Without this, a repeat populate of the same key
-	// (the per-request Get->backend-hit path) would PushFront a duplicate node
-	// and overwrite c.items[key], orphaning the previous node. Orphans inflate
-	// currentMemory/currentSize and, once eviction deletes the key, leave a
-	// Back() node whose key is absent from c.items — so evictOldest() spins
-	// while holding c.mu.Lock(): the 100%-CPU write-lock convoy seen in pprof.
-	// setLocal dedups the same way; evictOldest also guards any dangling node.
+	// Replace in place: a second list node for the key would orphan the first and
+	// make evictOldest spin under c.mu.
 	if existing, exists := c.items[key]; exists {
 		c.currentMemory -= existing.Size
 		c.lruList.Remove(existing.element)
