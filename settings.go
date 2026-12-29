@@ -15,21 +15,16 @@ import (
 	"time"
 )
 
-// TemplatedHeader represents a custom HTTP header with a templated value.
-// The value can contain template expressions that will be evaluated for each
-// authenticated request, such as {{.claims.email}} or {{.accessToken}}.
+// TemplatedHeader is a header whose value is a template evaluated per
+// authenticated request, such as {{.Claims.email}}.
 type TemplatedHeader struct {
-	// Name is the HTTP header name to set (e.g., "X-Forwarded-Email")
 	Name string `json:"name"`
 
-	// Value is the template string for the header value
-	// Example: "{{.claims.email}}", "Bearer {{.accessToken}}"
+	// Template, for example "Bearer {{.AccessToken}}".
 	Value string `json:"value"`
 }
 
-// Config holds the configuration for the OIDC middleware.
-// It provides all necessary settings to configure OpenID Connect authentication
-// with various providers like Auth0, Logto, or any standard OIDC provider.
+// Config holds the middleware configuration.
 type Config struct {
 	DynamicClientRegistration *DynamicClientRegistrationConfig `json:"dynamicClientRegistration,omitempty"`
 	Redis                     *RedisConfig                     `json:"redis,omitempty"`
@@ -51,9 +46,8 @@ type Config struct {
 	RoleClaimName             string                           `json:"roleClaimName,omitempty"`
 	CookieDomain              string                           `json:"cookieDomain"`
 	OIDCEndSessionURL         string                           `json:"oidcEndSessionURL"`
-	// IntrospectionURL overrides the RFC 7662 token introspection endpoint.
-	// Set it when the IdP omits introspection_endpoint from discovery. It
-	// takes precedence over the discovered value.
+	// IntrospectionURL overrides the RFC 7662 endpoint, for an IdP that omits it
+	// from discovery.
 	IntrospectionURL      string            `json:"introspectionURL"`
 	Scopes                []string          `json:"scopes"`
 	AllowedRolesAndGroups []string          `json:"allowedRolesAndGroups"`
@@ -61,49 +55,29 @@ type Config struct {
 	AllowedUserDomains    []string          `json:"allowedUserDomains"`
 	AllowedUsers          []string          `json:"allowedUsers"`
 	Headers               []TemplatedHeader `json:"headers"`
-	// AllowedClaims extends the built-in claims whitelist that header value
-	// templates may emit. Add the exact claim name (e.g. "employee_id") to allow
-	// {{.Claims.employee_id}} / {{get .Claims "employee_id"}}. Applies to both
-	// template validation and the runtime get helper. Built-in claims (email,
-	// groups, roles, realm_access, ...) need not be listed.
+	// AllowedClaims adds claim names, for example "employee_id", to the built-in
+	// whitelist of header templates (validation and the get helper).
 	AllowedClaims   []string          `json:"allowedClaims,omitempty"`
 	ExtraAuthParams map[string]string `json:"extraAuthParams,omitempty"`
-	// Resource declares an RFC 8707 resource indicator: an alternative to
-	// Audience for IdPs that support it. strictAudienceValidation applies
-	// the same way regardless of which of the two is set; only the request
-	// made to the IdP differs. Only a single resource is supported. See
-	// docs/RFC8707.md for exact request behavior, why multiple resources
-	// aren't, and current provider support. When Resource is set and
-	// Audience is unset, Audience defaults to Resource for access-token
-	// validation; this does not affect what is sent on the wire — see
-	// TraefikOidc.explicitAudience.
+	// Resource is an RFC 8707 resource indicator, an alternative to Audience (single
+	// value; see docs/RFC8707.md). Without Audience it also serves as the expected
+	// access token audience; see TraefikOidc.explicitAudience.
 	Resource                  string `json:"resource,omitempty"`
 	RefreshGracePeriodSeconds int    `json:"refreshGracePeriodSeconds"`
-	// MaxRefreshTokenAgeSeconds is a heuristic upper bound on the lifetime of
-	// a stored refresh token. Once the token has been in the session longer
-	// than this, requests treat it as expired up-front - returning 401 to
-	// AJAX callers and triggering full re-auth on navigations - instead of
-	// hammering the IdP with grants that will only fail with invalid_grant.
-	// IdPs do not expose RT TTL on the wire, so this is intentionally a
-	// conservative heuristic; tune to match your provider configuration.
-	// Default 21600 (6h). Set to 0 to disable the check.
+	// MaxRefreshTokenAgeSeconds treats a stored refresh token older than this as
+	// expired (401 for AJAX, re-login otherwise) instead of retrying grants that fail.
+	// IdPs expose no refresh token TTL. Default 21600; 0 disables.
 	MaxRefreshTokenAgeSeconds int `json:"maxRefreshTokenAgeSeconds"`
 	SessionMaxAge             int `json:"sessionMaxAge"`
 	RateLimit                 int `json:"rateLimit"`
-	// PerSourceLoginRateLimit throttles OIDC authentication events
-	// (authorization-code callback, login initiation and forced refreshes at
-	// the token-mediating endpoint) per client source IP,
-	// for external (non-internal) sources only. Internal / loopback /
-	// link-local sources (reverse proxies, in-cluster callers) are trusted
-	// and never throttled. Value = max auth events per minute per external
-	// source; 0 disables. See per_source_ratelimit.go (R185).
+	// PerSourceLoginRateLimit caps auth events (callback, login start, forced
+	// refresh at the TMB endpoint) per minute per external source IP; 0 disables.
+	// Internal, loopback and link-local sources are exempt.
 	PerSourceLoginRateLimit int `json:"perSourceLoginRateLimit,omitempty"`
-	// TrustedProxies lists the CIDRs or IPs of reverse proxies in front of
-	// Traefik. When set, the per-source login limiter, the bearer failure
-	// throttle and the front-channel logout quota take the client address
-	// from X-Forwarded-For (right to left, skipping trusted hops) for
-	// requests whose RemoteAddr is a trusted proxy, and they no longer
-	// exempt internal sources. Empty keeps RemoteAddr-only keying.
+	// TrustedProxies lists CIDRs or IPs of proxies before Traefik. Requests from them
+	// take the client address from X-Forwarded-For (right to left, skipping trusted
+	// hops) for the login limiter, bearer throttle and front-channel logout quota,
+	// which then exempt no internal source. Empty keys on RemoteAddr.
 	TrustedProxies            []string `json:"trustedProxies,omitempty"`
 	OverrideScopes            bool     `json:"overrideScopes"`
 	DisableReplayDetection    bool     `json:"disableReplayDetection,omitempty"`
@@ -113,28 +87,17 @@ type Config struct {
 	EnablePKCE                bool     `json:"enablePKCE"`
 	ForceHTTPS                bool     `json:"forceHTTPS"`
 	AllowPrivateIPAddresses   bool     `json:"allowPrivateIPAddresses,omitempty"`
-	// AllowUnauthenticatedPreflight restores the pre-FIX-02 CORS preflight
-	// bypass: when true, a genuine preflight (OPTIONS carrying both Origin
-	// and Access-Control-Request-Method) is forwarded to the backend without
-	// a session check, with its response body discarded
-	// (optionsPreflightWriter, middleware.go) so a forged preflight still
-	// cannot read a protected resource's body. Default false: the released
-	// behavior requires authentication for every OPTIONS request, preflight
-	// or not, like any other method. Enable only if your backend itself
-	// answers CORS preflights and must see them unauthenticated.
+	// AllowUnauthenticatedPreflight forwards a CORS preflight (OPTIONS with Origin
+	// and Access-Control-Request-Method) without a session check, discarding the
+	// response body. Default false: every OPTIONS request needs authentication.
 	AllowUnauthenticatedPreflight bool `json:"allowUnauthenticatedPreflight,omitempty"`
-	// StreamingRefresh refreshes an expired session on the SSE/WebSocket
-	// bypass and rejects the request when the IdP revokes the grant.
-	// Default false: the bypass trusts the session cookie until it expires.
+	// StreamingRefresh refreshes an expired session on the SSE/WebSocket bypass and
+	// rejects when the IdP revoked the grant. Default false.
 	StreamingRefresh bool `json:"streamingRefresh,omitempty"`
 	MinimalHeaders   bool `json:"minimalHeaders,omitempty"`
 	StripAuthCookies bool `json:"stripAuthCookies,omitempty"`
-	// CookiePath restricts session cookies to a specific path prefix instead of "/".
-	// When traefikoidc protects some but not all paths on a domain, set this to the
-	// middleware's path prefix (e.g. "/app-protegido") so the browser does not send
-	// the OIDC session cookies to unprotected paths — preventing "Request Header
-	// Or Cookie Too Large" (431) errors on those paths.
-	// Default "/" (all paths, current behavior).
+	// CookiePath limits session cookies to a path prefix, so unprotected paths do not
+	// receive them (431). Default "/".
 	CookiePath string `json:"cookiePath,omitempty"`
 	// HostOnlyCookies names the session cookies "__Host-..." and sends them
 	// without a Domain, so other hosts of the parent domain cannot set them.
@@ -145,114 +108,75 @@ type Config struct {
 	EnableFrontchannelLogout bool   `json:"enableFrontchannelLogout,omitempty"`
 	BackchannelLogoutURL     string `json:"backchannelLogoutURL,omitempty"`
 	FrontchannelLogoutURL    string `json:"frontchannelLogoutURL,omitempty"`
-	// TMBSessionURL is the path of the token-mediating backend endpoint
-	// (draft-ietf-oauth-browser-based-apps), authenticated by the session
-	// cookie: GET returns session information and the access token, POST
-	// forces a token refresh first. Setting it enables the endpoint; unset
-	// (default) leaves it off. See docs/TMB.md.
+	// TMBSessionURL enables the token-mediating endpoint
+	// (draft-ietf-oauth-browser-based-apps) at this path, authenticated by the
+	// session cookie: GET returns session data and the access token, POST refreshes
+	// first. See docs/TMB.md.
 	TMBSessionURL string `json:"tmbSessionURL,omitempty"`
-	// TMBClaims lists the ID-token claims the endpoint returns in `claims`.
-	// Default empty: nothing beyond user_identifier (userIdentifierClaim),
-	// groups and roles (groupClaimName, roleClaimName) and expires_at.
+	// TMBClaims adds ID token claims to the endpoint's `claims`.
 	TMBClaims []string `json:"tmbClaims,omitempty"`
-	// CACertPath is an optional filesystem path to a PEM-encoded CA bundle used
-	// to verify the OIDC provider's TLS certificate. Use this when the provider
-	// is signed by an internal/private CA that is not in the system trust store.
+	// CACertPath is a PEM CA bundle for a provider signed by a private CA.
 	CACertPath string `json:"caCertPath,omitempty"`
-	// CACertPEM is an optional inline PEM-encoded CA bundle, equivalent to
-	// CACertPath but supplied directly in the middleware configuration. Both
-	// may be set; certificates from both sources are combined.
+	// CACertPEM is an inline CA bundle; it combines with CACertPath.
 	CACertPEM string `json:"caCertPEM,omitempty"`
-	// InsecureSkipVerify disables TLS certificate verification for the OIDC
-	// provider. Intended ONLY for local development against self-signed
-	// providers. Enabling this in production is a security hole — prefer
-	// CACertPath/CACertPEM. Emits a loud warning at startup.
+	// InsecureSkipVerify disables TLS verification of the provider. Local
+	// development only; it logs a warning.
 	InsecureSkipVerify bool `json:"insecureSkipVerify,omitempty"`
 
-	// ClientAuthMethod selects the OAuth 2.0 client authentication method used
-	// at the token / revocation / introspection endpoints. Supported values:
+	// ClientAuthMethod authenticates the client at the token, revocation and
+	// introspection endpoints:
 	//
-	//   - "client_secret_post" (default, current behavior): clientSecret is
-	//     sent in the request body alongside client_id.
-	//   - "private_key_jwt" (RFC 7523 §2.2): the plugin signs a short-lived JWT
-	//     assertion with a configured private key and sends it as
-	//     client_assertion. Use this when your IdP enforces short-lived secrets
-	//     or mandates secretless client auth (Entra ID, Okta, Auth0, Keycloak).
-	//
-	// When set to "private_key_jwt", clientSecret may be left empty and one of
-	// clientAssertionPrivateKey / clientAssertionKeyPath must be configured.
+	//   - "client_secret_post" (default): clientSecret in the body.
+	//   - "private_key_jwt" (RFC 7523 §2.2): a signed JWT assertion; clientSecret may
+	//     be empty and clientAssertionPrivateKey or clientAssertionKeyPath is needed.
 	ClientAuthMethod string `json:"clientAuthMethod,omitempty"`
 
-	// ClientAssertionPrivateKey is an inline PEM-encoded private key used to
-	// sign client_assertion JWTs. Mutually exclusive with
-	// ClientAssertionKeyPath. Supports PKCS#8, PKCS#1 (RSA), and SEC1 (EC).
+	// ClientAssertionPrivateKey is an inline PEM key (PKCS#8, PKCS#1 or SEC1),
+	// exclusive with ClientAssertionKeyPath.
 	ClientAssertionPrivateKey string `json:"clientAssertionPrivateKey,omitempty"`
 
-	// ClientAssertionKeyPath is a filesystem path to a PEM-encoded private key,
-	// equivalent to ClientAssertionPrivateKey but loaded from disk.
+	// ClientAssertionKeyPath is the PEM key file.
 	ClientAssertionKeyPath string `json:"clientAssertionKeyPath,omitempty"`
 
-	// ClientAssertionKeyID is the JWK key id (kid) advertised in the JWS
-	// header. Required when using private_key_jwt so the IdP can locate the
-	// matching public key registered for the client.
+	// ClientAssertionKeyID is the JWS kid; private_key_jwt requires it.
 	ClientAssertionKeyID string `json:"clientAssertionKeyID,omitempty"`
 
-	// ClientAssertionAlg is the JWS signing algorithm. Defaults to RS256.
-	// Supported: RS256/384/512, PS256/384/512, ES256/384/512.
+	// ClientAssertionAlg: RS*, PS* or ES* (256/384/512). Default RS256.
 	ClientAssertionAlg string `json:"clientAssertionAlg,omitempty"`
 
 	// --- Bearer-token auth (opt-in M2M path) ---
 
-	// EnableBearerAuth turns on the Authorization: Bearer <jwt> auth path.
-	// Default false. When true, Audience MUST be set or startup fails. The
-	// bearer path is M2M-only: it accepts validated access-token JWTs, rejects
-	// ID tokens, and forwards principal headers downstream without creating a
-	// cookie session. See docs/BEARER_AUTH.md for the threat model.
+	// EnableBearerAuth accepts "Authorization: Bearer" access tokens (M2M): no ID
+	// tokens, no cookie session. It requires Audience or Resource. Default false; see
+	// docs/BEARER_AUTH.md.
 	EnableBearerAuth bool `json:"enableBearerAuth,omitempty"`
-	// BearerIdentifierClaim names the JWT claim used as the principal identifier
-	// on the bearer-token auth path. Default "sub". Decoupled from
-	// UserIdentifierClaim (which defaults to "email" and drives the cookie path)
-	// so M2M bearer flow never accidentally relies on an unverified email.
+	// BearerIdentifierClaim names the principal claim of bearer tokens. Default
+	// "sub", apart from UserIdentifierClaim so M2M never relies on an unverified email.
 	BearerIdentifierClaim string `json:"bearerIdentifierClaim,omitempty"`
-	// StripAuthorizationHeader removes the Authorization header from the
-	// forwarded request after successful bearer auth, so downstream services
-	// never see the raw token. Default true. Disable only when a downstream
-	// explicitly needs to re-validate the bearer.
+	// StripAuthorizationHeader removes the client's Authorization header before
+	// forwarding, on the session, bearer and bypass paths. Default true.
 	StripAuthorizationHeader bool `json:"stripAuthorizationHeader,omitempty"`
-	// BearerEmitWWWAuthenticate controls whether 401 responses on the bearer
-	// path include a WWW-Authenticate: Bearer error="invalid_token" hint per
-	// RFC 6750 §3. Default true. Disable to reduce reconnaissance signal.
+	// BearerEmitWWWAuthenticate adds WWW-Authenticate to bearer 401 responses
+	// (RFC 6750). Default true.
 	BearerEmitWWWAuthenticate bool `json:"bearerEmitWWWAuthenticate,omitempty"`
-	// BearerOverridesCookie controls precedence when both Authorization:
-	// Bearer and a session cookie are present. Default false: cookie wins
-	// (safer against browser/extension/proxy bearer injection). Set true for
-	// the bearer-wins convention used by AWS/GCP/Kubernetes API gateways.
+	// BearerOverridesCookie lets a bearer token win over a session cookie. Default
+	// false: cookie wins, against injected bearer headers.
 	BearerOverridesCookie bool `json:"bearerOverridesCookie,omitempty"`
-	// MaxTokenAgeSeconds caps how old (iat-based) a bearer token may be.
-	// Default 86400 (24h). Bounds clock-manipulation tokens with implausibly
-	// distant iat values.
+	// MaxTokenAgeSeconds caps the age of a bearer token by iat. Default 86400.
 	MaxTokenAgeSeconds int64 `json:"maxTokenAgeSeconds,omitempty"`
-	// MaxIdentifierLength bounds the post-sanitisation length of the bearer
-	// principal identifier (the value injected as X-Forwarded-User). Default
-	// 256.
+	// MaxIdentifierLength bounds the principal identifier in headers. Default 256.
 	MaxIdentifierLength int `json:"maxIdentifierLength,omitempty"`
-	// BearerFailureThreshold is the number of consecutive 401s from one
-	// source IP within BearerFailureWindowSeconds that trips the throttle.
-	// Default 20.
+	// BearerFailureThreshold 401s from one source within the window trigger the
+	// throttle. Default 20.
 	BearerFailureThreshold int `json:"bearerFailureThreshold,omitempty"`
-	// BearerFailureWindowSeconds is the rolling window (seconds) over which
-	// 401s are counted for throttling. Default 60.
+	// BearerFailureWindowSeconds is that window. Default 60.
 	BearerFailureWindowSeconds int `json:"bearerFailureWindowSeconds,omitempty"`
-	// BearerFailurePenaltySeconds is how long an IP is parked in the 429
-	// penalty box after BearerFailureThreshold is exceeded. Default 60.
+	// BearerFailurePenaltySeconds is the 429 penalty time. Default 60.
 	BearerFailurePenaltySeconds int `json:"bearerFailurePenaltySeconds,omitempty"`
 }
 
-// loadCACertPool assembles an x509.CertPool from CACertPath and CACertPEM.
-// Returns (nil, nil) when neither is configured — callers should fall back to
-// the system trust store. Returns a descriptive error if a PEM source is
-// configured but contains no parseable certificates, so misconfigurations
-// surface at startup rather than as unexplained TLS failures at runtime.
+// loadCACertPool returns the pool of CACertPath and CACertPEM, or (nil, nil) for
+// the system store. A source without certificates is an error.
 func (c *Config) loadCACertPool() (*x509.CertPool, error) {
 	if c.CACertPath == "" && c.CACertPEM == "" {
 		return nil, nil
@@ -275,9 +199,7 @@ func (c *Config) loadCACertPool() (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// RedisConfig configures Redis cache backend settings for distributed caching.
-// All fields support both JSON and YAML configuration for compatibility with Traefik's
-// dynamic configuration (labels, YAML files, etc.)
+// RedisConfig configures the Redis cache backend.
 type RedisConfig struct {
 	KeyPrefix               string `json:"keyPrefix" yaml:"keyPrefix"`
 	Address                 string `json:"address" yaml:"address"`
@@ -300,16 +222,14 @@ type RedisConfig struct {
 	EnableTLS               bool   `json:"enableTLS" yaml:"enableTLS"`
 }
 
-// DynamicClientRegistrationConfig configures OIDC Dynamic Client Registration (RFC 7591)
+// DynamicClientRegistrationConfig configures RFC 7591 registration.
 type DynamicClientRegistrationConfig struct {
 	ClientMetadata       *ClientRegistrationMetadata `json:"clientMetadata,omitempty"`
 	InitialAccessToken   string                      `json:"initialAccessToken,omitempty"`
 	RegistrationEndpoint string                      `json:"registrationEndpoint,omitempty"`
 	CredentialsFile      string                      `json:"credentialsFile,omitempty"`
-	// StorageBackend specifies where to store DCR credentials: "file", "redis", or "auto"
-	// - "file": Use file-based storage (default for backward compatibility)
-	// - "redis": Use Redis exclusively (fails if Redis unavailable)
-	// - "auto": Use Redis if available, fallback to file (default)
+	// StorageBackend of DCR credentials: "file", "redis" (fails without Redis) or
+	// "auto" (Redis, else file).
 	StorageBackend string `json:"storageBackend,omitempty"`
 	// RedisKeyPrefix is the prefix for Redis keys when using Redis storage (default: "dcr:creds:")
 	RedisKeyPrefix     string `json:"redisKeyPrefix,omitempty"`
@@ -317,7 +237,7 @@ type DynamicClientRegistrationConfig struct {
 	PersistCredentials bool   `json:"persistCredentials"`
 }
 
-// ClientRegistrationMetadata contains client metadata for dynamic registration (RFC 7591)
+// ClientRegistrationMetadata is the RFC 7591 client metadata.
 type ClientRegistrationMetadata struct {
 	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method,omitempty"`
 	TOSURI                  string   `json:"tos_uri,omitempty"`
@@ -338,7 +258,7 @@ type ClientRegistrationMetadata struct {
 	RequireAuthTime         bool     `json:"require_auth_time,omitempty"`
 }
 
-// SecurityHeadersConfig configures security headers for the plugin
+// SecurityHeadersConfig configures security headers.
 type SecurityHeadersConfig struct {
 	CustomHeaders                     map[string]string `json:"customHeaders,omitempty"`
 	PermissionsPolicy                 string            `json:"permissionsPolicy,omitempty"`
@@ -380,26 +300,8 @@ const (
 	MinSessionEncryptionKeyLength = 32
 )
 
-// CreateConfig creates a new Config with secure default values.
-// Default values are set for optional fields:
-//   - Scopes: ["openid", "profile", "email"]
-//   - LogLevel: "info"
-//   - LogoutURL: CallbackURL + "/logout"
-//   - RateLimit: 100 requests per second
-//   - PostLogoutRedirectURI: "/"
-//   - ForceHTTPS: true (for security)
-//   - EnablePKCE: false (PKCE is opt-in)
-//   - Redis: nil (disabled by default, can be configured via Traefik config or env vars)
-//
-// CreateConfig initializes a new Config struct with default values for optional fields.
-// It sets default scopes, log level, rate limit, enables ForceHTTPS, and sets the
-// default refresh grace period. Required fields like ProviderURL, ClientID, ClientSecret,
-// CallbackURL, and SessionEncryptionKey must be set explicitly after creation.
-// Redis configuration can be provided through Traefik's dynamic configuration or
-// as a fallback through environment variables.
-//
-// Returns:
-//   - A pointer to a new Config struct with default settings applied.
+// CreateConfig returns a Config with the defaults. ProviderURL, client
+// credentials, CallbackURL and SessionEncryptionKey must still be set.
 func CreateConfig() *Config {
 	c := &Config{
 		Scopes:                    []string{"openid", "profile", "email"},
@@ -413,8 +315,7 @@ func CreateConfig() *Config {
 		SecurityHeaders:           createDefaultSecurityConfig(),
 		Redis:                     nil, // Redis is disabled by default, configure via Traefik or env vars
 
-		// Bearer-auth defaults. EnableBearerAuth=false leaves the feature
-		// dormant; the rest are values that apply only when bearer is enabled.
+		// Bearer defaults; they apply only with EnableBearerAuth.
 		EnableBearerAuth:            false,
 		BearerIdentifierClaim:       "sub",
 		StripAuthorizationHeader:    true,
@@ -430,7 +331,7 @@ func CreateConfig() *Config {
 	return c
 }
 
-// createDefaultSecurityConfig creates a default security headers configuration
+// createDefaultSecurityConfig returns the default security headers.
 func createDefaultSecurityConfig() *SecurityHeadersConfig {
 	return &SecurityHeadersConfig{
 		Enabled: true,
@@ -460,22 +361,8 @@ func createDefaultSecurityConfig() *SecurityHeadersConfig {
 	}
 }
 
-// Validate checks the configuration settings for validity.
-// It ensures that required fields (ProviderURL, CallbackURL, ClientID, ClientSecret, SessionEncryptionKey)
-// are present and that URLs are well-formed (HTTPS where required). It also validates
-// the session key length, log level, rate limit, and refresh grace period.
-//
-// Returns:
-//   - nil if the configuration is valid.
-//   - An error describing the first validation failure encountered.
-//
-// ApplyEnvFallbacks applies environment variable values as fallbacks for
-// empty top-level OIDC config fields. Mirrors RedisConfig.ApplyEnvFallbacks:
-// the plugin dynamic configuration (Traefik) takes precedence, env vars only
-// fill empty fields. The example deployment documents OIDC_CLIENT_ID /
-// OIDC_CLIENT_SECRET / OIDC_PROVIDER_URL as optional fallbacks; previously
-// those vars were documented but never read, so an operator following the
-// docs got a silent no-op and then "providerURL is required" (R180).
+// ApplyEnvFallbacks fills empty OIDC client and provider fields from
+// environment variables; configuration wins.
 func (c *Config) ApplyEnvFallbacks() {
 	if c.ClientID == "" {
 		if v := os.Getenv("OIDC_CLIENT_ID"); v != "" {
@@ -495,16 +382,11 @@ func (c *Config) ApplyEnvFallbacks() {
 }
 
 func (c *Config) Validate() error {
-	// Apply OIDC env fallbacks BEFORE the required-field checks: an
-	// operator supplying these via env (the documented pattern) has empty
-	// fields at config load, so without this the "providerURL is
-	// required" / "clientID is required" guards would fire and reject a
-	// valid env-supplied configuration (R180).
+	// Apply env fallbacks before the required-field checks.
 	c.ApplyEnvFallbacks()
 	if _, err := parseTrustedProxies(c.TrustedProxies); err != nil {
 		return err
 	}
-	// Validate provider URL
 	if c.ProviderURL == "" {
 		return fmt.Errorf("providerURL is required")
 	}
@@ -512,28 +394,20 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("providerURL must be a valid HTTPS URL")
 	}
 
-	// Validate callback URL
 	if c.CallbackURL == "" {
 		return fmt.Errorf("callbackURL is required")
 	}
 	if !strings.HasPrefix(c.CallbackURL, "/") {
 		return fmt.Errorf("callbackURL must start with /")
 	}
-	// The callback is matched by exact request-path comparison
-	// (req.URL.Path == redirURLPath) and used verbatim as redirect_uri. A
-	// query string or fragment in the path config part never matches the
-	// request path and corrupts redirect_uri (buildFullURL), causing an
-	// endless re-auth loop. Reject it at config time.
+	// The callback path is compared with req.URL.Path and used in redirect_uri: a
+	// query or fragment never matches and loops the login.
 	if strings.ContainsAny(c.CallbackURL, "?#") {
 		return fmt.Errorf("callbackURL must not contain a query string or fragment")
 	}
 
-	// LogoutURL is matched by exact request-path comparison
-	// (logout.go handleLogout) and used to build the RP-initiated
-	// end-session URL. An empty value is allowed (defaults to
-	// CallbackURL + "/logout"), but a provided value must be a bare
-	// path: a query string or fragment, or a relative URI, silently
-	// breaks RP-initiated logout with no runtime error (R134).
+	// LogoutURL is compared with the request path too: a query, fragment or relative
+	// value silently breaks RP-initiated logout.
 	if c.LogoutURL != "" {
 		if !strings.HasPrefix(c.LogoutURL, "/") {
 			return fmt.Errorf("logoutURL must start with /")
@@ -549,9 +423,7 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// The token-mediating endpoint path is matched by exact request-path
-	// comparison, so it must be a bare absolute path and must not shadow
-	// another endpoint of this middleware.
+	// The TMB path is matched exactly and must not shadow another endpoint.
 	if c.TMBSessionURL != "" {
 		if !strings.HasPrefix(c.TMBSessionURL, "/") {
 			return fmt.Errorf("tmbSessionURL must start with /")
@@ -559,10 +431,8 @@ func (c *Config) Validate() error {
 		if strings.ContainsAny(c.TMBSessionURL, "?#\\") || strings.HasPrefix(c.TMBSessionURL, "//") {
 			return fmt.Errorf("tmbSessionURL must be a plain absolute path: no query string, fragment, backslash or leading //")
 		}
-		// The logout, back-channel and front-channel handlers run before the
-		// TMB endpoint, so a path they own would silently never reach it.
-		// Compare against the effective logout path (its default derives
-		// from callbackURL) and the normalized channel paths.
+		// Logout handlers run before TMB, so a shared path would never reach it. Compare
+		// the effective logout path and normalized channel paths.
 		logoutPath := c.LogoutURL
 		if logoutPath == "" {
 			logoutPath = c.CallbackURL + "/logout"
@@ -579,11 +449,7 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// Validate client credentials. With Dynamic Client Registration (RFC 7591)
-	// enabled, clientID (and typically clientSecret) are not known at
-	// construction time — the provider provisions them at registration. Skip
-	// these checks in that case; the providerURL / callbackURL / session-key
-	// checks above and below still run.
+	// With DCR the client credentials do not exist yet, so skip these checks.
 	dcrEnabled := c.DynamicClientRegistration != nil && c.DynamicClientRegistration.Enabled
 	if !(dcrEnabled && c.ClientID == "") {
 		if c.ClientID == "" {
@@ -616,20 +482,12 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// The token-introspection path always authenticates with client_secret_basic
-	// (token_introspection.go SetBasicAuth), regardless of clientAuthMethod.
-	// Reject the validated-but-broken config where introspection is enabled but
-	// no client secret is supplied (e.g. private_key_jwt with no secret), which
-	// would otherwise send empty Basic credentials and fail every introspection.
-	// allowOpaqueTokens also routes opaque tokens through the same
-	// client_secret_basic introspection, so it must be covered too (R117).
-	// Under DCR the secret is provisioned at runtime (main.go), so like the
-	// clientID check above it is skipped when DCR is enabled (R135).
+	// Introspection always uses client_secret_basic, so requireTokenIntrospection and
+	// allowOpaqueTokens need a secret, unless DCR provides it later.
 	if (c.RequireTokenIntrospection || c.AllowOpaqueTokens) && c.ClientSecret == "" && !(dcrEnabled && c.ClientID == "") {
 		return fmt.Errorf("clientSecret is required when requireTokenIntrospection or allowOpaqueTokens is enabled (opaque-token introspection authenticates via client_secret_basic)")
 	}
 
-	// Validate session encryption key
 	if c.SessionEncryptionKey == "" {
 		return fmt.Errorf("sessionEncryptionKey is required")
 	}
@@ -637,12 +495,10 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("sessionEncryptionKey must be at least %d characters long", MinSessionEncryptionKeyLength)
 	}
 
-	// Validate log level
 	if c.LogLevel != "" && !isValidLogLevel(c.LogLevel) {
 		return fmt.Errorf("logLevel must be one of: debug, info, error")
 	}
 
-	// Validate excluded URLs
 	for _, url := range c.ExcludedURLs {
 		if !strings.HasPrefix(url, "/") {
 			return fmt.Errorf("excluded URL must start with /: %s", url)
@@ -655,75 +511,54 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// Validate revocation URL if set
 	if c.RevocationURL != "" && !isValidSecureURL(c.RevocationURL) {
 		return fmt.Errorf("revocationURL must be a valid HTTPS URL")
 	}
 
-	// Validate end session URL if set
 	if c.OIDCEndSessionURL != "" && !isValidSecureURL(c.OIDCEndSessionURL) {
 		return fmt.Errorf("oidcEndSessionURL must be a valid HTTPS URL")
 	}
-	// Validate introspection URL if set
 	if c.IntrospectionURL != "" && !isValidSecureURL(c.IntrospectionURL) {
 		return fmt.Errorf("introspectionURL must be a valid HTTPS URL")
 	}
 
-	// Validate post-logout redirect URI if set
 	if c.PostLogoutRedirectURI != "" && c.PostLogoutRedirectURI != "/" {
 		if !isValidSecureURL(c.PostLogoutRedirectURI) && !strings.HasPrefix(c.PostLogoutRedirectURI, "/") {
 			return fmt.Errorf("postLogoutRedirectURI must be either a valid HTTPS URL or start with /")
 		}
 	}
 
-	// Validate rate limit
 	if c.RateLimit < MinRateLimit {
 		return fmt.Errorf("rateLimit must be at least %d", MinRateLimit)
 	}
 
-	// Validate refresh grace period
 	if c.RefreshGracePeriodSeconds < 0 {
 		return fmt.Errorf("refreshGracePeriodSeconds cannot be negative")
 	}
-	// Upper bound (mirroring the SessionMaxAge guard below): this seconds
-	// value is converted to time.Duration at startup
-	// (time.Duration(x) * time.Second). Values above ~9.22e9 seconds
-	// (~292 years) overflow int64 nanoseconds and wrap negative, pulling
-	// the refresh threshold into the past and forcing perpetual refresh /
-	// re-auth. Reject at startup rather than fail at runtime.
+	// Seconds become time.Duration; a huge value wraps negative and forces perpetual
+	// refresh.
 	if int64(c.RefreshGracePeriodSeconds) > math.MaxInt64/int64(time.Second) {
 		return fmt.Errorf("refreshGracePeriodSeconds is too large; must be at most %d seconds", math.MaxInt64/int64(time.Second))
 	}
 
-	// Validate refresh-token max-age heuristic
 	if c.MaxRefreshTokenAgeSeconds < 0 {
 		return fmt.Errorf("maxRefreshTokenAgeSeconds cannot be negative")
 	}
-	// Upper bound (same overflow class): a wrapped-negative max-age makes
-	// every session with an issued_at look refresh-token-expired (mass
-	// re-auth). Reject at startup.
+	// A wrapped negative value would expire every refresh token.
 	if int64(c.MaxRefreshTokenAgeSeconds) > math.MaxInt64/int64(time.Second) {
 		return fmt.Errorf("maxRefreshTokenAgeSeconds is too large; must be at most %d seconds", math.MaxInt64/int64(time.Second))
 	}
 
-	// Validate session max age. A negative value would make every session
-	// "older than maxAge" immediately (time-since-createdAt > negative),
-	// permanently locking users out.
+	// A negative maxAge would expire every session at once.
 	if c.SessionMaxAge < 0 {
 		return fmt.Errorf("sessionMaxAge cannot be negative")
 	}
-	// Upper bound: sessionMaxAge is converted to a time.Duration as
-	// SessionMaxAge * time.Second (main.go). Values above ~9.22e9 seconds
-	// (~292 years) overflow int64 nanoseconds and wrap negative, which the
-	// growth comparison would then treat as "always expired": an instant
-	// mass lockout. Reject at startup rather than fail at runtime.
+	// Overflow of SessionMaxAge * time.Second would expire every session at once.
 	if int64(c.SessionMaxAge) > math.MaxInt64/int64(time.Second) {
 		return fmt.Errorf("sessionMaxAge is too large; must be at most %d seconds", math.MaxInt64/int64(time.Second))
 	}
 
-	// Bearer durations are int64 seconds * time.Second at startup (main.go); an
-	// unbounded value wraps negative or to zero and disables the age check
-	// and failure throttle.
+	// An overflowing bearer duration would disable the age check and throttle.
 	for name, v := range map[string]int64{
 		"maxTokenAgeSeconds":          c.MaxTokenAgeSeconds,
 		"bearerFailureWindowSeconds":  int64(c.BearerFailureWindowSeconds),
@@ -741,31 +576,25 @@ func (c *Config) Validate() error {
 
 	// Validate audience if specified
 	if c.Audience != "" {
-		// Validate audience format - should be a valid identifier or URL
 		if len(c.Audience) > 256 {
 			return fmt.Errorf("audience must not exceed 256 characters")
 		}
 
-		// If audience looks like a URL, validate it's HTTPS
 		if strings.HasPrefix(c.Audience, "http://") {
 			return fmt.Errorf("audience URL must use HTTPS, not HTTP")
 		}
 
-		// Prevent wildcard audiences which could weaken security
 		if strings.Contains(c.Audience, "*") {
 			return fmt.Errorf("audience must not contain wildcards")
 		}
 
-		// Validate that audience doesn't contain obvious injection patterns
 		if strings.ContainsAny(c.Audience, "\n\r\t\x00") {
 			return fmt.Errorf("audience contains invalid characters")
 		}
 	}
 
-	// EnableBearerAuth requires an explicit Audience or Resource: it cannot default to
-	// clientID (that path accepts ID tokens, a spoofing vector for the
-	// bearer M2M path). Enforced here in Validate so a standalone call
-	// fails closed, matching the NewWithContext constructor check (R134).
+	// Bearer auth must not default the audience to clientID, which would accept ID
+	// tokens. NewWithContext checks too.
 	if c.EnableBearerAuth && c.Audience == "" && c.Resource == "" {
 		return fmt.Errorf("EnableBearerAuth=true requires Audience or Resource to be set explicitly (cannot default to clientID — that path accepts ID tokens)")
 	}
@@ -793,8 +622,8 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("resource %q must be an absolute URI", resource)
 		}
 
-		// Enforce HTTPS (loopback HTTP permitted) for http/https resources;
-		// other absolute schemes (e.g. urn:) are accepted as-is.
+		// HTTPS required for http(s) resources (loopback HTTP allowed); other schemes
+		// pass.
 		if u.Scheme == "http" || u.Scheme == "https" {
 			if !isValidSecureURL(resource) {
 				return fmt.Errorf("resource %q must be a valid HTTPS URL", resource)
@@ -804,13 +633,8 @@ func (c *Config) Validate() error {
 
 	// Validate Redis configuration if provided
 	if c.Redis != nil {
-		// Apply env fallbacks + defaults BEFORE validation: an operator
-		// enabling Redis via REDIS_ENABLED (the documented pattern) has
-		// Enabled==false at config load, so without this the guards
-		// within RedisConfig.Validate (address required, no negative
-		// fields) would be skipped, and the backend would then be built
-		// with an empty address and silently degrade to memory-only at
-		// runtime (R123).
+		// Apply env fallbacks and defaults before validating: Redis enabled by env has
+		// Enabled false until then, and would otherwise degrade to memory silently.
 		c.Redis.ApplyEnvFallbacks()
 		c.Redis.ApplyDefaults()
 		if c.Redis.Enabled {
@@ -820,26 +644,19 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// Validate HSTS max-age when HSTS is enabled. RFC 6797 s.6.1: a
-	// max-age of 0 directs the UA to REMOVE the host's HSTS policy,
-	// silently disabling the operator's intended protection; negative is
-	// invalid. The header emitter (GetSecurityHeadersApplier) uses the
-	// configured value verbatim, so a non-positive value must be
-	// rejected here rather than emitted as max-age=0 (R123).
+	// A max-age of 0 makes browsers remove HSTS (RFC 6797 §6.1), and the value is
+	// emitted as is.
 	if c.SecurityHeaders != nil && c.SecurityHeaders.StrictTransportSecurity && c.SecurityHeaders.StrictTransportSecurityMaxAge <= 0 {
 		return fmt.Errorf("strictTransportSecurityMaxAge must be positive when strictTransportSecurity is enabled")
 	}
 
-	// Validate headers configuration for template security. Header templates may
-	// emit the built-in claims plus any operator-configured AllowedClaims.
+	// Header templates may use the built-in claims and AllowedClaims.
 	allowedClaims := claimsWhitelist(c.AllowedClaims)
 	for _, header := range c.Headers {
 		if header.Name == "" {
 			return fmt.Errorf("header name cannot be empty")
 		}
-		// An HTTP field-name must be an RFC 7230 token; anything else
-		// (space, tab, ':', controls) would be written verbatim by Go's
-		// server into every response line, corrupting it (R148).
+		// A header name must be an RFC 7230 token, or it corrupts the response.
 		if strings.ContainsAny(header.Name, " \t:()<>@,;\\\"/[]?={}") || strings.ContainsAny(header.Name, "\r\n\x00") {
 			return fmt.Errorf("header name %q contains characters invalid in an HTTP field name", header.Name)
 		}
@@ -852,17 +669,13 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("header value '%s' has unbalanced template delimiters (need both {{ and }})", header.Value)
 		}
 		if !hasOpen {
-			// Static/literal header value with no template actions (e.g. a shared
-			// proxy secret or a constant marker). Allowed as-is — it worked before
-			// the constructor started calling Validate() (issue #149). Reject only
-			// header-injection characters; the rendered value is emitted verbatim.
+			// A literal value without template actions is allowed; reject only CR, LF, NUL.
 			if strings.ContainsAny(header.Value, "\r\n\x00") {
 				return fmt.Errorf("header value for '%s' contains invalid characters (CR/LF/NUL)", header.Name)
 			}
 			continue
 		}
 
-		// Provide more helpful guidance for common template errors BEFORE security validation
 		if strings.Contains(header.Value, "{{.claims") {
 			return fmt.Errorf("header template '%s' appears to use lowercase 'claims' - use '{{.Claims...' instead (case sensitive)", header.Value)
 		}
@@ -876,16 +689,13 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("header template '%s' appears to use lowercase 'refreshToken' - use '{{.RefreshToken...' instead (case sensitive)", header.Value)
 		}
 
-		// Validate template syntax and security
 		if err := validateTemplateSecure(header.Value, allowedClaims); err != nil {
 			return fmt.Errorf("header template '%s' failed security validation: %w", header.Value, err)
 		}
 	}
 
-	// SecurityHeader CORS lists and custom header values are emitted
-	// verbatim into response headers (GetSecurityHeadersApplier); a CR/LF
-	// would split or corrupt the header (R148). Static header template
-	// values are already checked above; guard these string lists too.
+	// CORS lists and custom header values go into response headers verbatim: reject
+	// CR, LF and NUL.
 	checkNoCRLF := func(kind, val string) error {
 		if strings.ContainsAny(val, "\r\n\x00") {
 			return fmt.Errorf("%s %q contains CR/LF/NUL, which would split the response header", kind, val)
@@ -918,12 +728,8 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// Scopes flow verbatim into the OIDC authorize request (buildAuthURL).
-	// An empty scope element (e.g. a trailing comma in a Traefik label
-	// list) or whitespace-bearing scope is rejected by strict OIDC
-	// providers, and an override that drops the mandatory "openid" scope
-	// makes every login fail at runtime (OIDC Core 3.1.2.1). Reject at
-	// startup instead (R148).
+	// Scopes go into the authorize request: reject empty or spaced entries, and an
+	// override without "openid".
 	seenOpenID := false
 	for i, sc := range c.Scopes {
 		s := strings.TrimSpace(sc)
@@ -941,10 +747,8 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("overrideScopes is set but the mandatory \"openid\" scope is missing; add it to scopes")
 	}
 
-	// cookieDomain flows verbatim into the session cookie's Domain option;
-	// an invalid value (a full URL, whitespace, or characters illegal in a
-	// cookie domain) makes every browser reject the Set-Cookie, surfacing
-	// only as a login loop at runtime. Reject at startup instead.
+	// A URL or illegal character in cookieDomain makes browsers drop the cookie,
+	// which loops the login.
 	if c.CookieDomain != "" {
 		if u, err := url.Parse(c.CookieDomain); err == nil && (u.Scheme != "" || u.Host != "") {
 			return fmt.Errorf("cookieDomain must be a bare host name or domain (not a full URL): %q", c.CookieDomain)
@@ -962,11 +766,8 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// safeClaimsFields is the single source of truth for which claim fields a header
-// template may emit. It gates both static validation (validateTemplateSecure)
-// and the runtime `get` function (main.go funcMap), so a claim can never be
-// forwarded via `get`/`index` that a direct {{.Claims.x}} reference would reject.
-// Includes standard OIDC claims and common provider-specific claims.
+// safeClaimsFields lists the claims a header template may emit, for both static
+// validation and the runtime get helper.
 var safeClaimsFields = map[string]bool{
 	// Standard OIDC claims
 	"email":              true,
@@ -1002,22 +803,8 @@ var safeClaimsFields = map[string]bool{
 	"updated_at":     true, // Last update time
 }
 
-// validateTemplateSecure validates template expressions for security vulnerabilities.
-// It checks for dangerous template patterns that could lead to code execution or data leaks
-// while allowing safe custom functions for field access and default values.
-// validateTemplateSecure lives in template_validation.go (AST-based validation).
 
-// isValidSecureURL checks if a given string represents a valid, absolute HTTPS URL.
-// It uses url.Parse and checks for a nil error, an "https" scheme, and a non-empty host.
-//
-// Parameters:
-//   - s: The URL string to validate.
-//
-// Returns:
-//   - true if the string is a valid HTTPS URL, false otherwise.
-//
-// isValidSecureURL validates that a URL string is well-formed and uses HTTPS.
-// Returns true if the URL is valid and secure (HTTPS), false otherwise.
+// isValidSecureURL reports an absolute HTTPS URL, or HTTP to a loopback host.
 func isValidSecureURL(s string) bool {
 	u, err := url.Parse(s)
 	if err != nil || u.Host == "" {
@@ -1026,18 +813,14 @@ func isValidSecureURL(s string) bool {
 	if u.Scheme == "https" {
 		return true
 	}
-	// Permit plaintext HTTP only for loopback hosts (local development,
-	// in-cluster sidecar providers, tests). Loopback traffic never leaves the
-	// host, so it is not exposed to network MITM; remote providers must use
-	// HTTPS. Mirrors the RFC 8252 loopback allowance.
+	// Loopback HTTP never leaves the host (RFC 8252).
 	if u.Scheme == "http" && isLoopbackHost(u.Hostname()) {
 		return true
 	}
 	return false
 }
 
-// isLoopbackHost reports whether host is "localhost" or a loopback IP literal
-// (127.0.0.0/8 or ::1).
+// isLoopbackHost reports "localhost" or a loopback IP.
 func isLoopbackHost(host string) bool {
 	host = canonicalHost(host)
 	if strings.EqualFold(host, "localhost") {
@@ -1049,10 +832,8 @@ func isLoopbackHost(host string) bool {
 	return false
 }
 
-// isLoopbackProviderURL reports whether providerURL's host is loopback
-// (localhost or a loopback IP literal). Used at construction time to derive
-// allowLoopbackHosts, so local-development providers are not blocked by
-// validateHost's outbound URL checks.
+// isLoopbackProviderURL reports a loopback providerURL, which sets
+// allowLoopbackHosts.
 func isLoopbackProviderURL(providerURL string) bool {
 	pu, err := url.Parse(providerURL)
 	if err != nil {
@@ -1061,49 +842,19 @@ func isLoopbackProviderURL(providerURL string) bool {
 	return isLoopbackHost(pu.Hostname())
 }
 
-// isValidLogLevel checks if the provided log level string is one of the supported values ("debug", "info", "error").
-//
-// Parameters:
-//   - level: The log level string to validate.
-//
-// Returns:
-//   - true if the log level is valid, false otherwise.
-//
-// isValidLogLevel checks if the provided log level is supported.
-// Valid log levels are: debug, info, error.
+// isValidLogLevel reports "debug", "info" or "error".
 func isValidLogLevel(level string) bool {
 	return level == "debug" || level == "info" || level == "error"
 }
 
-// Logger provides structured logging capabilities with different severity levels.
-// It supports error, info, and debug levels with appropriate output streams
-// and formatting for each level.
+// Logger is a three-level logger.
 type Logger struct {
-	// logError handles error-level messages, writing to stderr
 	logError *log.Logger
-	// logInfo handles informational messages, writing to stdout
 	logInfo *log.Logger
-	// logDebug handles debug-level messages, writing to stdout when debug is enabled
 	logDebug *log.Logger
 }
 
-// NewLogger creates and configures a new Logger instance based on the provided log level.
-// It initializes loggers for ERROR (stderr), INFO (stdout), and DEBUG (stdout) levels,
-// enabling output based on the specified level:
-//   - "error": Only ERROR messages are output.
-//   - "info": INFO and ERROR messages are output.
-//   - "debug": DEBUG, INFO, and ERROR messages are output.
-//
-// If an invalid level is provided, it defaults to behavior similar to "error".
-//
-// Parameters:
-//   - logLevel: The desired logging level ("debug", "info", or "error").
-//
-// Returns:
-//   - A pointer to the configured Logger instance.
-//
-// NewLogger creates a new logger instance with the specified log level.
-// If logLevel is empty, defaults to "info". Invalid log levels default to "info".
+// NewLogger returns a logger for logLevel ("debug", "info", "error").
 func NewLogger(logLevel string) *Logger {
 	logError := log.New(io.Discard, "ERROR: TraefikOidcPlugin: ", log.Ldate|log.Ltime)
 	logInfo := log.New(io.Discard, "INFO: TraefikOidcPlugin: ", log.Ldate|log.Ltime)
@@ -1125,90 +876,42 @@ func NewLogger(logLevel string) *Logger {
 	}
 }
 
-// Info logs a message at the INFO level using Printf style formatting.
-// Output is directed to stdout if the configured log level is "info" or "debug".
-//
-// Parameters:
-//   - format: The format string (as in fmt.Printf).
-//   - args: The arguments for the format string.
-//
-// Info logs an informational message if the logger's level allows it.
+// Info logs at info level.
 func (l *Logger) Info(format string, args ...interface{}) {
 	l.logInfo.Printf(format, args...)
 }
 
-// Debug logs a message at the DEBUG level.
-// Output is directed to stdout only if the configured log level is "debug".
-//
-// Parameters:
-//   - format: The format string (as in fmt.Printf).
-//   - args: The arguments for the format string.
-//
-// Debug logs a debug message if the logger's level allows it.
+// Debug logs at debug level.
 func (l *Logger) Debug(format string, args ...interface{}) {
 	l.logDebug.Printf(format, args...)
 }
 
-// Error logs a message at the ERROR level using Printf style formatting.
-// Output is always directed to stderr, regardless of the configured log level.
-//
-// Parameters:
-//   - format: The format string (as in fmt.Printf).
-//   - args: The arguments for the format string.
-//
-// Error logs an error message. Errors are always logged regardless of level.
+// Error logs to stderr at every level.
 func (l *Logger) Error(format string, args ...interface{}) {
 	l.logError.Printf(format, args...)
 }
 
-// Infof logs a message at the INFO level using Printf style formatting.
-// Equivalent to calling l.Info(format, args...).
-// Output is directed to stdout if the configured log level is "info" or "debug".
-//
-// Parameters:
-//   - format: The format string (as in fmt.Printf).
-//   - args: The arguments for the format string.
-//
-// Infof logs a formatted informational message if the logger's level allows it.
+// Infof is Info.
 func (l *Logger) Infof(format string, args ...interface{}) {
 	l.logInfo.Printf(format, args...)
 }
 
-// Debugf logs a formatted message at the DEBUG level.
-// Equivalent to calling l.Debug(format, args...).
-// Output is directed to stdout only if the configured log level is "debug".
-//
-// Parameters:
-//   - format: The format string (as in fmt.Printf).
-//   - args: The arguments for the format string.
-//
-// Debugf logs a formatted debug message if the logger's level allows it.
+// Debugf is Debug.
 func (l *Logger) Debugf(format string, args ...interface{}) {
 	l.logDebug.Printf(format, args...)
 }
 
-// Errorf logs a message at the ERROR level using Printf style formatting.
-// Equivalent to calling l.Error(format, args...).
-// Output is always directed to stderr, regardless of the configured log level.
-//
-// Parameters:
-//   - format: The format string (as in fmt.Printf).
-//   - args: The arguments for the format string.
-//
-// Errorf logs a formatted error message. Errors are always logged regardless of level.
+// Errorf is Error.
 func (l *Logger) Errorf(format string, args ...interface{}) {
 	l.logError.Printf(format, args...)
 }
 
-// Warnf logs a formatted warning. It shares the INFO output, so it appears
-// whenever the level is "info" or "debug".
+// Warnf logs a warning on the info output.
 func (l *Logger) Warnf(format string, args ...interface{}) {
 	l.logInfo.Printf("WARN: "+format, args...)
 }
 
-// IsDebug reports whether debug-level logging is enabled.
-// Callers should use this to avoid expensive format-string expansion
-// (e.g. on hot paths under yaegi) when debug output would be discarded.
+// IsDebug reports debug logging, to skip costly formatting under Yaegi.
 func (l *Logger) IsDebug() bool {
 	if l == nil || l.logDebug == nil {
 		return false
@@ -1223,16 +926,8 @@ func newNoOpLogger() *Logger {
 	return GetSingletonNoOpLogger()
 }
 
-// handleError logs an error message using the provided logger and sends an HTTP error
-// response to the client with the specified message and status code.
-//
-// Parameters:
-//   - w: The http.ResponseWriter to send the error response to.
-//   - message: The error message string.
-//   - code: The HTTP status code for the response.
-//   - logger: The Logger instance to use for logging the error.
-//
-// GetSecurityHeadersApplier returns a function that applies security headers
+// GetSecurityHeadersApplier returns a function that sets the configured security
+// headers, or nil when disabled.
 func (c *Config) GetSecurityHeadersApplier() func(http.ResponseWriter, *http.Request) {
 	if c.SecurityHeaders == nil || !c.SecurityHeaders.Enabled {
 		return nil
@@ -1241,7 +936,6 @@ func (c *Config) GetSecurityHeadersApplier() func(http.ResponseWriter, *http.Req
 	return func(rw http.ResponseWriter, req *http.Request) {
 		headers := rw.Header()
 
-		// Apply basic security headers based on configuration
 		if c.SecurityHeaders.FrameOptions != "" {
 			headers.Set("X-Frame-Options", c.SecurityHeaders.FrameOptions)
 		}
@@ -1270,7 +964,6 @@ func (c *Config) GetSecurityHeadersApplier() func(http.ResponseWriter, *http.Req
 			headers.Set("Cross-Origin-Embedder-Policy", c.SecurityHeaders.CrossOriginEmbedderPolicy)
 		}
 
-		// HSTS for HTTPS
 		if (req.TLS != nil || req.Header.Get("X-Forwarded-Proto") == "https") && c.SecurityHeaders.StrictTransportSecurity {
 			hstsValue := fmt.Sprintf("max-age=%d", c.SecurityHeaders.StrictTransportSecurityMaxAge)
 			if c.SecurityHeaders.StrictTransportSecuritySubdomains {
@@ -1282,7 +975,6 @@ func (c *Config) GetSecurityHeadersApplier() func(http.ResponseWriter, *http.Req
 			headers.Set("Strict-Transport-Security", hstsValue)
 		}
 
-		// CORS headers
 		if c.SecurityHeaders.CORSEnabled {
 			origin := req.Header.Get("Origin")
 			if origin != "" && isOriginAllowed(origin, c.SecurityHeaders.CORSAllowedOrigins) {
@@ -1303,12 +995,10 @@ func (c *Config) GetSecurityHeadersApplier() func(http.ResponseWriter, *http.Req
 			}
 		}
 
-		// Custom headers
 		for name, value := range c.SecurityHeaders.CustomHeaders {
 			headers.Set(name, value)
 		}
 
-		// Remove server headers
 		if c.SecurityHeaders.DisableServerHeader {
 			headers.Del("Server")
 		}
@@ -1318,7 +1008,6 @@ func (c *Config) GetSecurityHeadersApplier() func(http.ResponseWriter, *http.Req
 	}
 }
 
-// isOriginAllowed checks if an origin is in the allowed list
 const (
 	// maxDurationSeconds is the largest whole-second value whose
 	// time.Duration product with time.Second does not overflow int64.
@@ -1327,7 +1016,7 @@ const (
 	maxRedisPoolSize = 10000
 )
 
-// Validate checks if the Redis configuration is valid
+// Validate checks the Redis configuration.
 func (rc *RedisConfig) Validate() error {
 	if !rc.Enabled {
 		return nil
@@ -1337,7 +1026,6 @@ func (rc *RedisConfig) Validate() error {
 		return fmt.Errorf("redis address is required when Redis is enabled")
 	}
 
-	// Validate cache mode
 	if rc.CacheMode != "" {
 		validModes := map[string]bool{
 			"redis":  true,
@@ -1349,7 +1037,6 @@ func (rc *RedisConfig) Validate() error {
 		}
 	}
 
-	// Validate connection settings
 	if rc.PoolSize < 0 {
 		return fmt.Errorf("pool size cannot be negative")
 	}
@@ -1366,7 +1053,6 @@ func (rc *RedisConfig) Validate() error {
 		return fmt.Errorf("write timeout cannot be negative")
 	}
 
-	// Validate hybrid mode settings
 	if rc.CacheMode == "hybrid" {
 		if rc.HybridL1Size < 0 {
 			return fmt.Errorf("hybrid L1 size cannot be negative")
@@ -1376,7 +1062,6 @@ func (rc *RedisConfig) Validate() error {
 		}
 	}
 
-	// Validate circuit breaker settings
 	if rc.CircuitBreakerThreshold < 0 {
 		return fmt.Errorf("circuit breaker threshold cannot be negative")
 	}
@@ -1384,14 +1069,12 @@ func (rc *RedisConfig) Validate() error {
 		return fmt.Errorf("circuit breaker timeout cannot be negative")
 	}
 
-	// Validate health check settings
 	if rc.HealthCheckInterval < 0 {
 		return fmt.Errorf("health check interval cannot be negative")
 	}
 
-	// Seconds become time.Duration (x * time.Second) and the threshold is
-	// narrowed to int32 in the breaker; out-of-range values wrap, which
-	// panics time.NewTicker or trips the breaker on the first failure.
+	// Out-of-range values wrap (seconds to Duration, threshold to int32), which
+	// panics time.NewTicker or trips the breaker at once.
 	for name, v := range map[string]int{
 		"health check interval":   rc.HealthCheckInterval,
 		"circuit breaker timeout": rc.CircuitBreakerTimeout,
@@ -1407,15 +1090,13 @@ func (rc *RedisConfig) Validate() error {
 	return nil
 }
 
-// ApplyDefaults sets default values for Redis configuration when fields are not explicitly set.
-// This ensures reasonable defaults while allowing full customization through configuration.
+// ApplyDefaults fills unset fields when Redis is enabled.
 func (rc *RedisConfig) ApplyDefaults() {
 	// Only apply defaults if Redis is enabled
 	if !rc.Enabled {
 		return
 	}
 
-	// Connection defaults
 	if rc.KeyPrefix == "" {
 		rc.KeyPrefix = "traefikoidc:"
 	}
@@ -1432,12 +1113,10 @@ func (rc *RedisConfig) ApplyDefaults() {
 		rc.WriteTimeout = 3
 	}
 
-	// Cache mode defaults
 	if rc.CacheMode == "" {
 		rc.CacheMode = "redis" // Default to redis-only mode for simplicity
 	}
 
-	// Hybrid mode specific defaults
 	if rc.CacheMode == "hybrid" {
 		if rc.HybridL1Size == 0 {
 			rc.HybridL1Size = 500
@@ -1447,9 +1126,7 @@ func (rc *RedisConfig) ApplyDefaults() {
 		}
 	}
 
-	// Resilience features - these use a different pattern to detect if they were explicitly set
-	// Since bool fields default to false, we need to be careful about defaults
-	// For now, we'll enable by default only if not explicitly disabled via environment
+	// Zero resilience values get defaults.
 	if rc.CircuitBreakerThreshold == 0 {
 		rc.CircuitBreakerThreshold = 5
 	}
@@ -1461,12 +1138,8 @@ func (rc *RedisConfig) ApplyDefaults() {
 	}
 }
 
-// ApplyEnvFallbacks applies environment variable values as fallbacks for empty config fields.
-// This allows environment variables to be used as optional overrides only when the
-// corresponding config field is not set through Traefik's dynamic configuration.
-// The plugin configuration takes precedence over environment variables.
+// ApplyEnvFallbacks fills empty fields from REDIS_* variables; configuration wins.
 func (rc *RedisConfig) ApplyEnvFallbacks() {
-	// Only apply env fallbacks if Redis is not already configured
 	if !rc.Enabled {
 		// Check if Redis should be enabled from environment
 		enabledStr := os.Getenv("REDIS_ENABLED")
@@ -1475,12 +1148,10 @@ func (rc *RedisConfig) ApplyEnvFallbacks() {
 		}
 	}
 
-	// Only apply other env vars if Redis is enabled
 	if !rc.Enabled {
 		return
 	}
 
-	// Apply environment variables only for empty fields
 	if rc.Address == "" {
 		if addr := os.Getenv("REDIS_ADDRESS"); addr != "" {
 			rc.Address = addr
@@ -1503,7 +1174,6 @@ func (rc *RedisConfig) ApplyEnvFallbacks() {
 		}
 	}
 
-	// Apply numeric values only if not already set
 	if rc.DB == 0 {
 		if dbStr := os.Getenv("REDIS_DB"); dbStr != "" {
 			if db, err := strconv.Atoi(dbStr); err == nil && db > 0 {
@@ -1544,7 +1214,6 @@ func (rc *RedisConfig) ApplyEnvFallbacks() {
 		}
 	}
 
-	// Apply boolean values from env only if not already set in config
 	if !rc.EnableTLS {
 		if tlsStr := os.Getenv("REDIS_ENABLE_TLS"); tlsStr == "true" || tlsStr == "1" {
 			rc.EnableTLS = true
@@ -1557,7 +1226,6 @@ func (rc *RedisConfig) ApplyEnvFallbacks() {
 		}
 	}
 
-	// Hybrid mode settings
 	if rc.HybridL1Size == 0 {
 		if sizeStr := os.Getenv("REDIS_HYBRID_L1_SIZE"); sizeStr != "" {
 			if size, err := strconv.Atoi(sizeStr); err == nil && size > 0 {
@@ -1574,9 +1242,7 @@ func (rc *RedisConfig) ApplyEnvFallbacks() {
 		}
 	}
 
-	// Resilience fallbacks documented in examples/redis-config.yaml. These were
-	// previously absent: an operator following the documented env var names got
-	// no effect. Match the bool/numeric patterns used above.
+	// Resilience variables documented in examples/redis-config.yaml.
 	if !rc.EnableCircuitBreaker {
 		if env := os.Getenv("REDIS_ENABLE_CIRCUIT_BREAKER"); env == "true" || env == "1" {
 			rc.EnableCircuitBreaker = true
@@ -1610,6 +1276,7 @@ func (rc *RedisConfig) ApplyEnvFallbacks() {
 	}
 }
 
+// isOriginAllowed reports whether origin matches an entry, exact or wildcard.
 func isOriginAllowed(origin string, allowedOrigins []string) bool {
 	for _, allowed := range allowedOrigins {
 		if origin == allowed || allowed == "*" {
@@ -1619,10 +1286,8 @@ func isOriginAllowed(origin string, allowedOrigins []string) bool {
 		if strings.Contains(allowed, "*") {
 			if strings.HasPrefix(allowed, "https://*.") {
 				domain := strings.TrimPrefix(allowed, "https://*.")
-				// The scheme part of the wildcard must be honored: an https
-				// wildcard must not admit an http sibling (which, with
-				// AllowCredentials, would be reflected and credentialed)
-				// (R136).
+				// Honor the scheme: an https wildcard must not admit an http origin, which would
+				// be credentialed with AllowCredentials.
 				if (strings.HasPrefix(origin, "https://") && strings.HasSuffix(origin, "."+domain)) || origin == "https://"+domain {
 					return true
 				}
