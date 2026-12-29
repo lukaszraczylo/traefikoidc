@@ -24,7 +24,6 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// TestSuite holds common test data and setup
 type TestSuite struct {
 	t              *testing.T
 	rsaPrivateKey  *rsa.PrivateKey
@@ -33,24 +32,18 @@ type TestSuite struct {
 	tOidc          *TraefikOidc
 	mockJWKCache   *MockJWKCache
 	sessionManager *SessionManager
-	// utf            *UnifiedTestFramework // Removed - consolidated test framework
-	token string
+	token          string
 }
 
-// NewTestSuite creates a new test suite with automatic cleanup
+// NewTestSuite returns a suite with automatic cleanup.
 func NewTestSuite(t *testing.T) *TestSuite {
 	ts := &TestSuite{
 		t: t,
-		// utf: NewUnifiedTestFramework(t), // Removed
 	}
 	return ts
 }
 
-// Setup initializes the test suite
 func (ts *TestSuite) Setup() {
-	// Initialize unified test framework if not already done
-	// Unified test framework removed - using direct cleanup
-
 	var err error
 	ts.rsaPrivateKey, err = rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -58,13 +51,11 @@ func (ts *TestSuite) Setup() {
 	}
 	ts.rsaPublicKey = &ts.rsaPrivateKey.PublicKey
 
-	// Generate EC key for EC key tests
 	ts.ecPrivateKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		ts.t.Fatalf("Failed to generate EC key: %v", err)
 	}
 
-	// Create a JWK for the RSA public key
 	jwk := JWK{
 		Kty: "RSA",
 		Kid: "test-key-id",
@@ -76,18 +67,16 @@ func (ts *TestSuite) Setup() {
 		Keys: []JWK{jwk},
 	}
 
-	// Create a mock JWKCache
 	ts.mockJWKCache = &MockJWKCache{
 		JWKS: jwks,
 		Err:  nil,
 	}
 
-	// Create a test JWT token signed with the RSA private key
-	// Create timestamps with proper clock skew
+	// Test JWT signed with the RSA key.
 	now := time.Now()
 	exp := now.Add(1 * time.Hour).Unix()
-	iat := now.Add(-2 * time.Minute).Unix() // Account for clock skew
-	nbf := now.Add(-2 * time.Minute).Unix() // Account for clock skew
+	iat := now.Add(-2 * time.Minute).Unix() // backdated for clock skew
+	nbf := now.Add(-2 * time.Minute).Unix() // backdated for clock skew
 
 	ts.token, err = createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 		"iss":   "https://test-issuer.com",
@@ -107,29 +96,25 @@ func (ts *TestSuite) Setup() {
 	logger := NewLogger("info")
 	ts.sessionManager, _ = NewSessionManager("test-secret-key-that-is-at-least-32-bytes", false, "", "", 0, logger)
 
-	// Create WaitGroup for the OIDC instance
 	goroutineWG := &sync.WaitGroup{}
 
-	// Initialize caches properly
 	tokenBlacklist := NewCache()
 	tokenCacheInternal := NewCache()
 	tokenCache := &TokenCache{}
 	if tokenCache.cache == nil {
-		// Type assert to get the underlying UniversalCache
 		if wrapper, ok := tokenCacheInternal.(*CacheInterfaceWrapper); ok {
 			tokenCache.cache = wrapper.cache
 		}
 	}
 
-	// Common TraefikOidc instance
 	ts.tOidc = &TraefikOidc{
 		issuerURL:           "https://test-issuer.com",
 		clientID:            "test-client-id",
 		audience:            "test-client-id",
 		clientSecret:        "test-client-secret",
-		roleClaimName:       "roles",  // Set default for backward compatibility
-		groupClaimName:      "groups", // Set default for backward compatibility
-		userIdentifierClaim: "email",  // Set default for backward compatibility
+		roleClaimName:       "roles",
+		groupClaimName:      "groups",
+		userIdentifierClaim: "email",
 		jwkCache:            ts.mockJWKCache,
 		jwksURL:             "https://test-jwks-url.com",
 		revocationURL:       "https://revocation-endpoint.com",
@@ -140,10 +125,10 @@ func (ts *TestSuite) Setup() {
 		allowedUserDomains:  map[string]struct{}{"example.com": {}},
 		excludedURLs:        map[string]struct{}{"/favicon": {}, "/health": {}},
 		httpClient:          &http.Client{Timeout: 10 * time.Second},
-		// Explicitly set paths as New() is bypassed
-		redirURLPath:            "/callback",                     // Assume default callback path for tests
-		logoutURLPath:           "/callback/logout",              // Assume default logout path for tests
-		tokenURL:                "https://test-issuer.com/token", // Explicitly set for refresh tests
+		// New() is bypassed, so set paths explicitly.
+		redirURLPath:            "/callback",
+		logoutURLPath:           "/callback/logout",
+		tokenURL:                "https://test-issuer.com/token", // used by refresh tests
 		extractClaimsFunc:       extractClaims,
 		initComplete:            make(chan struct{}),
 		sessionManager:          ts.sessionManager,
@@ -155,30 +140,24 @@ func (ts *TestSuite) Setup() {
 	close(ts.tOidc.initComplete)
 	ts.tOidc.tokenVerifier = ts.tOidc
 	ts.tOidc.jwtVerifier = ts.tOidc
-	// Set default mock exchanger
 	ts.tOidc.tokenExchanger = &MockTokenExchanger{
 		ExchangeCodeFunc: func(ctx context.Context, grantType, codeOrToken, redirectURL, codeVerifier string) (*TokenResponse, error) {
-			// Default mock behavior for code exchange
 			return &TokenResponse{
-				IDToken:      ts.token, // Use the valid token from setup
+				IDToken:      ts.token,
 				AccessToken:  ts.token,
 				RefreshToken: "default-refresh-token",
 				ExpiresIn:    3600,
 			}, nil
 		},
 		RefreshTokenFunc: func(refreshToken string) (*TokenResponse, error) {
-			// Default mock behavior for refresh (can be overridden in tests)
+			// Tests override this when they need a refresh.
 			return nil, fmt.Errorf("default mock: refresh not expected")
 		},
 		RevokeTokenFunc: func(token, tokenType string) error {
-			// Default mock behavior for revoke
 			return nil
 		},
 	}
 
-	// OIDC instance created
-
-	// Register cleanup
 	ts.t.Cleanup(func() {
 		if ts.tOidc.tokenBlacklist != nil {
 			ts.tOidc.tokenBlacklist.Close()
@@ -189,8 +168,6 @@ func (ts *TestSuite) Setup() {
 	})
 }
 
-// Helper function exchangeCodeForTokenFunc removed as it's unused after refactoring to TokenExchanger interface.
-
 // MockJWKCache implements JWKCacheInterface
 type MockJWKCache struct {
 	Err  error
@@ -198,9 +175,7 @@ type MockJWKCache struct {
 	mu   sync.RWMutex
 }
 
-// Close is a no-op for the mock.
 func (m *MockJWKCache) Close() {
-	// No operation needed for the mock.
 }
 
 func (m *MockJWKCache) GetJWKS(ctx context.Context, jwksURL string, httpClient *http.Client) (*JWKSet, error) {
@@ -236,18 +211,15 @@ func (m *MockJWKCache) GetPublicKey(ctx context.Context, jwksURL, kid string, ht
 	return nil, fmt.Errorf("no matching public key found for kid: %s", kid)
 }
 
-// getPublicKeyFresh mirrors GetPublicKey for the interface; the mock serves
-// the same configured key, so a signature retry yields the identical result.
+// The mock serves one key, so a signature retry gets the same result.
 func (m *MockJWKCache) getPublicKeyFresh(ctx context.Context, jwksURL, kid string, httpClient *http.Client) (crypto.PublicKey, error) {
 	return m.GetPublicKey(ctx, jwksURL, kid, httpClient)
 }
 
 func (m *MockJWKCache) Cleanup() {
-	// Mock cleanup is a no-op - we don't want to destroy the mock JWKS data
-	// Real cleanup is for expired entries, not resetting all data
+	// No-op: cleanup must not destroy the mock JWKS data.
 }
 
-// MockTokenVerifier implements TokenVerifier for testing, allowing interception of VerifyToken calls.
 type MockTokenVerifier struct {
 	VerifyFunc func(token string) error
 }
@@ -259,7 +231,6 @@ func (m *MockTokenVerifier) VerifyToken(token string) error {
 	return fmt.Errorf("VerifyFunc not implemented in mock")
 }
 
-// MockTokenExchanger implements TokenExchanger for testing
 type MockTokenExchanger struct {
 	ExchangeCodeFunc func(ctx context.Context, grantType, codeOrToken, redirectURL, codeVerifier string) (*TokenResponse, error)
 	RefreshTokenFunc func(refreshToken string) (*TokenResponse, error)
@@ -287,20 +258,17 @@ func (m *MockTokenExchanger) RevokeTokenWithProvider(token, tokenType string) er
 	return fmt.Errorf("RevokeTokenFunc not implemented in mock")
 }
 
-// Helper function to check if a token is a test token
+// isTestToken reports whether token has the test issuer and audience.
 func isTestToken(token string) bool {
-	// Parse the token without verification to check if it's a test token
 	claims, err := extractClaims(token)
 	if err != nil {
 		return false
 	}
 
-	// Check if the issuer is our test issuer
 	if iss, ok := claims["iss"].(string); ok {
 		return iss == "https://test-issuer.com"
 	}
 
-	// Check if audience is our test client
 	if aud, ok := claims["aud"].(string); ok {
 		return aud == "test-client-id"
 	}
@@ -308,7 +276,6 @@ func isTestToken(token string) bool {
 	return false
 }
 
-// Helper function to create a new valid token for refresh tests using test suite
 func (ts *TestSuite) createNewValidToken() string {
 	now := time.Now()
 	exp := now.Add(1 * time.Hour).Unix()
@@ -330,7 +297,6 @@ func (ts *TestSuite) createNewValidToken() string {
 	return token
 }
 
-// Helper function to create a JWT token
 func createTestJWT(privateKey *rsa.PrivateKey, alg, kid string, claims map[string]interface{}) (string, error) {
 	header := map[string]interface{}{
 		"alg": alg,
@@ -351,7 +317,6 @@ func createTestJWT(privateKey *rsa.PrivateKey, alg, kid string, claims map[strin
 
 	signedContent := headerEncoded + "." + claimsEncoded
 
-	// Select the appropriate hash function based on algorithm
 	var hashFunc crypto.Hash
 	switch alg {
 	case "RS256", "PS256":
@@ -370,12 +335,9 @@ func createTestJWT(privateKey *rsa.PrivateKey, alg, kid string, claims map[strin
 
 	var signatureBytes []byte
 
-	// Use appropriate signing method based on algorithm
 	if strings.HasPrefix(alg, "RS") {
-		// PKCS1v15 signing for RS* algorithms
 		signatureBytes, err = rsa.SignPKCS1v15(rand.Reader, privateKey, hashFunc, hashed)
 	} else if strings.HasPrefix(alg, "PS") {
-		// PSS signing for PS* algorithms
 		signatureBytes, err = rsa.SignPSS(rand.Reader, privateKey, hashFunc, hashed, nil)
 	} else {
 		return "", fmt.Errorf("unsupported RSA algorithm: %s", alg)
@@ -441,34 +403,31 @@ func TestVerifyToken(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Reset token blacklist and cache for each test
-			ts.tOidc.tokenBlacklist = NewCache() // Use generic cache for blacklist
-			// Clear the token cache instead of creating a new one (it's a singleton)
+			// Fresh blacklist and cache per case.
+			ts.tOidc.tokenBlacklist = NewCache()
 			ts.tOidc.tokenCache = NewTokenCache()
 			ts.tOidc.tokenCache.Clear()
 			ts.tOidc.limiter = rate.NewLimiter(rate.Every(time.Second), 10)
 
-			// Set up the test case
 			if tc.blacklist {
-				// Use Set with a duration. Value 'true' is arbitrary.
+				// The value is arbitrary.
 				ts.tOidc.tokenBlacklist.Set(tc.token, true, 1*time.Hour)
 			}
 
 			if tc.rateLimit {
-				// Exceed rate limit
+				// Exceed the rate limit.
 				ts.tOidc.limiter = rate.NewLimiter(rate.Every(time.Hour), 0)
 			}
 
 			if tc.cacheToken {
-				// Use more realistic claims for cached token
+				// Realistic cached claims.
 				ts.tOidc.tokenCache.Set(tc.token, map[string]interface{}{
 					"iss": "https://test-issuer.com",
 					"sub": "test-subject",
 					"exp": float64(time.Now().Add(1 * time.Hour).Unix()),
-					"jti": generateRandomString(16), // Add a JTI claim to prevent replay detection
+					"jti": generateRandomString(16), // a jti avoids replay detection
 				}, time.Minute)
 
-				// Verify the token is actually in the cache
 				if claims, exists := ts.tOidc.tokenCache.Get(tc.token); exists {
 					t.Logf("Token found in cache with claims: %v", claims)
 				} else {
@@ -499,7 +458,6 @@ func TestServeHTTP(t *testing.T) {
 	ts.tOidc.next = nextHandler
 	ts.tOidc.name = "test"
 
-	// Helper to create an expired token
 	createExpiredToken := func() string {
 		exp := time.Now().Add(-1 * time.Hour).Unix() // Expired 1 hour ago
 		iat := time.Now().Add(-2 * time.Hour).Unix()
@@ -539,7 +497,6 @@ func TestServeHTTP(t *testing.T) {
 			name:        "Unauthenticated request (no refresh token) to protected URL",
 			requestPath: "/protected",
 			setupSession: func(session *SessionData) {
-				// Ensure no tokens are set
 				session.SetAuthenticated(false)
 				session.SetAccessToken("")
 				session.SetRefreshToken("")
@@ -550,8 +507,8 @@ func TestServeHTTP(t *testing.T) {
 			name:        "Unauthenticated request (with refresh token) to protected URL - Expect Refresh Attempt",
 			requestPath: "/protected",
 			setupSession: func(session *SessionData) {
-				session.SetAuthenticated(false)                                // Not authenticated
-				session.SetAccessToken("")                                     // No access token
+				session.SetAuthenticated(false)
+				session.SetAccessToken("")
 				session.SetRefreshToken("valid-refresh-token-for-unauth-test") // BUT has refresh token
 			},
 			mockRefreshTokenFunc: func(originalFunc func(refreshToken string) (*TokenResponse, error)) func(refreshToken string) (*TokenResponse, error) {
@@ -560,7 +517,7 @@ func TestServeHTTP(t *testing.T) {
 						return nil, fmt.Errorf("mock error: unexpected refresh token '%s'", refreshToken)
 					}
 					// Simulate successful refresh
-					newToken := ts.createNewValidToken() // Use helper from TestServeHTTP
+					newToken := ts.createNewValidToken()
 					return &TokenResponse{IDToken: newToken, AccessToken: newToken, RefreshToken: "new-refresh-token-unauth", ExpiresIn: 3600}, nil
 				}
 			},
@@ -571,8 +528,8 @@ func TestServeHTTP(t *testing.T) {
 			name:        "Unauthenticated request (with refresh token) to protected URL - Refresh Fails",
 			requestPath: "/protected",
 			setupSession: func(session *SessionData) {
-				session.SetAuthenticated(false)                                  // Not authenticated
-				session.SetAccessToken("")                                       // No access token
+				session.SetAuthenticated(false)
+				session.SetAccessToken("")
 				session.SetRefreshToken("invalid-refresh-token-for-unauth-test") // Invalid refresh token
 			},
 			mockRefreshTokenFunc: func(originalFunc func(refreshToken string) (*TokenResponse, error)) func(refreshToken string) (*TokenResponse, error) {
@@ -589,28 +546,27 @@ func TestServeHTTP(t *testing.T) {
 			setupSession: func(session *SessionData) {
 				session.SetAuthenticated(true)
 				session.SetUserIdentifier("user@example.com")
-				// Generate a fresh valid token for this test case to avoid replay issues
+				// Fresh token to avoid replay detection.
 				freshToken, _ := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 					"iss": "https://test-issuer.com", "aud": "test-client-id", "exp": time.Now().Add(1 * time.Hour).Unix(),
 					"iat": time.Now().Unix(), "nbf": time.Now().Unix(), "sub": "test-subject", "email": "user@example.com",
-					"jti": generateRandomString(16), // Unique JTI
+					"jti": generateRandomString(16),
 				})
 				session.SetAccessToken(freshToken)
-				session.SetIDToken(freshToken) // Ensure ID token is also set
+				session.SetIDToken(freshToken)
 				session.SetRefreshToken("valid-refresh-token")
 			},
 			expectedStatus: http.StatusOK,
 			expectedBody:   "OK",
 		},
-		// This test case remains valid as the logic should still attempt refresh when expired token + refresh token exist
+		// An expired token with a refresh token must attempt a refresh.
 		{
 			name:        "Authenticated request with expired token and successful refresh",
 			requestPath: "/protected",
 			setupSession: func(session *SessionData) {
-				// NOTE: isUserAuthenticated now returns authenticated=false if access token is expired,
-				// even if session.SetAuthenticated(true) was called.
-				// We rely on needsRefresh=true and the presence of the refresh token to trigger the refresh attempt.
-				session.SetAuthenticated(true) // Set flag initially, though isUserAuthenticated will override based on token
+				// isUserAuthenticated reports false for an expired access token even when the flag
+				// is set, so needsRefresh and the refresh token drive the refresh.
+				session.SetAuthenticated(true)
 				session.SetUserIdentifier("user@example.com")
 				// Create an expired token for this test
 				expiredToken, _ := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
@@ -618,8 +574,8 @@ func TestServeHTTP(t *testing.T) {
 					"iat": time.Now().Add(-2 * time.Hour).Unix(), "nbf": time.Now().Add(-2 * time.Hour).Unix(),
 					"sub": "test-subject", "email": "test@example.com", "jti": generateRandomString(16),
 				})
-				session.SetAccessToken(expiredToken)           // Set expired token
-				session.SetRefreshToken("valid-refresh-token") // Set valid refresh token
+				session.SetAccessToken(expiredToken)
+				session.SetRefreshToken("valid-refresh-token")
 			},
 			mockRefreshTokenFunc: func(originalFunc func(refreshToken string) (*TokenResponse, error)) func(refreshToken string) (*TokenResponse, error) {
 				return func(refreshToken string) (*TokenResponse, error) {
@@ -629,7 +585,7 @@ func TestServeHTTP(t *testing.T) {
 					// Simulate successful refresh
 					newToken := ts.createNewValidToken()
 					return &TokenResponse{
-						IDToken:      newToken, // Return new valid token
+						IDToken:      newToken,
 						AccessToken:  newToken, // Often the same as ID token in tests
 						RefreshToken: "new-refresh-token",
 						ExpiresIn:    3600,
@@ -639,30 +595,26 @@ func TestServeHTTP(t *testing.T) {
 			expectedStatus: http.StatusOK, // Expect success after refresh
 			expectedBody:   "OK",
 			assertSessionAfterRequest: func(t *testing.T, rr *httptest.ResponseRecorder, req *http.Request, sessionManager *SessionManager) {
-				// Create a new request to read the cookies set by the response recorder
 				reqForCookieRead := httptest.NewRequest("GET", "/protected", nil)
 				for _, cookie := range rr.Result().Cookies() {
 					reqForCookieRead.AddCookie(cookie)
 				}
-				// Get session based on response cookies
 				session, err := sessionManager.GetSession(reqForCookieRead)
 				if err != nil {
 					t.Fatalf("Failed to get session after request: %v", err)
 				}
-				// Assert new tokens are in the session
 				if session.GetAccessToken() == "" || session.GetAccessToken() == createExpiredToken() {
 					t.Errorf("Expected access token to be updated in session, but it was empty or still the expired one")
 				}
 				if session.GetRefreshToken() != "new-refresh-token" {
 					t.Errorf("Expected refresh token to be updated to 'new-refresh-token', got '%s'", session.GetRefreshToken())
 				}
-				// Also check authenticated flag is now true
 				if !session.GetAuthenticated() {
 					t.Errorf("Expected session to be marked authenticated after successful refresh")
 				}
 			},
 		},
-		// This test case remains valid as the logic should still return 401 for API clients on refresh failure
+		// API clients get 401 on refresh failure.
 		{
 			name:        "Logout URL",
 			requestPath: "/callback/logout", // Match the default logout path set in TestSuite.Setup
@@ -673,32 +625,29 @@ func TestServeHTTP(t *testing.T) {
 				freshToken, _ := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 					"iss": "https://test-issuer.com", "aud": "test-client-id", "exp": time.Now().Add(1 * time.Hour).Unix(),
 					"iat": time.Now().Unix(), "nbf": time.Now().Unix(), "sub": "test-subject", "email": "user@example.com",
-					"jti": generateRandomString(16), // Unique JTI
+					"jti": generateRandomString(16),
 				})
 				session.SetAccessToken(freshToken)
 			},
 			expectedStatus: http.StatusFound, // Expect redirect after logout
 			expectedBody:   "",
-			// No specific session assertion needed for logout redirect itself
 		},
 		{
 			name:        "Authenticated request with expired token and FAILED refresh (Accept: JSON)",
 			requestPath: "/protected",
 			setupSession: func(session *SessionData) {
-				session.SetAuthenticated(true) // Set flag initially
+				session.SetAuthenticated(true)
 				session.SetUserIdentifier("user@example.com")
-				// Create an expired token for this test
 				expiredToken, _ := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 					"iss": "https://test-issuer.com", "aud": "test-client-id", "exp": time.Now().Add(-1 * time.Hour).Unix(),
 					"iat": time.Now().Add(-2 * time.Hour).Unix(), "nbf": time.Now().Add(-2 * time.Hour).Unix(),
 					"sub": "test-subject", "email": "test@example.com", "jti": generateRandomString(16),
 				})
-				session.SetAccessToken(expiredToken)           // Expired access token
-				session.SetRefreshToken("valid-refresh-token") // Valid refresh token
+				session.SetAccessToken(expiredToken)
+				session.SetRefreshToken("valid-refresh-token")
 			},
 			mockRefreshTokenFunc: func(originalFunc func(refreshToken string) (*TokenResponse, error)) func(refreshToken string) (*TokenResponse, error) {
 				return func(refreshToken string) (*TokenResponse, error) {
-					// Simulate failed refresh
 					return nil, fmt.Errorf("mock error: refresh token invalid or provider down")
 				}
 			},
@@ -708,25 +657,23 @@ func TestServeHTTP(t *testing.T) {
 			expectedStatus: http.StatusUnauthorized, // Expect 401 for API client after failed refresh attempt
 			expectedBody:   `{"error":"Unauthorized","error_description":"Token refresh failed","status_code":401}`,
 		},
-		// This test case remains valid as the logic should still redirect browser clients on refresh failure
+		// Browser clients are redirected on refresh failure.
 		{
 			name:        "Authenticated request with expired token and FAILED refresh (Accept: HTML)",
 			requestPath: "/protected",
 			setupSession: func(session *SessionData) {
-				session.SetAuthenticated(true) // Set flag initially
+				session.SetAuthenticated(true)
 				session.SetUserIdentifier("user@example.com")
-				// Create an expired token for this test
 				expiredToken, _ := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 					"iss": "https://test-issuer.com", "aud": "test-client-id", "exp": time.Now().Add(-1 * time.Hour).Unix(),
 					"iat": time.Now().Add(-2 * time.Hour).Unix(), "nbf": time.Now().Add(-2 * time.Hour).Unix(),
 					"sub": "test-subject", "email": "test@example.com", "jti": generateRandomString(16),
 				})
-				session.SetAccessToken(expiredToken)           // Expired access token
-				session.SetRefreshToken("valid-refresh-token") // Valid refresh token
+				session.SetAccessToken(expiredToken)
+				session.SetRefreshToken("valid-refresh-token")
 			},
 			mockRefreshTokenFunc: func(originalFunc func(refreshToken string) (*TokenResponse, error)) func(refreshToken string) (*TokenResponse, error) {
 				return func(refreshToken string) (*TokenResponse, error) {
-					// Simulate failed refresh
 					return nil, fmt.Errorf("mock error: refresh token invalid or provider down")
 				}
 			},
@@ -735,12 +682,12 @@ func TestServeHTTP(t *testing.T) {
 			},
 			expectedStatus: http.StatusFound, // Expect redirect to OIDC for browser client after failed refresh attempt
 		},
-		// This test case remains valid as proactive refresh should still be attempted
+		// Proactive refresh.
 		{
 			name:        "Authenticated request with token nearing expiry (needs refresh)",
 			requestPath: "/protected",
 			setupSession: func(session *SessionData) {
-				// Create token expiring soon (e.g., 30s, within default 60s grace period)
+				// Expires within the default 60s grace period.
 				exp := time.Now().Add(30 * time.Second).Unix()
 				iat := time.Now().Add(-1 * time.Minute).Unix()
 				nbf := time.Now().Add(-1 * time.Minute).Unix()
@@ -766,12 +713,12 @@ func TestServeHTTP(t *testing.T) {
 			expectedStatus: http.StatusOK, // Expect success after proactive refresh
 			expectedBody:   "OK",
 		},
-		// This test case remains valid as no refresh should be attempted
+		// No refresh outside the grace period.
 		{
 			name:        "Authenticated request with token valid (outside grace period)",
 			requestPath: "/protected",
 			setupSession: func(session *SessionData) {
-				// Create token expiring later (e.g., 10 mins, outside default 60s grace period)
+				// Outside the default 60s grace period.
 				exp := time.Now().Add(10 * time.Minute).Unix()
 				iat := time.Now().Add(-1 * time.Minute).Unix()
 				nbf := time.Now().Add(-1 * time.Minute).Unix()
@@ -782,11 +729,11 @@ func TestServeHTTP(t *testing.T) {
 				session.SetAuthenticated(true)
 				session.SetUserIdentifier("user@example.com")
 				session.SetAccessToken(validToken)
-				session.SetIDToken(validToken) // Ensure ID token is also set
+				session.SetIDToken(validToken)
 				session.SetRefreshToken("should-not-be-used-refresh-token")
 			},
 			mockRefreshTokenFunc: func(originalFunc func(refreshToken string) (*TokenResponse, error)) func(refreshToken string) (*TokenResponse, error) {
-				// This should NOT be called
+				// This must not be called.
 				return func(refreshToken string) (*TokenResponse, error) {
 					t.Errorf("Refresh token function was called unexpectedly for valid token outside grace period")
 					return nil, fmt.Errorf("refresh should not have been attempted")
@@ -805,10 +752,10 @@ func TestServeHTTP(t *testing.T) {
 				freshToken, _ := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 					"iss": "https://test-issuer.com", "aud": "test-client-id", "exp": time.Now().Add(1 * time.Hour).Unix(),
 					"iat": time.Now().Unix(), "nbf": time.Now().Unix(), "sub": "test-subject", "email": "user@disallowed.com", // Match email
-					"jti": generateRandomString(16), // Unique JTI
+					"jti": generateRandomString(16),
 				})
 				session.SetAccessToken(freshToken)
-				session.SetIDToken(freshToken) // Ensure ID token is also set
+				session.SetIDToken(freshToken)
 				session.SetRefreshToken("valid-refresh-token")
 			},
 			requestHeaders: map[string]string{
@@ -827,10 +774,10 @@ func TestServeHTTP(t *testing.T) {
 				freshToken, _ := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 					"iss": "https://test-issuer.com", "aud": "test-client-id", "exp": time.Now().Add(1 * time.Hour).Unix(),
 					"iat": time.Now().Unix(), "nbf": time.Now().Unix(), "sub": "test-subject", "email": "user@disallowed.com", // Match email
-					"jti": generateRandomString(16), // Unique JTI
+					"jti": generateRandomString(16),
 				})
 				session.SetAccessToken(freshToken)
-				session.SetIDToken(freshToken) // Ensure ID token is also set
+				session.SetIDToken(freshToken)
 				session.SetRefreshToken("valid-refresh-token")
 			},
 			requestHeaders: map[string]string{
@@ -841,29 +788,25 @@ func TestServeHTTP(t *testing.T) {
 		},
 	}
 
-	// Configure allowed domains for domain restriction tests
-	// This allows example.com but not disallowed.com
+	// example.com is allowed, disallowed.com is not.
 	ts.tOidc.allowedUserDomains = map[string]struct{}{
 		"example.com": {},
 	}
 
-	// Use mock JWK cache to enable proper token verification
 	ts.tOidc.jwkCache = ts.mockJWKCache
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Reset token blacklist and cache for each test to prevent token replay detection errors
-			ts.tOidc.tokenBlacklist = NewCache() // Use generic cache for blacklist
+			// Fresh blacklist and cache avoid replay detection.
+			ts.tOidc.tokenBlacklist = NewCache()
 			ts.tOidc.tokenCache = NewTokenCache()
 
-			// Store original tokenVerifier to restore later
 			origTokenVerifier := ts.tOidc.tokenVerifier
 
-			// Create a mock tokenVerifier that clears the replay cache before verification
-			// This prevents replay detection when the same token is verified multiple times within a test
+			// Clears the replay cache before verifying, so one token can be verified repeatedly.
 			mockTokenVerifier := &MockTokenVerifier{
 				VerifyFunc: func(token string) error {
-					// For test tokens, perform basic validation without JWKS dependency
+					// Test tokens are checked without JWKS.
 					if isTestToken(token) {
 						// Parse the token to check basic validity and expiration
 						claims, err := extractClaims(token)
@@ -871,21 +814,19 @@ func TestServeHTTP(t *testing.T) {
 							return fmt.Errorf("token parsing failed: %v", err)
 						}
 
-						// Check token expiration
 						if exp, ok := claims["exp"].(float64); ok {
 							if time.Now().Unix() > int64(exp) {
 								return fmt.Errorf("token has expired")
 							}
 						}
 
-						// Token is valid for test purposes - also cache the claims like the real verifier would
+						// Cache the claims as the real verifier would.
 						if ts.tOidc.tokenCache != nil {
 							ts.tOidc.tokenCache.Set(token, claims, time.Hour)
 						}
 						return nil
 					}
 
-					// For non-test tokens, call the original verifier
 					if origTokenVerifier != nil {
 						return origTokenVerifier.VerifyToken(token)
 					}
@@ -893,20 +834,17 @@ func TestServeHTTP(t *testing.T) {
 				},
 			}
 
-			// Replace tokenVerifier with our mock
 			ts.tOidc.tokenVerifier = mockTokenVerifier
 
-			// Restore original tokenVerifier after test
 			defer func() {
 				ts.tOidc.tokenVerifier = origTokenVerifier
 			}()
 
 			req := httptest.NewRequest("GET", tc.requestPath, nil)
-			// Set common headers needed by the logic (determineScheme, determineHost)
-			req.Header.Set("X-Forwarded-Proto", "http") // Or https if testing that
+			// determineScheme and determineHost need these.
+			req.Header.Set("X-Forwarded-Proto", "http")
 			req.Header.Set("X-Forwarded-Host", "testhost.com")
-			req.Host = "testhost.com" // Also set Host header
-			// Set request headers from test case
+			req.Host = "testhost.com"
 			if tc.requestHeaders != nil {
 				for key, value := range tc.requestHeaders {
 					req.Header.Set(key, value)
@@ -915,78 +853,63 @@ func TestServeHTTP(t *testing.T) {
 
 			rr := httptest.NewRecorder()
 
-			// Setup session if needed
 			session, err := ts.tOidc.sessionManager.GetSession(req)
 			if err != nil {
 				t.Fatalf("Test %s: Failed to get initial session: %v", tc.name, err)
 			}
 			if tc.setupSession != nil {
 				tc.setupSession(session)
-				// Save session to recorder to get cookies
 				saveRecorder := httptest.NewRecorder()
 				if err := session.Save(req, saveRecorder); err != nil {
 					t.Fatalf("Test %s: Failed to save initial session: %v", tc.name, err)
 				}
-				// Copy cookies from save recorder to the actual request
 				for _, cookie := range saveRecorder.Result().Cookies() {
 					req.AddCookie(cookie)
 				}
 			}
 
 			// Mocking setup for TokenExchanger
-			originalExchanger := ts.tOidc.tokenExchanger // Store original
+			originalExchanger := ts.tOidc.tokenExchanger
 			mockExchanger, isMock := originalExchanger.(*MockTokenExchanger)
 			if !isMock {
-				// This case should ideally not happen if Setup correctly assigns the mock,
-				// but handle it defensively.
+				// Setup assigns the mock exchanger, so this is defensive.
 				t.Logf("Warning: Default exchanger was not the mock. Creating a temporary mock.")
 				mockExchanger = &MockTokenExchanger{
 					ExchangeCodeFunc: originalExchanger.ExchangeCodeForToken,
 					RefreshTokenFunc: originalExchanger.GetNewTokenWithRefreshToken,
 					RevokeTokenFunc:  originalExchanger.RevokeTokenWithProvider,
 				}
-				ts.tOidc.tokenExchanger = mockExchanger // Temporarily assign mock
+				ts.tOidc.tokenExchanger = mockExchanger
 			}
 
-			// Override specific mock methods if needed for the test case
-			originalMockRefreshFunc := mockExchanger.RefreshTokenFunc // Store current mock func
+			originalMockRefreshFunc := mockExchanger.RefreshTokenFunc
 			if tc.mockRefreshTokenFunc != nil {
-				// Assign the test case specific mock function
 				mockExchanger.RefreshTokenFunc = tc.mockRefreshTokenFunc(originalExchanger.GetNewTokenWithRefreshToken)
 			}
 
-			// Call ServeHTTP
 			ts.tOidc.ServeHTTP(rr, req)
 
-			// Restore original exchanger and mock function state
 			ts.tOidc.tokenExchanger = originalExchanger
 			if tc.mockRefreshTokenFunc != nil && mockExchanger != nil {
-				// Restore the previous mock function if we overrode it
 				mockExchanger.RefreshTokenFunc = originalMockRefreshFunc
 			}
 
-			// Check response status
 			if rr.Code != tc.expectedStatus {
 				t.Errorf("Test %s: Expected status %d, got %d. Body: %s", tc.name, tc.expectedStatus, rr.Code, rr.Body.String())
 			}
 
-			// Check response body if expected
-			// Check response body if expected (handle JSON vs HTML)
 			if tc.expectedBody != "" {
-				// For JSON, compare directly
 				if strings.Contains(rr.Header().Get("Content-Type"), "application/json") {
 					if body := strings.TrimSpace(rr.Body.String()); body != tc.expectedBody {
 						t.Errorf("Test %s: Expected JSON body %q, got %q", tc.name, tc.expectedBody, body)
 					}
-				} else if tc.expectedBody == "OK" { // Simple check for the "OK" body from next handler
+				} else if tc.expectedBody == "OK" {
 					if body := strings.TrimSpace(rr.Body.String()); body != tc.expectedBody {
 						t.Errorf("Test %s: Expected body %q, got %q", tc.name, tc.expectedBody, body)
 					}
 				}
-				// Add more sophisticated HTML body checks if needed
 			}
 
-			// Perform post-request session assertions if defined
 			if tc.assertSessionAfterRequest != nil {
 				tc.assertSessionAfterRequest(t, rr, req, ts.tOidc.sessionManager)
 			}
@@ -1098,7 +1021,7 @@ func TestJWTVerify_MissingClaims(t *testing.T) {
 			"kid": "test-key-id",
 		},
 		Claims: map[string]interface{}{
-			// Missing 'iss', 'aud', 'exp', 'iat', 'sub'
+			// Missing iss, aud, exp, iat, sub
 		},
 	}
 
@@ -1181,8 +1104,6 @@ func TestHandleCallback(t *testing.T) {
 			name:        "Disallowed Email",
 			queryParams: "?code=test-code&state=test-csrf-token",
 			exchangeCodeForToken: func(code string, redirectURL string, codeVerifier string) (*TokenResponse, error) {
-				// Generate a unique token for this test case to avoid replay issues
-				// Use claims relevant to this test (disallowed email)
 				now := time.Now()
 				exp := now.Add(1 * time.Hour).Unix()
 				iat := now.Unix()
@@ -1194,9 +1115,9 @@ func TestHandleCallback(t *testing.T) {
 					"iat":   iat,
 					"nbf":   nbf,
 					"sub":   "test-subject-disallowed",
-					"email": "user@disallowed.com",    // The disallowed email for this test
-					"nonce": "test-nonce",             // Match the nonce set in sessionSetupFunc
-					"jti":   generateRandomString(16), // Unique JTI
+					"email": "user@disallowed.com",
+					"nonce": "test-nonce",
+					"jti":   generateRandomString(16),
 				})
 				if err != nil {
 					return nil, fmt.Errorf("failed to create disallowed token for test: %w", err)
@@ -1279,64 +1200,52 @@ func TestHandleCallback(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		// Capture range variable
 		t.Run(tc.name, func(t *testing.T) {
-			// Explicitly clear the shared blacklist at the start of each sub-test
-			// to ensure no state leaks, even though we expect the local one to be used.
-			// Note: This line might be redundant now that the verifier is local, but keep for safety.
-			ts.tOidc.tokenBlacklist = NewCache() // Use generic cache for blacklist
+			// Each subtest gets a fresh blacklist.
+			ts.tOidc.tokenBlacklist = NewCache()
 
 			logger := NewLogger("info")
 			sessionManager, _ := NewSessionManager("test-secret-key-that-is-at-least-32-bytes", false, "", "", 0, logger)
 
-			// Create a new instance for each test to avoid state carryover
+			// A new instance per case avoids state carryover.
 			instanceExtractClaimsFunc := tc.extractClaimsFunc
 			if instanceExtractClaimsFunc == nil {
-				instanceExtractClaimsFunc = extractClaims // Default to the real function if not provided by test case
+				instanceExtractClaimsFunc = extractClaims
 			}
 			tOidc := &TraefikOidc{
 				allowedUserDomains:  map[string]struct{}{"example.com": {}},
 				logger:              logger,
-				userIdentifierClaim: "email", // Required for claim extraction
-				// exchangeCodeForTokenFunc: tc.exchangeCodeForToken, // Removed field
-				extractClaimsFunc: instanceExtractClaimsFunc, // Use the potentially defaulted function
-				tokenVerifier:     nil,                       // Will be set to self below
-				jwtVerifier:       nil,                       // Temporarily nil, will be set below
-				sessionManager:    sessionManager,
-				tokenExchanger: &MockTokenExchanger{ // Create a new mock exchanger for this specific test run
+				userIdentifierClaim: "email", // Required for claim extraction.
+				extractClaimsFunc:   instanceExtractClaimsFunc,
+				tokenVerifier:       nil,
+				jwtVerifier:         nil,
+				sessionManager:      sessionManager,
+				tokenExchanger: &MockTokenExchanger{
 					ExchangeCodeFunc: func(ctx context.Context, grantType, codeOrToken, redirectURL, codeVerifier string) (*TokenResponse, error) {
-						// Wrap the test case function to match the required signature
 						if tc.exchangeCodeForToken != nil {
-							// Only call if the test case provided a function
 							return tc.exchangeCodeForToken(codeOrToken, redirectURL, codeVerifier)
 						}
-						// Provide a default behavior or error if no mock was provided for this test case
 						return nil, fmt.Errorf("mock ExchangeCodeFunc not implemented for this test case")
 					},
-					// Keep other mock funcs nil or provide defaults if needed by other parts of handleCallback
 				},
-				tokenCache:     NewTokenCache(),              // Initialize token cache
-				limiter:        rate.NewLimiter(rate.Inf, 0), // Initialize rate limiter
-				tokenBlacklist: NewCache(),                   // Initialize token blacklist cache
+				tokenCache:     NewTokenCache(),
+				limiter:        rate.NewLimiter(rate.Inf, 0),
+				tokenBlacklist: NewCache(),
 
-				// Add potentially missing fields based on New() comparison
 				clientID:     ts.tOidc.clientID,
 				audience:     ts.tOidc.clientID,
 				issuerURL:    ts.tOidc.issuerURL,
-				jwkCache:     ts.tOidc.jwkCache, // Use the mock cache from TestSuite
+				jwkCache:     ts.tOidc.jwkCache,
 				httpClient:   ts.tOidc.httpClient,
-				initComplete: make(chan struct{}), // Initialize the channel
-				// Setting other fields like paths, enablePKCE etc. if needed
+				initComplete: make(chan struct{}),
 			}
-			tOidc.tokenVerifier = tOidc // Point tokenVerifier to the local instance NOW
-			tOidc.jwtVerifier = tOidc   // Point jwtVerifier to the local instance NOW
-			close(tOidc.initComplete)   // Mark this test instance as initialized
+			tOidc.tokenVerifier = tOidc
+			tOidc.jwtVerifier = tOidc
+			close(tOidc.initComplete)
 
-			// Create request and response recorder
 			req := httptest.NewRequest("GET", "/callback"+tc.queryParams, nil)
 			rr := httptest.NewRecorder()
 
-			// Create session
 			session, err := sessionManager.GetSession(req)
 			if err != nil {
 				t.Fatalf("Failed to get session: %v", err)
@@ -1348,18 +1257,14 @@ func TestHandleCallback(t *testing.T) {
 				t.Fatalf("Failed to save session: %v", err)
 			}
 
-			// Copy cookies to the new request
 			for _, cookie := range rr.Result().Cookies() {
 				req.AddCookie(cookie)
 			}
 
-			// Reset response recorder for the actual test
 			rr = httptest.NewRecorder()
 
-			// Call handleCallback
 			tOidc.handleCallback(rr, req, redirectURL)
 
-			// Check response
 			if rr.Code != tc.expectedStatus {
 				t.Errorf("Expected status %d, got %d", tc.expectedStatus, rr.Code)
 			}
@@ -1411,20 +1316,20 @@ func TestIsAllowedDomain(t *testing.T) {
 			name:           "Case-insensitive email matching for specific user",
 			email:          "Specific.User@otherdomain.com", // Mixed case
 			allowedDomains: map[string]struct{}{"example.com": {}},
-			allowedUsers:   map[string]struct{}{"specific.user@otherdomain.com": {}}, // Lowercase
+			allowedUsers:   map[string]struct{}{"specific.user@otherdomain.com": {}},
 			allowed:        true,
 		},
 		{
 			name:           "Only allowed users configured (no domains)",
 			email:          "specific.user@otherdomain.com",
-			allowedDomains: map[string]struct{}{}, // Empty allowed domains
+			allowedDomains: map[string]struct{}{},
 			allowedUsers:   map[string]struct{}{"specific.user@otherdomain.com": {}},
 			allowed:        true,
 		},
 		{
 			name:           "User not in allowed list when only specific users configured",
 			email:          "other.user@otherdomain.com",
-			allowedDomains: map[string]struct{}{}, // Empty allowed domains
+			allowedDomains: map[string]struct{}{},
 			allowedUsers:   map[string]struct{}{"specific.user@otherdomain.com": {}},
 			allowed:        false,
 		},
@@ -1439,7 +1344,6 @@ func TestIsAllowedDomain(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Configure TraefikOidc instance for this test case
 			tOidc := ts.tOidc
 			tOidc.allowedUserDomains = tc.allowedDomains
 			tOidc.allowedUsers = tc.allowedUsers
@@ -1464,7 +1368,7 @@ func TestIsAllowedUser(t *testing.T) {
 		userIdentifier      string
 		allowed             bool
 	}{
-		// Email-based identification (default behavior)
+		// Email-based identification (default).
 		{
 			name:                "Email identifier - allowed domain",
 			userIdentifier:      "user@example.com",
@@ -1490,7 +1394,7 @@ func TestIsAllowedUser(t *testing.T) {
 			allowed:             true,
 		},
 
-		// Non-email identifier (sub claim - for Azure AD users without email)
+		// Non-email identifier (sub claim, for Azure AD users without email).
 		{
 			name:                "Sub identifier - allowed in allowedUsers",
 			userIdentifier:      "abc12345-6789-0abc-def0-123456789abc",
@@ -1511,7 +1415,7 @@ func TestIsAllowedUser(t *testing.T) {
 			name:                "Sub identifier - allowedDomains ignored for non-email",
 			userIdentifier:      "user-id-12345",
 			userIdentifierClaim: "sub",
-			allowedDomains:      map[string]struct{}{"example.com": {}}, // Should be ignored
+			allowedDomains:      map[string]struct{}{"example.com": {}}, // ignored for non-email identifiers
 			allowedUsers:        map[string]struct{}{"user-id-12345": {}},
 			allowed:             true,
 		},
@@ -1547,7 +1451,7 @@ func TestIsAllowedUser(t *testing.T) {
 			name:                "UPN identifier - allowed user (looks like email but use sub logic)",
 			userIdentifier:      "user@tenant.onmicrosoft.com",
 			userIdentifierClaim: "upn",
-			allowedDomains:      map[string]struct{}{"example.com": {}}, // Different domain, should be ignored
+			allowedDomains:      map[string]struct{}{"example.com": {}},
 			allowedUsers:        map[string]struct{}{"user@tenant.onmicrosoft.com": {}},
 			allowed:             true,
 		},
@@ -1565,7 +1469,6 @@ func TestIsAllowedUser(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Configure TraefikOidc instance for this test case
 			tOidc := ts.tOidc
 			tOidc.allowedUserDomains = tc.allowedDomains
 			tOidc.allowedUsers = tc.allowedUsers
@@ -1581,7 +1484,7 @@ func TestIsAllowedUser(t *testing.T) {
 }
 
 func TestUserIdentifierClaimExtraction(t *testing.T) {
-	// Test that the correct claim is extracted based on userIdentifierClaim config
+	// userIdentifierClaim selects which claim is extracted.
 	tests := []struct {
 		name                string
 		userIdentifierClaim string
@@ -1654,7 +1557,7 @@ func TestUserIdentifierClaimExtraction(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Extract user identifier using the same logic as auth_flow.go
+			// Same logic as auth_flow.go.
 			userIdentifier, _ := tc.claims[tc.userIdentifierClaim].(string)
 			usedFallback := false
 
@@ -1695,19 +1598,17 @@ func TestOIDCHandler(t *testing.T) {
 			name:        "Missing Code",
 			queryParams: "",
 			sessionSetupFunc: func(session *sessions.Session) {
-				// Set CSRF and nonce values in session
 				session.Values["csrf"] = "test-csrf-token"
 				session.Values["nonce"] = "test-nonce"
 			},
 			exchangeCodeForToken: func(code string, redirectURL string, codeVerifier string) (*TokenResponse, error) {
-				// Simulate token exchange
 				return &TokenResponse{
 					IDToken:      ts.token,
 					RefreshToken: "test-refresh-token",
 				}, nil
 			},
 			extractClaimsFunc: func(tokenString string) (map[string]interface{}, error) {
-				// Simulate extraction of claims with invalid nonce
+				// Claims with an invalid nonce.
 				return map[string]interface{}{
 					"email": "user@example.com",
 					"nonce": "invalid-nonce",
@@ -1719,19 +1620,16 @@ func TestOIDCHandler(t *testing.T) {
 			name:        "Missing Nonce in Claims",
 			queryParams: "?code=test-code&state=test-csrf-token",
 			sessionSetupFunc: func(session *sessions.Session) {
-				// Set CSRF and nonce values in session
 				session.Values["csrf"] = "test-csrf-token"
 				session.Values["nonce"] = "test-nonce"
 			},
 			exchangeCodeForToken: func(code string, redirectURL string, codeVerifier string) (*TokenResponse, error) {
-				// Simulate token exchange
 				return &TokenResponse{
 					IDToken:      ts.token,
 					RefreshToken: "test-refresh-token",
 				}, nil
 			},
 			extractClaimsFunc: func(tokenString string) (map[string]interface{}, error) {
-				// Simulate extraction of claims without nonce
 				return map[string]interface{}{
 					"email": "user@example.com",
 				}, nil
@@ -1742,19 +1640,16 @@ func TestOIDCHandler(t *testing.T) {
 			name:        "Invalid State Parameter",
 			queryParams: "?code=test-code&state=invalid-csrf-token",
 			sessionSetupFunc: func(session *sessions.Session) {
-				// Set CSRF and nonce values in session
 				session.Values["csrf"] = "test-csrf-token"
 				session.Values["nonce"] = "test-nonce"
 			},
 			exchangeCodeForToken: func(code string, redirectURL string, codeVerifier string) (*TokenResponse, error) {
-				// Simulate token exchange
 				return &TokenResponse{
 					IDToken:      ts.token,
 					RefreshToken: "test-refresh-token",
 				}, nil
 			},
 			extractClaimsFunc: func(tokenString string) (map[string]interface{}, error) {
-				// Simulate extraction of claims
 				return map[string]interface{}{
 					"email": "user@example.com",
 					"nonce": "test-nonce",
@@ -1766,19 +1661,17 @@ func TestOIDCHandler(t *testing.T) {
 			name:        "Nonce Mismatch",
 			queryParams: "?code=test-code&state=test-csrf-token",
 			sessionSetupFunc: func(session *sessions.Session) {
-				// Set CSRF and nonce values in session
 				session.Values["csrf"] = "test-csrf-token"
 				session.Values["nonce"] = "test-nonce"
 			},
 			exchangeCodeForToken: func(code string, redirectURL string, codeVerifier string) (*TokenResponse, error) {
-				// Simulate token exchange
 				return &TokenResponse{
 					IDToken:      ts.token,
 					RefreshToken: "test-refresh-token",
 				}, nil
 			},
 			extractClaimsFunc: func(tokenString string) (map[string]interface{}, error) {
-				// Simulate extraction of claims with mismatched nonce
+				// Claims with a mismatched nonce.
 				return map[string]interface{}{
 					"email": "user@example.com",
 					"nonce": "invalid-nonce",
@@ -1789,26 +1682,21 @@ func TestOIDCHandler(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		// Capture range variable
 		t.Run(tc.name, func(t *testing.T) {
 			// Reset token blacklist and cache
-			ts.tOidc.tokenBlacklist = NewCache() // Use generic cache for blacklist
+			ts.tOidc.tokenBlacklist = NewCache()
 			ts.tOidc.tokenCache = NewTokenCache()
 			ts.tOidc.limiter = rate.NewLimiter(rate.Every(time.Second), 10)
 
-			// Set up the test case
 			if tc.blacklist {
-				// Use Set with a duration. Value 'true' is arbitrary.
 				ts.tOidc.tokenBlacklist.Set(ts.token, true, 1*time.Hour)
 			}
 
 			if tc.rateLimit {
-				// Exceed rate limit
 				ts.tOidc.limiter = rate.NewLimiter(rate.Every(time.Hour), 0)
 			}
 
 			if tc.cacheToken {
-				// Cache the token with dummy claims
 				ts.tOidc.tokenCache.Set(ts.token, map[string]interface{}{
 					"empty": "claim",
 				}, 60)
@@ -1817,12 +1705,10 @@ func TestOIDCHandler(t *testing.T) {
 	}
 }
 
-// TestHandleLogout tests the logout functionality
 func TestHandleLogout(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Create mock revocation endpoint server
 	mockRevocationServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
 			t.Errorf("Expected POST request, got %s", r.Method)
@@ -1830,7 +1716,6 @@ func TestHandleLogout(t *testing.T) {
 		if err := r.ParseForm(); err != nil {
 			t.Fatalf("Failed to parse form: %v", err)
 		}
-		// Verify the required parameters are present
 		if r.Form.Get("token") == "" {
 			t.Error("Missing token parameter")
 		}
@@ -1904,7 +1789,7 @@ func TestHandleLogout(t *testing.T) {
 				revocationURL:  mockRevocationServer.URL,
 				endSessionURL:  tc.endSessionURL,
 				logger:         logger,
-				tokenBlacklist: NewCache(), // Use generic cache for blacklist
+				tokenBlacklist: NewCache(),
 				httpClient:     &http.Client{},
 				clientID:       "test-client-id",
 				audience:       "test-client-id",
@@ -1914,14 +1799,11 @@ func TestHandleLogout(t *testing.T) {
 				sessionManager: sessionManager,
 			}
 
-			// Create request with proper headers
 			req := httptest.NewRequest("GET", "/logout", nil)
 			req.Header.Set("Host", tc.host)
 
-			// Create a response recorder
 			rr := httptest.NewRecorder()
 
-			// Get a session
 			session, err := sessionManager.GetSession(req)
 			if err != nil {
 				t.Fatalf("Failed to get session: %v", err)
@@ -1933,18 +1815,14 @@ func TestHandleLogout(t *testing.T) {
 				t.Fatalf("Failed to save session: %v", err)
 			}
 
-			// Copy cookies to the new request
 			for _, cookie := range rr.Result().Cookies() {
 				req.AddCookie(cookie)
 			}
 
-			// Reset response recorder
 			rr = httptest.NewRecorder()
 
-			// Handle logout
 			tOidc.handleLogout(rr, req)
 
-			// Check response
 			if rr.Code != tc.expectedStatus {
 				t.Errorf("Expected status %d, got %d", tc.expectedStatus, rr.Code)
 			}
@@ -1956,13 +1834,11 @@ func TestHandleLogout(t *testing.T) {
 				}
 			}
 
-			// Verify session is cleared
 			updatedSession, err := sessionManager.GetSession(req)
 			if err != nil {
 				t.Fatalf("Failed to get updated session: %v", err)
 			}
 
-			// Verify tokens are cleared
 			if token := updatedSession.GetAccessToken(); token != "" {
 				t.Error("Access token not cleared")
 			}
@@ -1973,7 +1849,6 @@ func TestHandleLogout(t *testing.T) {
 				t.Error("Session still marked as authenticated")
 			}
 
-			// Check token blacklist
 			if token := session.GetAccessToken(); token != "" {
 				if _, exists := tOidc.tokenBlacklist.Get(token); !exists {
 					t.Error("Access token was not blacklisted in cache")
@@ -1988,7 +1863,6 @@ func TestHandleLogout(t *testing.T) {
 	}
 }
 
-// TestRevokeTokenWithProvider tests the token revocation with provider
 func TestRevokeTokenWithProvider(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -2018,9 +1892,7 @@ func TestRevokeTokenWithProvider(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Create test server
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// Verify request method and content type
 				if r.Method != "POST" {
 					t.Errorf("Expected POST request, got %s", r.Method)
 				}
@@ -2028,7 +1900,6 @@ func TestRevokeTokenWithProvider(t *testing.T) {
 					t.Errorf("Expected Content-Type application/x-www-form-urlencoded, got %s", ct)
 				}
 
-				// Verify form values
 				if err := r.ParseForm(); err != nil {
 					t.Fatalf("Failed to parse form: %v", err)
 				}
@@ -2049,10 +1920,8 @@ func TestRevokeTokenWithProvider(t *testing.T) {
 			}))
 			defer server.Close()
 
-			// Set revocation URL to test server
 			ts.tOidc.revocationURL = server.URL
 
-			// Test token revocation
 			err := ts.tOidc.RevokeTokenWithProvider(tc.token, tc.tokenType)
 			if tc.expectError && err == nil {
 				t.Error("Expected error but got nil")
@@ -2064,7 +1933,6 @@ func TestRevokeTokenWithProvider(t *testing.T) {
 	}
 }
 
-// TestRevokeToken tests the token revocation functionality
 func TestRevokeToken(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -2074,34 +1942,27 @@ func TestRevokeToken(t *testing.T) {
 		"exp": float64(time.Now().Add(time.Hour).Unix()),
 	}
 
-	// Test token revocation
 	t.Run("Token revocation", func(t *testing.T) {
-		// Create a new instance for this specific test
 		tOidc := &TraefikOidc{
-			tokenBlacklist: NewCache(), // Use generic cache for blacklist
+			tokenBlacklist: NewCache(),
 			tokenCache:     NewTokenCache(),
-			logger:         NewLogger("info"), // Initialize the logger
+			logger:         NewLogger("info"),
 		}
 
-		// Cache the token
 		tOidc.tokenCache.Set(token, claims, time.Hour)
 
-		// Revoke the token
 		tOidc.RevokeToken(token)
 
-		// Verify token was removed from cache
 		if _, exists := tOidc.tokenCache.Get(token); exists {
 			t.Error("Token was not removed from cache")
 		}
 
-		// Verify token was added to blacklist cache
 		if _, exists := tOidc.tokenBlacklist.Get(token); !exists {
 			t.Error("Token was not added to blacklist")
 		}
 	})
 }
 
-// Add this new test function
 func TestBuildLogoutURL(t *testing.T) {
 	tests := []struct {
 		name               string
@@ -2156,7 +2017,6 @@ func TestBuildLogoutURL(t *testing.T) {
 	}
 }
 
-// Add this new test function
 func TestHandleExpiredToken(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -2170,7 +2030,6 @@ func TestHandleExpiredToken(t *testing.T) {
 			name: "Basic expired token",
 			setupSession: func(session *SessionData) {
 				session.SetAuthenticated(true)
-				// Create an expired token for this test
 				expiredToken, _ := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 					"iss": "https://test-issuer.com", "aud": "test-client-id", "exp": time.Now().Add(-1 * time.Hour).Unix(),
 					"iat": time.Now().Add(-2 * time.Hour).Unix(), "nbf": time.Now().Add(-2 * time.Hour).Unix(),
@@ -2185,7 +2044,6 @@ func TestHandleExpiredToken(t *testing.T) {
 			name: "Session with additional values",
 			setupSession: func(session *SessionData) {
 				session.SetAuthenticated(true)
-				// Create an expired token for this test
 				expiredToken, _ := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", map[string]interface{}{
 					"iss": "https://test-issuer.com", "aud": "test-client-id", "exp": time.Now().Add(-1 * time.Hour).Unix(),
 					"iat": time.Now().Add(-2 * time.Hour).Unix(), "nbf": time.Now().Add(-2 * time.Hour).Unix(),
@@ -2216,29 +2074,23 @@ func TestHandleExpiredToken(t *testing.T) {
 			}
 			close(tOidc.initComplete)
 
-			// Create request
 			req := httptest.NewRequest("GET", tc.expectedPath, nil)
 			rr := httptest.NewRecorder()
 
-			// Get session
 			session, err := sessionManager.GetSession(req)
 			if err != nil {
 				t.Fatalf("Failed to get session: %v", err)
 			}
 
-			// Setup session data
 			tc.setupSession(session)
 
-			// Handle expired token
 			tOidc.handleExpiredToken(rr, req, session, tc.expectedPath)
 
-			// Get the updated session to verify changes
 			updatedSession, err := sessionManager.GetSession(req)
 			if err != nil {
 				t.Fatalf("Failed to get updated session: %v", err)
 			}
 
-			// Verify main session values
 			if updatedSession.GetCSRF() == "" {
 				t.Error("CSRF token not set")
 			}
@@ -2249,7 +2101,6 @@ func TestHandleExpiredToken(t *testing.T) {
 				t.Error("Nonce not set")
 			}
 
-			// Verify tokens are cleared
 			if token := updatedSession.GetAccessToken(); token != "" {
 				t.Error("Access token not cleared")
 			}
@@ -2257,7 +2108,6 @@ func TestHandleExpiredToken(t *testing.T) {
 				t.Error("Refresh token not cleared")
 			}
 
-			// Verify redirect status
 			if rr.Code != http.StatusFound {
 				t.Errorf("Expected status %d, got %d", http.StatusFound, rr.Code)
 			}
@@ -2265,7 +2115,6 @@ func TestHandleExpiredToken(t *testing.T) {
 	}
 }
 
-// Add this new test function
 func TestExtractGroupsAndRoles(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -2321,7 +2170,6 @@ func TestExtractGroupsAndRoles(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Create a test token with the claims
 			token, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", tc.claims)
 			if err != nil {
 				t.Fatalf("Failed to create test token: %v", err)
@@ -2338,12 +2186,10 @@ func TestExtractGroupsAndRoles(t *testing.T) {
 					t.Errorf("Unexpected error: %v", err)
 				}
 
-				// Compare groups
 				if !stringSliceEqual(groups, tc.expectGroups) {
 					t.Errorf("Expected groups %v, got %v", tc.expectGroups, groups)
 				}
 
-				// Compare roles
 				if !stringSliceEqual(roles, tc.expectRoles) {
 					t.Errorf("Expected roles %v, got %v", tc.expectRoles, roles)
 				}
@@ -2352,16 +2198,13 @@ func TestExtractGroupsAndRoles(t *testing.T) {
 	}
 }
 
-// TestMultipleMiddlewareInstances verifies that multiple middleware instances
-// can be created and initialized properly for different routes
+// Multiple middleware instances initialize for different routes.
 func TestMultipleMiddlewareInstances(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping test in short mode")
 	}
 
-	// Create mock provider metadata server. Issuer + endpoints must share the
-	// host with ProviderURL (the httptest server), otherwise the discovery doc
-	// is rejected as poisoned (audit ranks 21/22). Derive them from the server.
+	// Issuer and endpoints must share the ProviderURL host, or discovery is rejected as poisoned.
 	var mockServer *httptest.Server
 	mockServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/openid-configuration" {
@@ -2380,7 +2223,6 @@ func TestMultipleMiddlewareInstances(t *testing.T) {
 	}))
 	defer mockServer.Close()
 
-	// Create base config
 	config := &Config{
 		ProviderURL:          mockServer.URL,
 		ClientID:             "test-client",
@@ -2390,7 +2232,6 @@ func TestMultipleMiddlewareInstances(t *testing.T) {
 		RateLimit:            100,
 	}
 
-	// Create multiple middleware instances
 	routes := []string{"/api/v1", "/api/v2", "/api/v3"}
 	var middlewares []*TraefikOidc
 
@@ -2403,7 +2244,6 @@ func TestMultipleMiddlewareInstances(t *testing.T) {
 			t.Fatalf("Failed to create middleware for route %s: %v", route, err)
 		}
 
-		// Type assert to access internal fields
 		if m, ok := middleware.(*TraefikOidc); ok {
 			middlewares = append(middlewares, m)
 		} else {
@@ -2411,7 +2251,6 @@ func TestMultipleMiddlewareInstances(t *testing.T) {
 		}
 	}
 
-	// Clean up all middleware instances to prevent goroutine leaks
 	defer func() {
 		for i, m := range middlewares {
 			if err := m.Close(); err != nil {
@@ -2420,7 +2259,6 @@ func TestMultipleMiddlewareInstances(t *testing.T) {
 		}
 	}()
 
-	// Wait for all instances to initialize
 	for i, m := range middlewares {
 		select {
 		case <-m.initComplete:
@@ -2428,9 +2266,7 @@ func TestMultipleMiddlewareInstances(t *testing.T) {
 			t.Fatalf("Middleware instance %d failed to initialize", i)
 		}
 
-		// Verify each instance has its own unique configuration. Issuer is now
-		// pinned to the provider host (audit ranks 21/22), so it equals the
-		// mock server URL rather than a fixed literal.
+		// The issuer is pinned to the provider host, so it equals the mock server URL.
 		if m.issuerURL != mockServer.URL {
 			t.Errorf("Instance %d: Expected issuer URL %s, got %s", i, mockServer.URL, m.issuerURL)
 		}
@@ -2448,41 +2284,29 @@ func TestMultipleMiddlewareInstances(t *testing.T) {
 		}
 	}
 
-	// Test that each instance can handle requests independently
 	for i, m := range middlewares {
 		req := httptest.NewRequest("GET", routes[i]+"/protected", nil)
 		rr := httptest.NewRecorder()
 
 		m.ServeHTTP(rr, req)
 
-		// Should redirect (302) to the auth flow since not authenticated. The
-		// absolute auth URL is not asserted here: with issuer pinning (audit
-		// ranks 21/22) the discovery host equals the httptest server host,
-		// which is loopback, so buildAuthURL's SSRF guard legitimately refuses
-		// to emit a loopback authorization URL in this test environment. The
-		// per-instance auth/token/jwks/issuer URLs were already verified above;
-		// here we only confirm each instance independently triggers a redirect.
+		// The auth URL is not asserted: discovery uses a loopback host, which buildAuthURL's SSRF
+		// guard refuses. Only the redirect is checked.
 		if rr.Code != http.StatusFound {
 			t.Errorf("Instance %d: Expected redirect status %d, got %d", i, http.StatusFound, rr.Code)
 		}
 	}
 }
 
-// TestMultiRealmMetadataRefreshIsolation verifies that multiple middleware instances
-// with different provider URLs (e.g., different Keycloak realms) get separate
-// metadata refresh tasks. This addresses the issue reported in PR #88.
+// Instances with different provider URLs (such as Keycloak realms) get separate metadata refresh
+// tasks.
 func TestMultiRealmMetadataRefreshIsolation(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping test in short mode")
 	}
 
-	// Create two mock provider metadata servers simulating different Keycloak realms
-	// Issuer + endpoints must share the host with each realm's ProviderURL
-	// (the httptest server), otherwise the discovery doc is rejected as
-	// poisoned (audit ranks 21/22). Keep the distinguishing /realms/realmN
-	// path so the per-realm isolation assertions below still hold, but base
-	// the host on the server URL — which is exactly what a same-host Keycloak
-	// deployment looks like.
+	// Each realm's issuer and endpoints must share its ProviderURL host; the /realms/realmN paths
+	// keep them apart.
 	var realm1Server *httptest.Server
 	realm1Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/openid-configuration" {
@@ -2519,7 +2343,6 @@ func TestMultiRealmMetadataRefreshIsolation(t *testing.T) {
 	}))
 	defer realm2Server.Close()
 
-	// Config for realm1
 	config1 := &Config{
 		ProviderURL:          realm1Server.URL,
 		ClientID:             "realm1-client",
@@ -2530,7 +2353,6 @@ func TestMultiRealmMetadataRefreshIsolation(t *testing.T) {
 		RateLimit:            100,
 	}
 
-	// Config for realm2
 	config2 := &Config{
 		ProviderURL:          realm2Server.URL,
 		ClientID:             "realm2-client",
@@ -2541,7 +2363,6 @@ func TestMultiRealmMetadataRefreshIsolation(t *testing.T) {
 		RateLimit:            100,
 	}
 
-	// Create middleware instances for both realms
 	middleware1, err := New(context.Background(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}), config1, "realm1-middleware")
@@ -2562,7 +2383,6 @@ func TestMultiRealmMetadataRefreshIsolation(t *testing.T) {
 		t.Fatalf("Middleware is not of type *TraefikOidc")
 	}
 
-	// Clean up middleware instances
 	defer func() {
 		if err := m1.Close(); err != nil {
 			t.Errorf("Failed to close realm1 middleware: %v", err)
@@ -2572,7 +2392,6 @@ func TestMultiRealmMetadataRefreshIsolation(t *testing.T) {
 		}
 	}()
 
-	// Wait for both instances to initialize
 	select {
 	case <-m1.initComplete:
 	case <-time.After(5 * time.Second):
@@ -2585,7 +2404,6 @@ func TestMultiRealmMetadataRefreshIsolation(t *testing.T) {
 		t.Fatalf("Realm2 middleware failed to initialize")
 	}
 
-	// Verify each instance has the correct issuer URL from their respective realms
 	if !strings.Contains(m1.issuerURL, "realm1") {
 		t.Errorf("Realm1 middleware expected issuer with realm1, got %s", m1.issuerURL)
 	}
@@ -2593,12 +2411,10 @@ func TestMultiRealmMetadataRefreshIsolation(t *testing.T) {
 		t.Errorf("Realm2 middleware expected issuer with realm2, got %s", m2.issuerURL)
 	}
 
-	// Verify provider URLs are different
 	if m1.providerURL == m2.providerURL {
 		t.Errorf("Both middlewares should have different provider URLs, got same: %s", m1.providerURL)
 	}
 
-	// Test that each middleware can handle requests independently
 	req1 := httptest.NewRequest("GET", "/realm1/protected", nil)
 	rr1 := httptest.NewRecorder()
 	m1.ServeHTTP(rr1, req1)
@@ -2607,7 +2423,6 @@ func TestMultiRealmMetadataRefreshIsolation(t *testing.T) {
 	rr2 := httptest.NewRecorder()
 	m2.ServeHTTP(rr2, req2)
 
-	// Both should redirect to their respective auth URLs
 	if rr1.Code != http.StatusFound {
 		t.Errorf("Realm1: Expected redirect status %d, got %d", http.StatusFound, rr1.Code)
 	}
@@ -2626,20 +2441,16 @@ func TestMultiRealmMetadataRefreshIsolation(t *testing.T) {
 	}
 }
 
-// TestMetadataRecoveryOnProviderFailure verifies that the middleware automatically
-// recovers when the OIDC provider becomes available after initial failure.
+// The middleware recovers when the provider becomes available after a failed start.
 func TestMetadataRecoveryOnProviderFailure(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping test in short mode")
 	}
 
-	// Track whether the provider is "available"
 	providerAvailable := false
 	var mu sync.Mutex
 
-	// Create mock provider that initially fails, then becomes available.
-	// Issuer + endpoints must share the host with ProviderURL (audit ranks
-	// 21/22), so derive them from the server URL.
+	// The provider fails first. Issuer and endpoints must share the ProviderURL host.
 	var mockServer *httptest.Server
 	mockServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -2647,9 +2458,8 @@ func TestMetadataRecoveryOnProviderFailure(t *testing.T) {
 		mu.Unlock()
 
 		if !available {
-			// A status startup discovery does not retry, so init fails at
-			// once and the test can drive request-path recovery (#147
-			// retries 404, 429 and 5xx at startup).
+			// 400 is not retried at startup (404, 429 and 5xx are), so init fails at once and the
+			// test can drive request-path recovery.
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -2678,7 +2488,6 @@ func TestMetadataRecoveryOnProviderFailure(t *testing.T) {
 		RateLimit:            100,
 	}
 
-	// Create middleware while provider is unavailable
 	middleware, err := New(context.Background(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}), config, "test-recovery")
@@ -2692,14 +2501,12 @@ func TestMetadataRecoveryOnProviderFailure(t *testing.T) {
 	}
 	defer m.Close()
 
-	// Wait for initial initialization to complete (it should fail)
 	select {
 	case <-m.initComplete:
 	case <-time.After(15 * time.Second):
 		t.Fatal("Initialization did not complete in time")
 	}
 
-	// Verify initial state - should be in failed state (no issuerURL)
 	m.metadataMu.RLock()
 	initialIssuer := m.issuerURL
 	m.metadataMu.RUnlock()
@@ -2708,7 +2515,6 @@ func TestMetadataRecoveryOnProviderFailure(t *testing.T) {
 		t.Errorf("Expected empty issuerURL after failed init, got: %s", initialIssuer)
 	}
 
-	// First request should get 503
 	req1 := httptest.NewRequest("GET", "/protected", nil)
 	rr1 := httptest.NewRecorder()
 	m.ServeHTTP(rr1, req1)
@@ -2717,24 +2523,19 @@ func TestMetadataRecoveryOnProviderFailure(t *testing.T) {
 		t.Errorf("Expected 503 when provider unavailable, got %d", rr1.Code)
 	}
 
-	// Now make the provider available
 	mu.Lock()
 	providerAvailable = true
 	mu.Unlock()
 
-	// Reset the retry timer to allow immediate retry. The field is atomic
-	// now, so no lock is needed.
+	// Zero the retry timer to allow an immediate retry.
 	atomic.StoreInt64(&m.lastMetadataRetryNano, 0)
 
-	// Second request should trigger recovery attempt
 	req2 := httptest.NewRequest("GET", "/protected", nil)
 	rr2 := httptest.NewRecorder()
 	m.ServeHTTP(rr2, req2)
 
-	// Give the async recovery a moment to complete
 	time.Sleep(100 * time.Millisecond)
 
-	// Check if recovery happened
 	m.metadataMu.RLock()
 	recoveredIssuer := m.issuerURL
 	m.metadataMu.RUnlock()
@@ -2743,7 +2544,6 @@ func TestMetadataRecoveryOnProviderFailure(t *testing.T) {
 		t.Error("Expected issuerURL to be recovered after provider became available")
 	}
 
-	// Third request should succeed (redirect to auth, not 503)
 	req3 := httptest.NewRequest("GET", "/protected", nil)
 	rr3 := httptest.NewRecorder()
 	m.ServeHTTP(rr3, req3)
@@ -2760,11 +2560,10 @@ func TestServeHTTPRolesAndGroups(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Create consistent timestamps for all test cases
 	now := time.Now()
 	exp := now.Add(1 * time.Hour).Unix()
-	iat := now.Add(-2 * time.Minute).Unix() // Account for clock skew
-	nbf := now.Add(-2 * time.Minute).Unix() // Account for clock skew
+	iat := now.Add(-2 * time.Minute).Unix() // backdated for clock skew
+	nbf := now.Add(-2 * time.Minute).Unix() // backdated for clock skew
 
 	tests := []struct {
 		allowedRolesAndGroups map[string]struct{}
@@ -2896,27 +2695,22 @@ func TestServeHTTPRolesAndGroups(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Create token with claims
 			token, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", tc.claims)
 			if err != nil {
 				t.Fatalf("Failed to create test token: %v", err)
 			}
 
-			// Create test handler
 			nextHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusOK)
 			})
 
-			// Configure OIDC middleware
 			tOidc := ts.tOidc
 			tOidc.next = nextHandler
 			tOidc.allowedRolesAndGroups = tc.allowedRolesAndGroups
 
-			// Create request
 			req := httptest.NewRequest("GET", "/protected", nil)
 			rr := httptest.NewRecorder()
 
-			// Set up session
 			session, err := tOidc.sessionManager.GetSession(req)
 			if err != nil {
 				t.Fatalf("Failed to get session: %v", err)
@@ -2929,23 +2723,18 @@ func TestServeHTTPRolesAndGroups(t *testing.T) {
 				t.Fatalf("Failed to save session: %v", err)
 			}
 
-			// Copy cookies to the new request
 			for _, cookie := range rr.Result().Cookies() {
 				req.AddCookie(cookie)
 			}
 
-			// Reset response recorder
 			rr = httptest.NewRecorder()
 
-			// Serve request
 			tOidc.ServeHTTP(rr, req)
 
-			// Check status code
 			if rr.Code != tc.expectedStatus {
 				t.Errorf("Expected status %d, got %d", tc.expectedStatus, rr.Code)
 			}
 
-			// Check headers if status is OK
 			if tc.expectedStatus == http.StatusOK {
 				for header, expectedValue := range tc.expectedHeaders {
 					if value := req.Header.Get(header); value != expectedValue {
@@ -2957,7 +2746,6 @@ func TestServeHTTPRolesAndGroups(t *testing.T) {
 	}
 }
 
-// Helper function to compare string slices
 func stringSliceEqual(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -2970,7 +2758,6 @@ func stringSliceEqual(a, b []string) bool {
 	return true
 }
 
-// TestExchangeTokensWithRedirects tests the token exchange process with redirects
 func TestExchangeTokensWithRedirects(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -2987,7 +2774,6 @@ func TestExchangeTokensWithRedirects(t *testing.T) {
 				redirectCount := 0
 				return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if redirectCount < 3 {
-						// Set a cookie before redirecting
 						http.SetCookie(w, &http.Cookie{
 							Name:  fmt.Sprintf("redirect-cookie-%d", redirectCount),
 							Value: "test-value",
@@ -2998,7 +2784,6 @@ func TestExchangeTokensWithRedirects(t *testing.T) {
 						return
 					}
 
-					// Verify all cookies from previous redirects are present
 					cookies := r.Cookies()
 					if len(cookies) != 3 {
 						t.Errorf("Expected 3 cookies, got %d", len(cookies))
@@ -3017,7 +2802,6 @@ func TestExchangeTokensWithRedirects(t *testing.T) {
 						}
 					}
 
-					// Return successful token response
 					w.Header().Set("Content-Type", "application/json")
 					json.NewEncoder(w).Encode(TokenResponse{
 						IDToken:      "test.id.token",
@@ -3048,11 +2832,9 @@ func TestExchangeTokensWithRedirects(t *testing.T) {
 			server := tc.setupServer()
 			defer server.Close()
 
-			// Configure the test instance
 			tOidc := ts.tOidc
 			tOidc.tokenURL = server.URL
 
-			// Test token exchange
 			response, err := tOidc.exchangeTokens(context.Background(), "authorization_code", "test-code", "http://callback", "test-code-verifier")
 
 			if tc.expectError {
@@ -3075,7 +2857,6 @@ func TestExchangeTokensWithRedirects(t *testing.T) {
 	}
 }
 
-// TestBuildAuthURL tests the buildAuthURL function with various URL scenarios
 func TestBuildAuthURL(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -3168,21 +2949,17 @@ func TestBuildAuthURL(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Configure the test instance
 			tOidc := ts.tOidc
 			tOidc.authURL = tc.authURL
 			tOidc.issuerURL = tc.issuerURL
 			tOidc.enablePKCE = tc.enablePKCE
 
-			// Call buildAuthURL with code challenge
 			result := tOidc.buildAuthURL(tc.redirectURL, tc.state, tc.nonce, tc.codeChallenge)
 
-			// Verify the URL starts with the expected prefix
 			if !strings.HasPrefix(result, tc.expectedPrefix) {
 				t.Errorf("Expected URL to start with %q, got %q", tc.expectedPrefix, result)
 			}
 
-			// Parse the resulting URL to verify query parameters
 			parsedURL, err := url.Parse(result)
 			if err != nil {
 				t.Fatalf("Failed to parse resulting URL: %v", err)
@@ -3203,7 +2980,6 @@ func TestBuildAuthURL(t *testing.T) {
 				}
 			}
 
-			// Verify PKCE parameters
 			if tc.checkPKCE {
 				if got := query.Get("code_challenge"); got != tc.codeChallenge {
 					t.Errorf("Expected code_challenge=%q, got %q", tc.codeChallenge, got)
@@ -3220,7 +2996,6 @@ func TestBuildAuthURL(t *testing.T) {
 				}
 			}
 
-			// Verify scopes are present and correct
 			if len(tOidc.scopes) > 0 {
 				expectedScopes := strings.Join(tOidc.scopes, " ")
 				if got := query.Get("scope"); got != expectedScopes {
@@ -3231,7 +3006,6 @@ func TestBuildAuthURL(t *testing.T) {
 	}
 }
 
-// TestExchangeCodeForToken tests the exchangeCodeForToken function with PKCE support
 func TestExchangeCodeForToken(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -3252,12 +3026,10 @@ func TestExchangeCodeForToken(t *testing.T) {
 						t.Fatalf("Failed to parse form: %v", err)
 					}
 
-					// Verify code_verifier is included
 					if codeVerifier := r.Form.Get("code_verifier"); codeVerifier != "test-code-verifier" {
 						t.Errorf("Expected code_verifier=test-code-verifier, got %s", codeVerifier)
 					}
 
-					// Return successful token response
 					w.Header().Set("Content-Type", "application/json")
 					json.NewEncoder(w).Encode(TokenResponse{
 						IDToken:      "test.id.token",
@@ -3279,12 +3051,10 @@ func TestExchangeCodeForToken(t *testing.T) {
 						t.Fatalf("Failed to parse form: %v", err)
 					}
 
-					// Verify code_verifier is NOT included
 					if codeVerifier := r.Form.Get("code_verifier"); codeVerifier != "" {
 						t.Errorf("Expected no code_verifier, got %s", codeVerifier)
 					}
 
-					// Return successful token response
 					w.Header().Set("Content-Type", "application/json")
 					json.NewEncoder(w).Encode(TokenResponse{
 						IDToken:      "test.id.token",
@@ -3306,12 +3076,10 @@ func TestExchangeCodeForToken(t *testing.T) {
 						t.Fatalf("Failed to parse form: %v", err)
 					}
 
-					// Verify code_verifier is NOT included
 					if codeVerifier := r.Form.Get("code_verifier"); codeVerifier != "" {
 						t.Errorf("Expected no code_verifier, got %s", codeVerifier)
 					}
 
-					// Return successful token response
 					w.Header().Set("Content-Type", "application/json")
 					json.NewEncoder(w).Encode(TokenResponse{
 						IDToken:      "test.id.token",
@@ -3330,12 +3098,10 @@ func TestExchangeCodeForToken(t *testing.T) {
 			server := tc.setupMock(t)
 			defer server.Close()
 
-			// Configure the test instance
 			tOidc := ts.tOidc
 			tOidc.tokenURL = server.URL
 			tOidc.enablePKCE = tc.enablePKCE
 
-			// Test exchangeCodeForToken
 			response, err := tOidc.exchangeCodeForToken("test-code", "http://callback", tc.codeVerifier)
 			if err != nil {
 				t.Errorf("Unexpected error: %v", err)
@@ -3349,26 +3115,22 @@ func TestExchangeCodeForToken(t *testing.T) {
 	}
 }
 
-// TestDefaultInitiateAuthentication_PreservesQueryParameters tests that defaultInitiateAuthentication preserves query parameters in the incoming path.
+// defaultInitiateAuthentication preserves the query parameters of the incoming path.
 func TestDefaultInitiateAuthentication_PreservesQueryParameters(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Create a request with query parameters
 	req := httptest.NewRequest("GET", "/protected/resource?param1=value1&param2=value2", nil)
 	responseRecorder := httptest.NewRecorder()
 
-	// Get session
 	session, err := ts.sessionManager.GetSession(req)
 	if err != nil {
 		t.Fatalf("Failed to get session: %v", err)
 	}
 
-	// Call defaultInitiateAuthentication
 	redirectURL := "http://example.com/callback"
 	ts.tOidc.defaultInitiateAuthentication(responseRecorder, req, session, redirectURL)
 
-	// Verify that the incoming path includes query parameters
 	incomingPath := session.GetIncomingPath()
 	expectedPath := "/protected/resource?param1=value1&param2=value2"
 	if incomingPath != expectedPath {
@@ -3376,9 +3138,9 @@ func TestDefaultInitiateAuthentication_PreservesQueryParameters(t *testing.T) {
 	}
 }
 
-// TestVerifyTimeConstraint tests the time constraint verification logic with separate past/future skew tolerances.
+// verifyTimeConstraint has separate past and future skew tolerances.
 func TestVerifyTimeConstraint(t *testing.T) {
-	// Define tolerances used in jwt.go (ensure they match)
+	// Must match the tolerances in jwt.go.
 	toleranceFuture := 2 * time.Minute
 	tolerancePast := 10 * time.Second
 
@@ -3391,7 +3153,6 @@ func TestVerifyTimeConstraint(t *testing.T) {
 		futureCheck bool // true for exp, false for iat/nbf
 		expectError bool
 	}{
-		// Expiration (future=true, tolerance=2min)
 		{
 			name:        "EXP: Valid (expires in 1 min)",
 			claimTime:   now.Add(1 * time.Minute),
@@ -3401,20 +3162,20 @@ func TestVerifyTimeConstraint(t *testing.T) {
 		},
 		{
 			name:        "EXP: Expired (expired 3 min ago)",
-			claimTime:   now.Add(-3 * time.Minute), // Outside 2min tolerance
+			claimTime:   now.Add(-3 * time.Minute), // outside 2min tolerance
 			claimName:   "exp",
 			futureCheck: true,
 			expectError: true,
 		},
 		{
 			name:        "EXP: Valid (expired 1 min ago, within 2min tolerance)",
-			claimTime:   now.Add(-1 * time.Minute), // Inside 2min tolerance
+			claimTime:   now.Add(-1 * time.Minute),
 			claimName:   "exp",
 			futureCheck: true,
-			expectError: false, // Should be allowed due to future tolerance
+			expectError: false,
 		},
 
-		// Issued At (future=false, tolerance=10s)
+		// Issued At: 10s past tolerance.
 		{
 			name:        "IAT: Valid (issued 1 min ago)",
 			claimTime:   now.Add(-1 * time.Minute),
@@ -3424,20 +3185,20 @@ func TestVerifyTimeConstraint(t *testing.T) {
 		},
 		{
 			name:        "IAT: Invalid (issued 15 sec in future)",
-			claimTime:   now.Add(15 * time.Second), // Outside 10s past tolerance
+			claimTime:   now.Add(15 * time.Second),
 			claimName:   "iat",
 			futureCheck: false,
-			expectError: true, // "token used before issued"
+			expectError: true,
 		},
 		{
 			name:        "IAT: Valid (issued 5 sec in future, within 10s tolerance)",
-			claimTime:   now.Add(5 * time.Second), // Inside 10s past tolerance
+			claimTime:   now.Add(5 * time.Second),
 			claimName:   "iat",
 			futureCheck: false,
-			expectError: false, // Should be allowed due to past tolerance
+			expectError: false,
 		},
 
-		// Not Before (future=false, tolerance=10s)
+		// Not Before: 10s past tolerance.
 		{
 			name:        "NBF: Valid (active 1 min ago)",
 			claimTime:   now.Add(-1 * time.Minute),
@@ -3447,21 +3208,21 @@ func TestVerifyTimeConstraint(t *testing.T) {
 		},
 		{
 			name:        "NBF: Invalid (active in 15 sec)",
-			claimTime:   now.Add(15 * time.Second), // Outside 10s past tolerance
+			claimTime:   now.Add(15 * time.Second),
 			claimName:   "nbf",
 			futureCheck: false,
-			expectError: true, // "token not yet valid"
+			expectError: true,
 		},
 		{
 			name:        "NBF: Valid (active in 5 sec, within 10s tolerance)",
-			claimTime:   now.Add(5 * time.Second), // Inside 10s past tolerance
+			claimTime:   now.Add(5 * time.Second),
 			claimName:   "nbf",
 			futureCheck: false,
-			expectError: false, // Should be allowed due to past tolerance
+			expectError: false,
 		},
 	}
 
-	// Temporarily adjust global tolerances for test consistency, then restore
+	// Pin the global tolerances, then restore them.
 	originalFutureTolerance := ClockSkewToleranceFuture
 	originalPastTolerance := ClockSkewTolerancePast
 	ClockSkewToleranceFuture = toleranceFuture
@@ -3473,7 +3234,6 @@ func TestVerifyTimeConstraint(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Convert claim time to float64 unix timestamp
 			unixTime := float64(tc.claimTime.Unix()) + float64(tc.claimTime.Nanosecond())/1e9
 
 			var err error
@@ -3492,7 +3252,7 @@ func TestVerifyTimeConstraint(t *testing.T) {
 				if err == nil {
 					t.Errorf("Expected error for claim %s at time %v (now=%v), but got nil", tc.claimName, tc.claimTime, now)
 				} else {
-					t.Logf("Got expected error: %v", err) // Log the error for confirmation
+					t.Logf("Got expected error: %v", err)
 				}
 			} else {
 				if err != nil {
@@ -3501,18 +3261,16 @@ func TestVerifyTimeConstraint(t *testing.T) {
 			}
 		})
 	}
-} // Add missing closing brace for TestVerifyTimeConstraint
+}
 
-// TestConcurrentTokenValidation tests thread safety of VerifyToken under
-// concurrent load.
+// VerifyToken is safe under concurrent load.
 func TestConcurrentTokenValidation(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Configure rate limiter to allow more requests for concurrent testing
-	ts.tOidc.limiter = rate.NewLimiter(rate.Limit(1000), 1000) // Allow 1000 requests per second with burst of 1000
+	// Raise the rate limit for concurrency.
+	ts.tOidc.limiter = rate.NewLimiter(rate.Limit(1000), 1000)
 
-	// Create multiple tokens with unique JTIs
 	var tokens []string
 	now := time.Now()
 	exp := now.Add(1 * time.Hour).Unix()
@@ -3539,7 +3297,6 @@ func TestConcurrentTokenValidation(t *testing.T) {
 		tokens = append(tokens, token)
 	}
 
-	// Test concurrent validation
 	const numGoroutines = 20
 	const numIterations = 5
 
@@ -3551,18 +3308,15 @@ func TestConcurrentTokenValidation(t *testing.T) {
 				tokenIndex := (goroutineID + i) % len(tokens)
 				token := tokens[tokenIndex]
 
-				// First validation should succeed
 				err := ts.tOidc.VerifyToken(token)
 				results <- err
 
-				// Subsequent validation with same token should also succeed (uses cache)
 				err = ts.tOidc.VerifyToken(token)
 				results <- err
 			}
 		}(g)
 	}
 
-	// Collect results
 	var errors []error
 	for range numGoroutines * numIterations * 2 {
 		if err := <-results; err != nil {
@@ -3570,18 +3324,15 @@ func TestConcurrentTokenValidation(t *testing.T) {
 		}
 	}
 
-	// All validations should succeed (no race conditions)
 	if len(errors) > 0 {
 		t.Errorf("Expected no errors in concurrent validation, got %d errors: %v", len(errors), errors)
 	}
 }
 
-// TestJTIBlacklistBehavior tests the JTI blacklist cache management
 func TestJTIBlacklistBehavior(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Create a test JWT with unique JTI
 	jti := generateRandomString(16)
 	t.Logf("TestJTIBlacklistBehavior - JTI: %s", jti)
 	now := time.Now()
@@ -3604,7 +3355,6 @@ func TestJTIBlacklistBehavior(t *testing.T) {
 		t.Fatalf("Failed to create test JWT: %v", err)
 	}
 
-	// Test JTI blacklist behavior
 	tests := []struct {
 		action      func() error
 		name        string
@@ -3628,8 +3378,7 @@ func TestJTIBlacklistBehavior(t *testing.T) {
 			description: "Subsequent verification should succeed using token cache",
 		},
 		{
-			// FIX-17: jwt.Verify performs no jti tracking of its own, so a
-			// direct call with a repeated jti must not be rejected either.
+			// jwt.Verify does no jti tracking, so a repeated direct call is not rejected.
 			name: "Direct JWT verification does not detect replay",
 			action: func() error {
 				jwt, err := parseJWT(token)
@@ -3663,7 +3412,6 @@ func TestJTIBlacklistBehavior(t *testing.T) {
 	}
 }
 
-// TestSessionBasedTokenRevalidation tests token revalidation in session-based scenarios
 func TestSessionBasedTokenRevalidation(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping session-based token revalidation test in short mode")
@@ -3672,7 +3420,6 @@ func TestSessionBasedTokenRevalidation(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
 
-	// Create a test JWT with unique JTI
 	jti := generateRandomString(16)
 	now := time.Now()
 	exp := now.Add(1 * time.Hour).Unix()
@@ -3694,17 +3441,13 @@ func TestSessionBasedTokenRevalidation(t *testing.T) {
 		t.Fatalf("Failed to create test JWT: %v", err)
 	}
 
-	// Simulate session-based token revalidation scenario
-	// This tests the specific case that was causing false positives
-
-	// Step 1: Initial authentication (callback processing)
+	// Initial authentication (callback).
 	err = ts.tOidc.VerifyToken(token)
 	if err != nil {
 		t.Fatalf("Initial authentication should succeed: %v", err)
 	}
 
-	// Step 2: Multiple session-based requests (normal request processing)
-	// These should not trigger replay detection false positives
+	// Later session requests must not trigger replay detection.
 	for i := range 5 {
 		err = ts.tOidc.VerifyToken(token)
 		if err != nil {
@@ -3712,14 +3455,13 @@ func TestSessionBasedTokenRevalidation(t *testing.T) {
 		}
 	}
 
-	// Step 3: Verify token is in both caches appropriately
-	// Check token cache
+	// The token is in both caches.
 	if _, exists := ts.tOidc.tokenCache.Get(token); !exists {
 		t.Error("Token should be in token cache")
 	}
 
-	// Step 4: Verify that clearing token cache still allows validation
-	ts.tOidc.tokenCache = NewTokenCache() // Clear token cache
+	// Validation still works after the token cache is cleared.
+	ts.tOidc.tokenCache = NewTokenCache()
 
 	err = ts.tOidc.VerifyToken(token)
 	if err != nil {
@@ -3727,7 +3469,6 @@ func TestSessionBasedTokenRevalidation(t *testing.T) {
 	}
 }
 
-// TestEdgeCasesWithDifferentTokenTypes tests VerifyToken across different token types
 func TestEdgeCasesWithDifferentTokenTypes(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -3790,19 +3531,17 @@ func TestEdgeCasesWithDifferentTokenTypes(t *testing.T) {
 				"nonce": "test-nonce",
 				// No JTI claim
 			},
-			expectError: false, // Should still work, just no replay protection
+			expectError: false, // works, without replay protection
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Create token with specific claims
 			token, err := createTestJWT(ts.rsaPrivateKey, "RS256", "test-key-id", tc.claims)
 			if err != nil {
 				t.Fatalf("Failed to create test JWT: %v", err)
 			}
 
-			// First verification should succeed
 			err = ts.tOidc.VerifyToken(token)
 			if tc.expectError {
 				if err == nil {
@@ -3814,7 +3553,6 @@ func TestEdgeCasesWithDifferentTokenTypes(t *testing.T) {
 				}
 			}
 
-			// Second verification should also succeed (uses cache)
 			if !tc.expectError {
 				err = ts.tOidc.VerifyToken(token)
 				if err != nil {
@@ -3822,8 +3560,7 @@ func TestEdgeCasesWithDifferentTokenTypes(t *testing.T) {
 				}
 			}
 
-			// FIX-17: direct JWT.Verify performs no jti tracking of its own,
-			// for any token type, so a repeated call must not be rejected.
+			// Direct JWT.Verify tracks no jti, so a repeated call is not rejected.
 			if !tc.expectError && tc.claims["jti"] != nil {
 				jwt, err := parseJWT(token)
 				if err != nil {
@@ -3841,9 +3578,7 @@ func TestEdgeCasesWithDifferentTokenTypes(t *testing.T) {
 	}
 }
 
-// TestScopeMerging tests the scope append functionality
 func TestScopeMerging(t *testing.T) {
-	// Helper function to compare string slices
 	equalSlices := func(a, b []string) bool {
 		if len(a) != len(b) {
 			return false
@@ -3914,7 +3649,6 @@ func TestScopeMerging(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Test the mergeScopes function directly
 			result := mergeScopes(tc.defaultScopes, tc.userScopes)
 			if !equalSlices(result, tc.expectedScopes) {
 				t.Errorf("Expected %v, got %v", tc.expectedScopes, result)
@@ -3923,9 +3657,7 @@ func TestScopeMerging(t *testing.T) {
 	}
 }
 
-// TestScopeMergingEdgeCases tests additional edge cases for scope deduplication
 func TestScopeMergingEdgeCases(t *testing.T) {
-	// Helper function to compare string slices
 	equalSlices := func(a, b []string) bool {
 		if len(a) != len(b) {
 			return false
@@ -3971,7 +3703,6 @@ func TestScopeMergingEdgeCases(t *testing.T) {
 			defaultScopes: []string{"openid", "profile", "email"},
 			userScopes:    generateLargeUserScopes(),
 			expectedScopes: func() []string {
-				// Manually calculate expected result with proper deduplication
 				defaults := []string{"openid", "profile", "email"}
 				userScopes := generateLargeUserScopes()
 				return mergeScopes(defaults, userScopes)
@@ -4024,7 +3755,6 @@ func TestScopeMergingEdgeCases(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Test the mergeScopes function directly
 			result := mergeScopes(tc.defaultScopes, tc.userScopes)
 			if !equalSlices(result, tc.expectedScopes) {
 				t.Errorf("Expected %v, got %v\nDescription: %s", tc.expectedScopes, result, tc.description)
@@ -4033,47 +3763,37 @@ func TestScopeMergingEdgeCases(t *testing.T) {
 	}
 }
 
-// generateLargeUserScopes creates a large list of user scopes for performance testing
 func generateLargeUserScopes() []string {
 	scopes := make([]string, 100)
 	for i := range 100 {
 		scopes[i] = fmt.Sprintf("scope_%d", i)
 	}
-	// Add some duplicates to test deduplication performance
-	scopes = append(scopes, "scope_1", "scope_5", "scope_10", "openid") // Include a default duplicate
+	scopes = append(scopes, "scope_1", "scope_5", "scope_10", "openid")
 	return scopes
 }
 
-// TestScopeMergingPerformance tests performance with large scope lists
 func TestScopeMergingPerformance(t *testing.T) {
-	// Create large scope lists
 	defaultScopes := []string{"openid", "profile", "email"}
 
-	// Create 1000 user scopes with some duplicates
 	userScopes := make([]string, 1000)
 	for i := range 1000 {
 		if i%10 == 0 {
-			// Add some duplicates of defaults
 			userScopes[i] = defaultScopes[i%len(defaultScopes)]
 		} else if i%7 == 0 {
-			// Add some internal duplicates
 			userScopes[i] = fmt.Sprintf("scope_%d", i%50)
 		} else {
 			userScopes[i] = fmt.Sprintf("scope_%d", i)
 		}
 	}
 
-	// Measure performance
 	start := time.Now()
 	result := mergeScopes(defaultScopes, userScopes)
 	duration := time.Since(start)
 
-	// Verify result correctness
 	if len(result) < len(defaultScopes) {
 		t.Errorf("Result should contain at least the default scopes")
 	}
 
-	// Verify no duplicates exist
 	seen := make(map[string]bool)
 	for _, scope := range result {
 		if seen[scope] {
@@ -4082,7 +3802,6 @@ func TestScopeMergingPerformance(t *testing.T) {
 		seen[scope] = true
 	}
 
-	// Performance assertion (should be very fast)
 	if duration > time.Millisecond*10 {
 		t.Logf("Performance note: mergeScopes took %v for 1000+ scopes (still acceptable)", duration)
 	}
@@ -4091,12 +3810,10 @@ func TestScopeMergingPerformance(t *testing.T) {
 		len(userScopes), duration, len(result))
 }
 
-// TestScopeMergingMemoryEfficiency tests memory efficiency of the mergeScopes function
 func TestScopeMergingMemoryEfficiency(t *testing.T) {
 	defaultScopes := []string{"openid", "profile", "email"}
 	userScopes := []string{"custom1", "custom2"}
 
-	// Test that the function doesn't modify input slices
 	originalDefaults := make([]string, len(defaultScopes))
 	copy(originalDefaults, defaultScopes)
 	originalUser := make([]string, len(userScopes))
@@ -4104,7 +3821,6 @@ func TestScopeMergingMemoryEfficiency(t *testing.T) {
 
 	result := mergeScopes(defaultScopes, userScopes)
 
-	// Verify input slices are unchanged
 	for i, scope := range defaultScopes {
 		if scope != originalDefaults[i] {
 			t.Errorf("Default scopes were modified: expected %s, got %s", originalDefaults[i], scope)
@@ -4116,7 +3832,6 @@ func TestScopeMergingMemoryEfficiency(t *testing.T) {
 		}
 	}
 
-	// Verify result is independent
 	result[0] = "modified"
 	if defaultScopes[0] == "modified" {
 		t.Error("Modifying result affected input defaults")
@@ -4128,13 +3843,11 @@ func TestScopeMergingMemoryEfficiency(t *testing.T) {
 	}
 }
 
-// TestNewWithScopeAppending tests that the New function properly merges scopes
 func TestNewWithScopeAppending(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping test in short mode")
 	}
 
-	// Create mock provider metadata server
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/openid-configuration" {
 			w.WriteHeader(http.StatusNotFound)
@@ -4181,7 +3894,6 @@ func TestNewWithScopeAppending(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Create config with test scopes
 			config := &Config{
 				ProviderURL:          mockServer.URL,
 				ClientID:             "test-client",
@@ -4192,7 +3904,6 @@ func TestNewWithScopeAppending(t *testing.T) {
 				RateLimit:            100,
 			}
 
-			// Create middleware instance
 			middleware, err := New(context.Background(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusOK)
 			}), config, "test")
@@ -4200,9 +3911,7 @@ func TestNewWithScopeAppending(t *testing.T) {
 				t.Fatalf("Failed to create middleware: %v", err)
 			}
 
-			// Wait for initialization
 			if m, ok := middleware.(*TraefikOidc); ok {
-				// Ensure middleware is properly closed to prevent goroutine leaks
 				defer func() {
 					if err := m.Close(); err != nil {
 						t.Errorf("Failed to close middleware: %v", err)
@@ -4215,7 +3924,6 @@ func TestNewWithScopeAppending(t *testing.T) {
 					t.Fatalf("Middleware failed to initialize")
 				}
 
-				// Check that scopes were properly merged
 				if !equalSlices(m.scopes, tc.expectedScopes) {
 					t.Errorf("Expected scopes %v, got %v", tc.expectedScopes, m.scopes)
 				}
@@ -4255,19 +3963,15 @@ func TestBuildAuthURLWithMergedScopes(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Configure the test instance with specific scopes
 			tOidc := ts.tOidc
-			tOidc.scopes = tc.scopes // These scopes are already deduplicated by New()
+			tOidc.scopes = tc.scopes // New() already deduplicates these
 			tOidc.authURL = "https://auth.example.com/oauth/authorize"
 			tOidc.issuerURL = "https://auth.example.com"
-			// Reset overrideScopes for each test case, as it's part of tOidc state
-			// Default to false, specific tests will set it.
+			// overrideScopes is tOidc state; reset it per case.
 			tOidc.overrideScopes = false
 
-			// Build auth URL
 			result := tOidc.buildAuthURL("https://app.example.com/callback", "test-state", "test-nonce", "")
 
-			// Parse the resulting URL to verify scopes
 			parsedURL, err := url.Parse(result)
 			if err != nil {
 				t.Fatalf("Failed to parse resulting URL: %v", err)
@@ -4282,11 +3986,10 @@ func TestBuildAuthURLWithMergedScopes(t *testing.T) {
 	}
 }
 
-// TestBuildAuthURL_OverrideScopes_And_OfflineAccess tests the offline_access logic in buildAuthURL
-// considering the overrideScopes flag.
+// buildAuthURL adds offline_access depending on overrideScopes.
 func TestBuildAuthURL_OverrideScopes_And_OfflineAccess(t *testing.T) {
 	ts := NewTestSuite(t)
-	ts.Setup() // Sets up ts.tOidc
+	ts.Setup()
 
 	tests := []struct {
 		expectedParams map[string]string
@@ -4299,13 +4002,13 @@ func TestBuildAuthURL_OverrideScopes_And_OfflineAccess(t *testing.T) {
 	}{
 		{
 			name:           "Override false, no user scopes, non-Google/Azure",
-			initialScopes:  []string{"openid", "profile", "email"}, // Defaults from New() when config.Scopes is empty
+			initialScopes:  []string{"openid", "profile", "email"},
 			overrideScopes: false,
 			expectedScope:  "openid profile email offline_access",
 		},
 		{
 			name:           "Override false, user scopes without offline_access, non-Google/Azure",
-			initialScopes:  []string{"openid", "profile", "email", "custom1"}, // Merged and deduplicated by New()
+			initialScopes:  []string{"openid", "profile", "email", "custom1"},
 			overrideScopes: false,
 			expectedScope:  "openid profile email custom1 offline_access",
 		},
@@ -4313,7 +4016,7 @@ func TestBuildAuthURL_OverrideScopes_And_OfflineAccess(t *testing.T) {
 			name:           "Override false, user scopes with offline_access, non-Google/Azure",
 			initialScopes:  []string{"openid", "profile", "email", "offline_access", "custom1"},
 			overrideScopes: false,
-			expectedScope:  "openid profile email offline_access custom1", // Order might vary based on merge, but offline_access present
+			expectedScope:  "openid profile email offline_access custom1", // order may vary; offline_access present
 		},
 		{
 			name:           "Override true, user scopes without offline_access, non-Google/Azure",
@@ -4331,11 +4034,11 @@ func TestBuildAuthURL_OverrideScopes_And_OfflineAccess(t *testing.T) {
 			name:           "Override true, no user scopes (edge case), non-Google/Azure",
 			initialScopes:  []string{}, // config.Scopes was empty
 			overrideScopes: true,
-			// In this edge case, buildAuthURL's logic `(t.overrideScopes && len(t.scopes) == 0)`
-			// will lead to offline_access being added, as it behaves like defaults.
+			// With overrideScopes and no scopes, buildAuthURL behaves like the defaults and adds
+			// offline_access.
 			expectedScope: "offline_access",
 		},
-		// Google Provider Tests (access_type=offline, prompt=consent)
+		// Google: access_type=offline and prompt=consent.
 		{
 			name:           "Google, Override false, no user scopes",
 			initialScopes:  []string{"openid", "profile", "email"},
@@ -4352,7 +4055,7 @@ func TestBuildAuthURL_OverrideScopes_And_OfflineAccess(t *testing.T) {
 			expectedParams: map[string]string{"access_type": "offline", "prompt": "consent"},
 			expectedScope:  "custom1 custom2", // No offline_access scope for Google
 		},
-		// Azure Provider Tests (response_mode=query, offline_access scope added if not present by user)
+		// Azure: response_mode=query, offline_access added if absent.
 		{
 			name:           "Azure, Override false, no user scopes",
 			initialScopes:  []string{"openid", "profile", "email"},
@@ -4382,10 +4085,10 @@ func TestBuildAuthURL_OverrideScopes_And_OfflineAccess(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			tOidc := ts.tOidc
-			tOidc.scopes = tc.initialScopes // Set the scopes as if they came from New()
+			tOidc.scopes = tc.initialScopes
 			tOidc.overrideScopes = tc.overrideScopes
 
-			// Adjust issuerURL for provider-specific tests
+			// Provider-specific issuerURL.
 			originalIssuerURL := tOidc.issuerURL
 			if tc.isGoogle {
 				tOidc.issuerURL = "https://accounts.google.com"
@@ -4415,47 +4118,39 @@ func TestBuildAuthURL_OverrideScopes_And_OfflineAccess(t *testing.T) {
 				}
 			}
 
-			// Restore original issuerURL for next test
 			tOidc.issuerURL = originalIssuerURL
 		})
 	}
 }
 
-// TestBuildAuthURL_SpecificUserCase tests the buildAuthURL function with the specific user-reported scenario.
+// The user-reported scope case.
 func TestBuildAuthURL_SpecificUserCase(t *testing.T) {
 	ts := NewTestSuite(t)
-	ts.Setup() // Basic setup for tOidc
+	ts.Setup()
 
-	// Configure the TraefikOidc instance for the specific scenario
 	tOidc := ts.tOidc
-	tOidc.scopes = []string{"email", "test3"} // This is what t.scopes should be after New()
+	tOidc.scopes = []string{"email", "test3"}
 	tOidc.overrideScopes = true
-	tOidc.issuerURL = "https://generic-provider.com"    // Non-Google/Azure
-	tOidc.authURL = "https://generic-provider.com/auth" // Dummy auth URL
+	tOidc.issuerURL = "https://generic-provider.com"
+	tOidc.authURL = "https://generic-provider.com/auth"
 	tOidc.clientID = "test-client-id"
 
-	// Expected scope string in the URL
 	expectedScopeString := "email test3"
 
-	// Call buildAuthURL
 	authURLString := tOidc.buildAuthURL("http://localhost/callback", "test-state", "test-nonce", "")
 
-	// Parse the resulting URL
 	parsedAuthURL, err := url.Parse(authURLString)
 	if err != nil {
 		t.Fatalf("Failed to parse generated auth URL %q: %v", authURLString, err)
 	}
 
-	// Get the 'scope' query parameter
 	actualScopeString := parsedAuthURL.Query().Get("scope")
 
-	// Assert that the scope string is as expected
 	if actualScopeString != expectedScopeString {
 		t.Errorf("Expected scope parameter to be %q, but got %q. Full URL: %s",
 			expectedScopeString, actualScopeString, authURLString)
 	}
 
-	// Additionally, ensure 'offline_access' was not added
 	if strings.Contains(actualScopeString, "offline_access") {
 		t.Errorf("Scope parameter %q should not contain 'offline_access' when overrideScopes is true and it's not in tOidc.scopes", actualScopeString)
 	}
