@@ -10,9 +10,7 @@ import (
 	"time"
 )
 
-// BackgroundTask provides a robust framework for running periodic background tasks
-// with proper lifecycle management, graceful shutdown, and logging capabilities.
-// It supports both internal and external WaitGroup coordination for complex cleanup scenarios.
+// BackgroundTask runs a function periodically with graceful shutdown.
 type BackgroundTask struct {
 	stopChan   chan struct{}
 	doneChan   chan struct{} // Signals when the task goroutine has completed
@@ -24,37 +22,22 @@ type BackgroundTask struct {
 	interval   time.Duration
 	stopOnce   sync.Once
 	startOnce  sync.Once
-	// Use atomic fields to avoid race conditions
 	stopped    int32 // 1 = stopped, 0 = not stopped
 	started    int32 // 1 = started, 0 = not started
 	doneClosed int32 // 1 = doneChan closed, 0 = not closed
-	// startRefused is set when Start's circuit-breaker or concurrency-limit
-	// early-return fires (FIX-19). started stays 0 and stopped stays 0 in
-	// that case, which is indistinguishable from "registered but Start has
-	// not been called yet" — RegisterBackgroundTask needs the distinction to
-	// know this task's slot is actually free to reuse.
+	// startRefused tells a refused Start apart from a task not yet started (both
+	// have started and stopped 0), so RegisterBackgroundTask can reuse the slot.
 	startRefused int32 // 1 = a Start call was refused, 0 = never refused
 }
 
-// NewBackgroundTask creates a new background task with the specified configuration.
-// The task will execute taskFunc immediately when started, then at the specified interval.
-// Parameters:
-//   - name: Human-readable name for the task (used in logging)
-//   - interval: How often to execute the task function
-//   - taskFunc: The function to execute periodically
-//   - logger: Logger for task events (can be nil)
-//   - wg: Optional external WaitGroup for coordinated shutdown
-//
-// Returns:
-//   - A configured BackgroundTask ready to be started
+// NewBackgroundTask creates a task that runs taskFunc on Start and then every
+// interval. logger may be nil; wg is optional.
 func NewBackgroundTask(name string, interval time.Duration, taskFunc func(), logger *Logger, wg ...*sync.WaitGroup) *BackgroundTask {
 	var externalWG *sync.WaitGroup
 	if len(wg) > 0 {
 		externalWG = wg[0]
 	}
-	// run() uses time.NewTicker(interval), which panics for d <= 0 inside
-	// the started goroutine (autocleanup.go:186), crashing the whole
-	// process on a misconfigured interval. Normalize here (R149).
+	// time.NewTicker panics for d <= 0 in the task goroutine and kills the process.
 	if interval <= 0 {
 		interval = time.Minute
 	}
@@ -69,13 +52,9 @@ func NewBackgroundTask(name string, interval time.Duration, taskFunc func(), log
 	}
 }
 
-// Start begins executing the background task in a separate goroutine.
-// The task function is executed immediately, then at the configured interval.
-// The task runs immediately upon start and then at the specified interval.
-// This method is safe to call multiple times - only the first call will start the task.
+// Start launches the task goroutine once.
 func (bt *BackgroundTask) Start() {
 	bt.startOnce.Do(func() {
-		// Check if already stopped using atomic operation
 		if atomic.LoadInt32(&bt.stopped) == 1 {
 			if bt.logger != nil {
 				bt.logger.Infof("Attempted to start already stopped task: %s", bt.name)
@@ -87,7 +66,6 @@ func (bt *BackgroundTask) Start() {
 			return
 		}
 
-		// Check with the global registry's circuit breaker before starting
 		registry := GetGlobalTaskRegistry()
 		if err := registry.cb.CanCreateTask(bt.name); err != nil {
 			if bt.logger != nil {
@@ -101,10 +79,7 @@ func (bt *BackgroundTask) Start() {
 			return
 		}
 
-		// Reserve the task slot immediately when starting. OnTaskStart
-		// is the authoritative concurrency gate (R165): it returns false
-		// if maxConcurrent is already reached, in which case this task
-		// must not launch run() (its slot was not taken).
+		// OnTaskStart is the concurrency gate: on false, do not launch run().
 		if !registry.cb.OnTaskStart(bt.name) {
 			if bt.logger != nil {
 				bt.logger.Debugf("Cannot start task %s: concurrency limit reached, slot not acquired", bt.name)
@@ -126,24 +101,18 @@ func (bt *BackgroundTask) Start() {
 	})
 }
 
-// Stop gracefully shuts down the background task and waits for completion.
-// It signals the task to stop and waits for the goroutine to finish.
-// This method is safe to call multiple times.
+// Stop signals the task and waits for its goroutine. Safe to call repeatedly.
 func (bt *BackgroundTask) Stop() {
 	bt.stopOnce.Do(func() {
-		// Set stopped flag atomically
 		atomic.StoreInt32(&bt.stopped, 1)
 
-		// Check if the task was actually started
 		if atomic.LoadInt32(&bt.started) == 0 {
 			// Task was never started, close doneChan to unblock any waiters
 			if atomic.CompareAndSwapInt32(&bt.doneClosed, 0, 1) {
 				close(bt.doneChan)
 			}
-			// Also close stopChan (R117): a concurrent Start may be in-flight
-			// and about to launch run(). Signaling stopChan lets it exit at
-			// the next stop check instead of leaking the goroutine and its
-			// circuit-breaker slot (taken by OnTaskStart but never released).
+			// A concurrent Start may be about to launch run(): close stopChan so that it
+			// exits and releases its slot.
 			func() {
 				defer func() { _ = recover() }() // safe if already closed
 				close(bt.stopChan)
@@ -151,7 +120,6 @@ func (bt *BackgroundTask) Stop() {
 			return
 		}
 
-		// Safe close with panic recovery
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -164,18 +132,13 @@ func (bt *BackgroundTask) Stop() {
 			close(bt.stopChan)
 		}()
 
-		// Wait for the task goroutine to complete using doneChan
-		// This avoids the race condition with WaitGroup
+		// Wait on doneChan, not the WaitGroup, to stay bounded.
 		select {
 		case <-bt.doneChan:
-			// Normal completion: the goroutine has returned, so it is safe
-			// to wait on the WaitGroup.
+			// The goroutine has returned, so Wait cannot block.
 			bt.internalWG.Wait()
 		case <-time.After(5 * time.Second):
-			// The task goroutine is still running (its taskFunc is blocked or
-			// long-lived). Do NOT wait on the WaitGroup here — that would
-			// block Stop() (and shutdown) for as long as the task runs.
-			// Return now; the goroutine is reaped when it completes.
+			// taskFunc is still running: return without waiting, so shutdown is not blocked.
 			if bt.logger != nil {
 				bt.logger.Errorf("Timeout waiting for background task %s to stop", bt.name)
 			}
@@ -183,11 +146,7 @@ func (bt *BackgroundTask) Stop() {
 	})
 }
 
-// safeRunTask executes the task function, recovering from any panic so that a
-// single panicking run does not permanently kill the background goroutine and its
-// periodic loop. Under yaegi (where this plugin runs) unexpected panics are more
-// likely, and a silently-dead background task (metadata refresh, autocleanup,
-// memory monitor) would otherwise stop forever with no log or restart.
+// safeRunTask recovers panics so that the periodic loop survives them.
 func (bt *BackgroundTask) safeRunTask() {
 	defer func() {
 		if r := recover(); r != nil {
@@ -199,18 +158,13 @@ func (bt *BackgroundTask) safeRunTask() {
 	bt.taskFunc()
 }
 
-// run is the main loop for the background task.
-// It executes the task function immediately, then periodically
-// until the stop signal is received.
+// run executes the task at once, then every interval, until stopped.
 func (bt *BackgroundTask) run() {
-	// Get registry for task completion tracking
 	registry := GetGlobalTaskRegistry()
 
 	defer func() {
-		// Register task completion with circuit breaker
 		registry.cb.OnTaskComplete(bt.name)
 
-		// Close doneChan to signal that the task has completed
 		if atomic.CompareAndSwapInt32(&bt.doneClosed, 0, 1) {
 			close(bt.doneChan)
 		}
@@ -230,7 +184,6 @@ func (bt *BackgroundTask) run() {
 		}
 	}
 
-	// Execute task function immediately, but check for stop signal first
 	select {
 	case <-bt.stopChan:
 		if bt.logger != nil {
@@ -249,7 +202,6 @@ func (bt *BackgroundTask) run() {
 			if bt.logger != nil {
 				bt.logger.Debugf("Background task %s: executing periodic task", bt.name)
 			}
-			// Check for stop signal before executing task
 			select {
 			case <-bt.stopChan:
 				if bt.logger != nil {
@@ -272,8 +224,7 @@ func (bt *BackgroundTask) run() {
 	}
 }
 
-// TaskCircuitBreaker implements circuit breaker pattern for background task creation
-// It limits concurrent task execution and tracks failures to prevent system overload
+// TaskCircuitBreaker limits concurrent background tasks.
 type TaskCircuitBreaker struct {
 	logger           *Logger
 	activeTasks      map[string]struct{}
@@ -287,13 +238,10 @@ type TaskCircuitBreaker struct {
 	maxConcurrent    int32
 }
 
-// NewTaskCircuitBreaker creates a new circuit breaker for background tasks
-// with concurrency limiting capability
+// NewTaskCircuitBreaker creates a breaker with a concurrency limit.
 func NewTaskCircuitBreaker(failureThreshold int32, timeout time.Duration, logger *Logger) *TaskCircuitBreaker {
-	// SECURITY FIX: Strict resource limits to prevent DoS attacks
 	maxConcurrent := int32(10) // Maximum 10 concurrent tasks per instance
 
-	// In test mode, allow more concurrent tasks for stress testing
 	if isTestMode() {
 		maxConcurrent = int32(100) // Higher limit for tests
 	}
@@ -308,23 +256,20 @@ func NewTaskCircuitBreaker(failureThreshold int32, timeout time.Duration, logger
 	}
 }
 
-// CanCreateTask checks if a new task can be created based on circuit breaker state
-// and concurrency limits
+// CanCreateTask checks breaker state and concurrency limits. Advisory only; see
+// OnTaskStart.
 func (cb *TaskCircuitBreaker) CanCreateTask(taskName string) error {
 	state := CircuitBreakerState(atomic.LoadInt32(&cb.state))
 
-	// First check concurrency limits
 	current := atomic.LoadInt32(&cb.concurrentTasks)
 	max := atomic.LoadInt32(&cb.maxConcurrent)
 
-	// For cleanup tasks, be more restrictive (singleton-like behavior)
-	// However, allow distinct realm-specific tasks (e.g., singleton-metadata-refresh-abc123 vs singleton-metadata-refresh-def456)
+	// Cleanup and singleton tasks: block only the same name, so realm-specific tasks
+	// (singleton-metadata-refresh-<hash>) run concurrently.
 	if strings.Contains(taskName, "cleanup") || strings.Contains(taskName, "singleton") {
 		cb.tasksMu.RLock()
 		hasSameTask := false
 		for activeTask := range cb.activeTasks {
-			// Only block if the EXACT same task is already running
-			// This allows realm-specific tasks like singleton-metadata-refresh-{hash} to run concurrently
 			if activeTask == taskName {
 				hasSameTask = true
 				break
@@ -350,7 +295,6 @@ func (cb *TaskCircuitBreaker) CanCreateTask(taskName string) error {
 			effectiveLimit = 8 // More aggressive throttling
 		}
 	case strings.Contains(taskName, "exhaustion-test"):
-		// SECURITY FIX: Limit exhaustion tests to prevent DoS
 		effectiveLimit = 10 // Reduced from 100 to prevent resource exhaustion
 	default:
 		effectiveLimit = max
@@ -360,12 +304,10 @@ func (cb *TaskCircuitBreaker) CanCreateTask(taskName string) error {
 		return fmt.Errorf("concurrent task limit reached (%d >= %d) for task: %s", current, effectiveLimit, taskName)
 	}
 
-	// Then check circuit breaker state
 	switch state {
 	case CircuitBreakerClosed:
 		return nil
 	case CircuitBreakerOpen:
-		// Check if timeout has elapsed
 		lastFailure := atomic.LoadInt64(&cb.lastFailureTime)
 		if time.Now().Unix()-lastFailure > int64(cb.timeout.Seconds()) {
 			atomic.StoreInt32(&cb.state, int32(CircuitBreakerHalfOpen))
@@ -382,16 +324,9 @@ func (cb *TaskCircuitBreaker) CanCreateTask(taskName string) error {
 	}
 }
 
-// OnTaskStart records a task starting execution. It atomically reserves a
-// concurrency slot and returns whether one was available. The reservation
-// is fundamental (R165): CanCreateTask's limit check is only advisory —
-// it is also called by RegisterTask without starting the task — so a
-// check-then-act TOCTOU meant two concurrently starting tasks could both
-// read current < limit and then both start, letting live tasks exceed
-// maxConcurrent and defeating the DoS backstop. OnTaskStart is the
-// single commit point, so it enforces maxConcurrent here via a CAS loop:
-// only maxConcurrent tasks can hold slots at once. BackgroundTask.Start
-// aborts (without launching run) when this returns false.
+// OnTaskStart atomically reserves a slot (CAS) and reports success. It is the
+// only commit point: a check in CanCreateTask alone would let concurrent Starts
+// exceed maxConcurrent.
 func (cb *TaskCircuitBreaker) OnTaskStart(taskName string) bool {
 	max := atomic.LoadInt32(&cb.maxConcurrent)
 	for {
@@ -419,7 +354,7 @@ func (cb *TaskCircuitBreaker) OnTaskStart(taskName string) bool {
 	return true
 }
 
-// OnTaskComplete records a task completing execution
+// OnTaskComplete releases the task's slot.
 func (cb *TaskCircuitBreaker) OnTaskComplete(taskName string) {
 	atomic.AddInt32(&cb.concurrentTasks, -1)
 	cb.tasksMu.Lock()
@@ -451,7 +386,7 @@ func (cb *TaskCircuitBreaker) OnTaskFailure(taskName string, err error) {
 	}
 }
 
-// TaskRegistry maintains a registry of all active background tasks to prevent duplicates
+// TaskRegistry tracks background tasks to prevent duplicates.
 type TaskRegistry struct {
 	tasks  map[string]*BackgroundTask
 	cb     *TaskCircuitBreaker
@@ -483,14 +418,12 @@ func GetGlobalTaskRegistry() *TaskRegistry {
 	return globalTaskRegistry
 }
 
-// ResetGlobalTaskRegistry resets the global task registry for testing
-// This should only be used in tests to prevent task exhaustion
+// ResetGlobalTaskRegistry resets the registry. Tests only.
 func ResetGlobalTaskRegistry() {
 	globalTaskRegistryMutex.Lock()
 	defer globalTaskRegistryMutex.Unlock()
 
 	if globalTaskRegistry != nil {
-		// Stop all existing tasks
 		globalTaskRegistry.mu.Lock()
 		for _, task := range globalTaskRegistry.tasks {
 			if task != nil {
@@ -498,26 +431,22 @@ func ResetGlobalTaskRegistry() {
 			}
 		}
 		globalTaskRegistry.tasks = make(map[string]*BackgroundTask)
-		// Reset circuit breaker counters
 		atomic.StoreInt32(&globalTaskRegistry.cb.concurrentTasks, 0)
 		globalTaskRegistry.cb.tasksMu.Lock()
 		globalTaskRegistry.cb.activeTasks = make(map[string]struct{})
 		globalTaskRegistry.cb.tasksMu.Unlock()
 		globalTaskRegistry.mu.Unlock()
 	}
-	// Reset the singleton so next call creates fresh instance
 	globalTaskRegistryOnce = sync.Once{}
 	globalTaskRegistry = nil
 }
 
-// RegisterTask registers a new background task with the registry
-// and wraps the task function to track execution
+// RegisterTask adds a task, stopping one of the same name.
 func (tr *TaskRegistry) RegisterTask(name string, task *BackgroundTask) error {
 	if err := tr.cb.CanCreateTask(name); err != nil {
 		return fmt.Errorf("circuit breaker prevented task creation: %w", err)
 	}
 
-	// Check if task already exists and get reference outside the lock
 	var existingTask *BackgroundTask
 	tr.mu.Lock()
 	if existing, exists := tr.tasks[name]; exists {
@@ -525,12 +454,11 @@ func (tr *TaskRegistry) RegisterTask(name string, task *BackgroundTask) error {
 			tr.logger.Error("Task %s already exists, stopping existing task", name)
 		}
 		existingTask = existing
-		// Remove from tasks map immediately to prevent race conditions
 		delete(tr.tasks, name)
 	}
 	tr.mu.Unlock()
 
-	// Stop the existing task outside the lock to prevent deadlock
+	// Stop outside the lock to avoid deadlock.
 	if existingTask != nil {
 		existingTask.Stop()
 	}
@@ -539,12 +467,8 @@ func (tr *TaskRegistry) RegisterTask(name string, task *BackgroundTask) error {
 	defer tr.mu.Unlock()
 
 	tr.tasks[name] = task
-	// Execution tracking (the circuit-breaker concurrent count) is handled by
-	// Start()/run(): Start() reserves a slot via OnTaskStart and run() releases
-	// it via OnTaskComplete. Do NOT also OnTaskSuccess here — that would
-	// double-count every registered task (+1 on register, +1 on Start, -1 on
-	// stop), leaking one slot per task and eventually blocking all background
-	// task creation at the concurrency limit.
+	// Start and run count the slot (OnTaskStart, OnTaskComplete); counting here too
+	// would leak slots.
 
 	if tr.logger != nil {
 		tr.logger.Debug("Registered background task: %s", name)
@@ -577,24 +501,15 @@ func (tr *TaskRegistry) GetTask(name string) (*BackgroundTask, bool) {
 	return task, exists
 }
 
-// StopAllTasks stops all registered background tasks.
-//
-// Tasks can live in two places: those registered directly via
-// TaskRegistry.RegisterTask (stored in tr.tasks) and process-global
-// singletons created via TaskRegistry.CreateSingletonTask, which delegate to
-// GetResourceManager().RegisterBackgroundTask and store the task in the
-// ResourceManager's registry (see CreateSingletonTask below) — NOT in
-// tr.tasks. Stop both so neither a direct task nor a singleton task leaks its
-// ticker goroutine past the last Close.
+// StopAllTasks stops the tasks in tr.tasks and the singletons, which
+// CreateSingletonTask stores in the ResourceManager.
 func (tr *TaskRegistry) StopAllTasks() {
-	// First, stop tasks registered directly in this registry.
-	// Copy the tasks map to avoid deadlock with GetTaskCount().
+	// Copy the map to avoid deadlock with GetTaskCount.
 	tr.mu.Lock()
 	tasksCopy := make(map[string]*BackgroundTask, len(tr.tasks))
 	for name, task := range tr.tasks {
 		tasksCopy[name] = task
 	}
-	// Clear the registry immediately to prevent new task lookups
 	tr.tasks = make(map[string]*BackgroundTask)
 	tr.mu.Unlock()
 
@@ -602,10 +517,6 @@ func (tr *TaskRegistry) StopAllTasks() {
 		task.Stop()
 	}
 
-	// Then stop process-global singleton tasks, which live in the
-	// ResourceManager's registry, not in tr.tasks (otherwise the singleton
-	// task teardown would be a silent no-op and leak every singleton task's
-	// ticker goroutine past the last Close).
 	GetResourceManager().StopAllTasks()
 }
 
@@ -616,23 +527,21 @@ func (tr *TaskRegistry) GetTaskCount() int {
 	return len(tr.tasks)
 }
 
-// CreateSingletonTask creates or returns existing singleton task with strict enforcement
+// CreateSingletonTask registers and starts the named task in the ResourceManager
+// unless it already runs.
 func (tr *TaskRegistry) CreateSingletonTask(name string, interval time.Duration,
 	taskFunc func(), logger *Logger, wg *sync.WaitGroup) (*BackgroundTask, error) {
 
-	// Delegate to the singleton resource manager instead
 	rm := GetResourceManager()
 	err := rm.RegisterBackgroundTask(name, interval, taskFunc)
 	if err != nil {
 		return nil, err
 	}
 
-	// Start the task if not already running
 	if !rm.IsTaskRunning(name) {
 		_ = rm.StartBackgroundTask(name) // Safe to ignore: task registration succeeded, start is best-effort
 	}
 
-	// Get the task from resource manager's internal registry
 	rm.tasksMu.RLock()
 	task := rm.tasks[name]
 	rm.tasksMu.RUnlock()
@@ -658,7 +567,7 @@ var (
 	globalTaskMemoryMonitorOnce sync.Once
 )
 
-// TaskMemoryMonitor provides system memory monitoring and leak detection capabilities for task registry
+// TaskMemoryMonitor samples memory statistics and logs possible leaks.
 type TaskMemoryMonitor struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -688,19 +597,16 @@ func GetGlobalTaskMemoryMonitor(logger *Logger) *TaskMemoryMonitor {
 	return globalTaskMemoryMonitor
 }
 
-// NewTaskMemoryMonitor creates a new memory monitor for task registry.
-//
 // Deprecated: Use GetGlobalTaskMemoryMonitor instead for singleton behavior.
 func NewTaskMemoryMonitor(logger *Logger, registry *TaskRegistry) *TaskMemoryMonitor {
 	return GetGlobalTaskMemoryMonitor(logger)
 }
 
-// Start begins memory monitoring
+// Start begins memory monitoring.
 func (mm *TaskMemoryMonitor) Start(interval time.Duration) error {
 	mm.mu.Lock()
 	defer mm.mu.Unlock()
 
-	// Check if already started
 	if mm.started {
 		if mm.logger != nil && !isTestMode() {
 			mm.logger.Debug("TaskMemoryMonitor already started, skipping duplicate start")
@@ -718,7 +624,7 @@ func (mm *TaskMemoryMonitor) Start(interval time.Duration) error {
 	mm.task = task
 
 	if err := mm.registry.RegisterTask("memory-monitor", task); err != nil {
-		// Check if error is because task already exists
+		// An existing task means the monitor already runs.
 		if strings.Contains(err.Error(), "already exists") || strings.Contains(err.Error(), "already registered") {
 			mm.started = true // Mark as started since monitor is already running
 			if mm.logger != nil && !isTestMode() {
@@ -785,12 +691,10 @@ func (mm *TaskMemoryMonitor) collectStats() {
 	mm.mu.Lock()
 	mm.statsHistory = append(mm.statsHistory, stats)
 	if len(mm.statsHistory) > mm.maxHistory {
-		// Keep only the most recent entries to prevent unbounded growth
 		mm.statsHistory = mm.statsHistory[len(mm.statsHistory)-mm.maxHistory:]
 	}
 	mm.mu.Unlock()
 
-	// Log potential issues
 	mm.checkForMemoryIssues(stats)
 }
 
@@ -800,19 +704,15 @@ func (mm *TaskMemoryMonitor) checkForMemoryIssues(stats TaskMemoryStats) {
 		return
 	}
 
-	// Check for goroutine leaks (arbitrary threshold)
 	if stats.Goroutines > 100 {
 		mm.logger.Debugf("High goroutine count detected: %d", stats.Goroutines)
 	}
 
-	// Check for heap growth without corresponding GC activity
 	mm.mu.RLock()
 	historyLen := len(mm.statsHistory)
 	if historyLen >= 2 {
 		prev := mm.statsHistory[historyLen-2]
-		// Guard against div-by-zero (prev.HeapAlloc == 0) which would make
-		// heapGrowth == +Inf and fire a spurious "memory leak" alert for a
-		// first-ever measurement (R103).
+		// HeapAlloc 0 would make growth +Inf and report a false leak.
 		if prev.HeapAlloc > 0 {
 			heapGrowth := float64(stats.HeapAlloc) / float64(prev.HeapAlloc)
 			if heapGrowth > 2.0 && stats.NumGC == prev.NumGC {
@@ -822,7 +722,6 @@ func (mm *TaskMemoryMonitor) checkForMemoryIssues(stats TaskMemoryStats) {
 	}
 	mm.mu.RUnlock()
 
-	// Log memory usage periodically
 	if stats.Timestamp.Unix()%60 == 0 { // Every minute
 		mm.logger.Infof("Memory stats - Goroutines: %d, Heap: %d bytes, Tasks: %d",
 			stats.Goroutines, stats.HeapAlloc, stats.ActiveTasks)
@@ -855,7 +754,6 @@ func (mm *TaskMemoryMonitor) GetStatsHistory() []TaskMemoryStats {
 func (mm *TaskMemoryMonitor) ForceGC() (before, after TaskMemoryStats, err error) {
 	var m runtime.MemStats
 
-	// Capture before stats
 	runtime.ReadMemStats(&m)
 	before = TaskMemoryStats{
 		Timestamp:    time.Now(),
@@ -867,11 +765,9 @@ func (mm *TaskMemoryMonitor) ForceGC() (before, after TaskMemoryStats, err error
 		FreeObjects:  m.Frees,
 	}
 
-	// Force garbage collection
 	runtime.GC()
 	runtime.GC() // Double GC to ensure finalization
 
-	// Capture after stats
 	runtime.ReadMemStats(&m)
 	after = TaskMemoryStats{
 		Timestamp:    time.Now(),
@@ -892,8 +788,7 @@ func (mm *TaskMemoryMonitor) ForceGC() (before, after TaskMemoryStats, err error
 	return before, after, nil
 }
 
-// ShutdownAllTasks gracefully shuts down all background tasks
-// CRITICAL FIX: Ensures proper termination of all goroutines in production
+// ShutdownAllTasks stops all background tasks, waiting at most 10s.
 func ShutdownAllTasks() {
 	registry := GetGlobalTaskRegistry()
 
@@ -904,7 +799,6 @@ func ShutdownAllTasks() {
 	}
 	registry.mu.Unlock()
 
-	// Stop all tasks in parallel
 	var wg sync.WaitGroup
 	for _, task := range tasks {
 		wg.Add(1)
@@ -916,7 +810,6 @@ func ShutdownAllTasks() {
 		}(task)
 	}
 
-	// Wait with timeout
 	done := make(chan struct{})
 	go func() {
 		wg.Wait()
@@ -925,9 +818,7 @@ func ShutdownAllTasks() {
 
 	select {
 	case <-done:
-		// All tasks stopped successfully
 	case <-time.After(10 * time.Second):
-		// Timeout - tasks may still be running
 		if registry.logger != nil {
 			registry.logger.Errorf("Timeout waiting for all background tasks to stop")
 		}

@@ -375,8 +375,7 @@ func (c *CacheInterfaceWrapper) Get(key string) (interface{}, bool) {
 }
 
 // SetIfAbsent atomically stores a value only if the key is not already
-// present. See UniversalCache.SetIfAbsent and AtomicSetIfAbsentCache
-// (FIX-17).
+// present. See UniversalCache.SetIfAbsent and AtomicSetIfAbsentCache.
 func (c *CacheInterfaceWrapper) SetIfAbsent(key string, value interface{}, ttl time.Duration) (bool, error) {
 	return c.cache.SetIfAbsent(key, value, ttl)
 }

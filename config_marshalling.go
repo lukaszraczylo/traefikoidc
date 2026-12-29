@@ -24,18 +24,12 @@ func marshalDCR(d *DynamicClientRegistrationConfig) map[string]interface{} {
 	return m
 }
 
-// configToMap builds the JSON/YAML-safe map representation of Config. Both
-// MarshalJSON and MarshalYAML share it so the (hand-maintained for yaegi
-// compatibility) field/redaction list cannot drift between the two
-// encoders — previously the list silently dropped entire config areas
-// (dynamicClientRegistration, securityHeaders, audience, overrideScopes,
-// enablePKCE, allowOpaqueTokens, requireTokenIntrospection,
-// strictAudienceValidation, extraAuthParams, client assertion settings)
-// and never redacted their embedded secrets (R150).
+// configToMap is the redacted map behind MarshalJSON and MarshalYAML. The field
+// list is hand-maintained for Yaegi: add new Config fields here and redact
+// secrets.
 func (c Config) configToMap() map[string]interface{} {
 	result := make(map[string]interface{})
 
-	// Copy public fields
 	result["providerURL"] = c.ProviderURL
 	result["clientID"] = c.ClientID
 	result["callbackURL"] = c.CallbackURL
@@ -50,8 +44,6 @@ func (c Config) configToMap() map[string]interface{} {
 	result["allowedUsers"] = c.AllowedUsers
 	result["allowedRolesAndGroups"] = c.AllowedRolesAndGroups
 
-	// Fields that the legacy hand-written list dropped (R150): important
-	// non-secret config that must survive any JSON/YAML round-trip.
 	result["audience"] = c.Audience
 	result["resource"] = c.Resource
 	result["cookiePrefix"] = c.CookiePrefix
@@ -107,13 +99,10 @@ func (c Config) configToMap() map[string]interface{} {
 	result["bearerFailureWindowSeconds"] = c.BearerFailureWindowSeconds
 	result["bearerFailurePenaltySeconds"] = c.BearerFailurePenaltySeconds
 
-	// Redact sensitive fields (existing secrets plus the previously-leaked
-	// client assertion private key, R150).
 	result["clientSecret"] = REDACTED
 	result["sessionEncryptionKey"] = REDACTED
 	result["clientAssertionPrivateKey"] = REDACTED
 
-	// Handle Redis config (redacts password)
 	if c.Redis != nil {
 		redisMap := make(map[string]interface{})
 		redisMap["enabled"] = c.Redis.Enabled
@@ -125,12 +114,10 @@ func (c Config) configToMap() map[string]interface{} {
 		result["redis"] = redisMap
 	}
 
-	// Handle dynamic client registration (redacts the initial access token)
 	if c.DynamicClientRegistration != nil {
 		result["dynamicClientRegistration"] = marshalDCR(c.DynamicClientRegistration)
 	}
 
-	// Handle security headers
 	if c.SecurityHeaders != nil {
 		result["securityHeaders"] = c.SecurityHeaders
 	}
@@ -138,20 +125,17 @@ func (c Config) configToMap() map[string]interface{} {
 	return result
 }
 
-// MarshalJSON implements custom JSON marshaling to redact sensitive fields
-// Rewritten without type aliases for yaegi compatibility
+// MarshalJSON redacts secrets (no type aliases, for Yaegi).
 func (c Config) MarshalJSON() ([]byte, error) {
 	return json.Marshal(c.configToMap())
 }
 
-// MarshalYAML implements custom YAML marshaling to redact sensitive fields
-// Rewritten without type aliases for yaegi compatibility
+// MarshalYAML redacts secrets (no type aliases, for Yaegi).
 func (c Config) MarshalYAML() (interface{}, error) {
 	return c.configToMap(), nil
 }
 
-// MarshalJSON for RedisConfig to redact sensitive fields
-// Rewritten without type aliases for yaegi compatibility
+// MarshalJSON redacts secrets (no type aliases, for Yaegi).
 func (r RedisConfig) MarshalJSON() ([]byte, error) {
 	result := make(map[string]interface{})
 	result["enabled"] = r.Enabled
@@ -164,8 +148,7 @@ func (r RedisConfig) MarshalJSON() ([]byte, error) {
 	return json.Marshal(result)
 }
 
-// MarshalYAML for RedisConfig to redact sensitive fields
-// Rewritten without type aliases for yaegi compatibility
+// MarshalYAML redacts secrets (no type aliases, for Yaegi).
 func (r RedisConfig) MarshalYAML() (interface{}, error) {
 	result := make(map[string]interface{})
 	result["enabled"] = r.Enabled

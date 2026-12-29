@@ -1,13 +1,8 @@
-// Package traefikoidc — principal abstraction for the shared post-auth
-// pipeline. A principal carries the resolved identity + tokens + claims
-// produced by EITHER the cookie session path or the bearer-token path, so
-// downstream header injection / roles checks / forwarding can be implemented
-// once and reused.
+// Package traefikoidc: principal is the identity, tokens and claims from the
+// session or bearer path, so both share one post-auth pipeline.
 package traefikoidc
 
-// principalSource indicates which auth path produced a principal. Used by
-// forwardAuthorized to decide source-specific behavior (e.g. only strip the
-// Authorization header for bearer-source principals).
+// principalSource is the auth path of a principal.
 type principalSource int
 
 const (
@@ -15,8 +10,7 @@ const (
 	sourceBearer
 )
 
-// principal is the immutable post-auth value passed to forwardAuthorized.
-// No methods mutate it; no manager pointer; no I/O. Pure data.
+// principal is the value passed to forwardAuthorized.
 type principal struct {
 	Claims       map[string]interface{}
 	Identifier   string
@@ -28,10 +22,8 @@ type principal struct {
 	Source       principalSource
 }
 
-// buildPrincipalFromSession adapts an authenticated SessionData into a
-// principal value WITHOUT writing back to the session. This is the only
-// function that still knows about SessionData; the rest of the pipeline is
-// session-agnostic. Returns nil when the session has no usable identity.
+// buildPrincipalFromSession converts a session without writing to it, or returns
+// nil without a usable identity.
 func (t *TraefikOidc) buildPrincipalFromSession(session *SessionData) *principal {
 	if session == nil {
 		return nil

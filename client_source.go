@@ -11,8 +11,8 @@ import (
 // cannot make every request walk an arbitrarily long header.
 const maxForwardedHops = 32
 
-// trustedProxySet is the parsed TrustedProxies config. A nil set means no
-// proxy is trusted: the client source is RemoteAddr only (FIX-11).
+// trustedProxySet is the parsed TrustedProxies config. A nil set trusts no proxy:
+// the client source is RemoteAddr.
 type trustedProxySet struct {
 	nets []*net.IPNet
 }

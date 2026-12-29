@@ -18,12 +18,9 @@ type perSourceAuthEntry struct {
 	lastSeen time.Time
 }
 
-// perSourceAuthLimiter rate-limits OIDC authentication events per client
-// source (external IP). Internal (private / loopback / link-local /
-// unspecified) sources are trusted and never throttled, so a reverse
-// proxy or in-cluster caller is unbounded while a single external host
-// roughly generating many authorize callbacks or login initiations can't
-// degrade the shared token-origin token bucket for every user (R185).
+// perSourceAuthLimiter rate-limits auth events per external source IP, so one
+// host cannot drain the shared rate limit of all users. Internal sources are
+// exempt.
 type perSourceAuthLimiter struct {
 	proxies   *trustedProxySet
 	mu        sync.Mutex
@@ -54,7 +51,7 @@ func (l *perSourceAuthLimiter) withTrustedProxies(proxies *trustedProxySet) *per
 	return l
 }
 
-// allow reports whether the request's source may proceed (true = allowed).
+// allow reports whether the request's source may proceed.
 func (l *perSourceAuthLimiter) allow(req *http.Request) bool {
 	ip, isProxy := resolveClientSource(req, l.proxies)
 	if ip == "" {
@@ -97,14 +94,8 @@ func (l *perSourceAuthLimiter) sweep(now time.Time) {
 	l.lastSweep = now
 }
 
-// sourceIP returns the client source IP from RemoteAddr only, matching
-// clientIPForBearer (bearer_auth.go). RemoteAddr is the TCP peer address
-// net/http records itself, so a client cannot forge it; X-Forwarded-For is
-// attacker-controlled and must never be trusted here (FIX-11) - honoring it
-// let an external attacker spoof a loopback/private address to be classified
-// internal by isInternalSource and skip PerSourceLoginRateLimit entirely, or
-// rotate it to spoof a victim's key or grow the entries map. Returns "" if
-// RemoteAddr is not parseable.
+// sourceIP returns the IP of RemoteAddr, or "". Never use X-Forwarded-For here:
+// a client could forge an exempt address or rotate keys.
 func sourceIP(req *http.Request) string {
 	if req == nil {
 		return ""

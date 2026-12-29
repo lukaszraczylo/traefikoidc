@@ -129,12 +129,8 @@ func (r *DynamicClientRegistrar) dcrStorageKey() (string, error) {
 	return dcrStorageKeyFor(r.providerURL, body), nil
 }
 
-// EffectiveTokenEndpointAuthMethod returns the token-endpoint auth method that
-// was (or will be) advertised to the IdP during registration:
-// ClientMetadata.TokenEndpointAuthMethod if set, else client_secret_post
-// (RFC 7591 confidential-client default). The IdP provisions the client
-// according to this method, so the runtime must authenticate to the token
-// endpoint with the SAME method or every exchange fails (R157).
+// EffectiveTokenEndpointAuthMethod returns the auth method registered with the
+// IdP (configured, else client_secret_post); the runtime must use the same one.
 func (r *DynamicClientRegistrar) EffectiveTokenEndpointAuthMethod() string {
 	if r.config != nil && r.config.ClientMetadata != nil && r.config.ClientMetadata.TokenEndpointAuthMethod != "" {
 		return r.config.ClientMetadata.TokenEndpointAuthMethod
@@ -142,9 +138,7 @@ func (r *DynamicClientRegistrar) EffectiveTokenEndpointAuthMethod() string {
 	return "client_secret_post"
 }
 
-// RegisterClient performs dynamic client registration with the OIDC provider
-// It first attempts to load existing credentials from storage if persistence is enabled,
-// then registers a new client if no valid credentials exist.
+// RegisterClient returns a shared or persisted client, else registers one.
 func (r *DynamicClientRegistrar) RegisterClient(ctx context.Context, registrationEndpoint string) (*ClientRegistrationResponse, error) {
 	if r.config == nil || !r.config.Enabled {
 		return nil, fmt.Errorf("dynamic client registration is not enabled")
@@ -192,13 +186,11 @@ func (r *DynamicClientRegistrar) RegisterClient(ctx context.Context, registratio
 // loadOrRegister returns valid persisted credentials or registers a new
 // client at endpoint. The caller holds the flight lock.
 func (r *DynamicClientRegistrar) loadOrRegister(ctx context.Context, endpoint string) (*ClientRegistrationResponse, error) {
-	// Try to load existing credentials if persistence is enabled
 	if r.config.PersistCredentials {
 		resp, err := r.loadCredentialsFromStore(ctx)
 		if err != nil {
 			r.logger.Debugf("Failed to load credentials from store: %v", err)
 		} else if resp != nil {
-			// Check if credentials are still valid (not expired)
 			if r.areCredentialsValid(resp) {
 				r.logger.Info("Loaded existing client credentials from storage")
 				r.mu.Lock()
@@ -214,7 +206,6 @@ func (r *DynamicClientRegistrar) loadOrRegister(ctx context.Context, endpoint st
 		return nil, fmt.Errorf("no registration endpoint available: provider does not support dynamic client registration or endpoint not configured")
 	}
 
-	// Validate the endpoint URL
 	if !strings.HasPrefix(endpoint, "https://") {
 		// Allow http only for loopback/development endpoints. Use a
 		// host-boundary check (not a prefix) so e.g.
@@ -225,7 +216,6 @@ func (r *DynamicClientRegistrar) loadOrRegister(ctx context.Context, endpoint st
 		r.logger.Infof("Warning: using insecure HTTP for registration endpoint (development only): %s", endpoint)
 	}
 
-	// Build registration request
 	reqBody, err := r.buildRegistrationRequest()
 	if err != nil {
 		return nil, fmt.Errorf("failed to build registration request: %w", err)
@@ -233,7 +223,6 @@ func (r *DynamicClientRegistrar) loadOrRegister(ctx context.Context, endpoint st
 
 	r.logger.Debugf("Registering client at endpoint: %s", endpoint)
 
-	// Create HTTP request
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create registration request: %w", err)
@@ -242,25 +231,21 @@ func (r *DynamicClientRegistrar) loadOrRegister(ctx context.Context, endpoint st
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	// Add Initial Access Token if provided
 	if r.config.InitialAccessToken != "" {
 		req.Header.Set("Authorization", "Bearer "+r.config.InitialAccessToken)
 	}
 
-	// Execute request
 	resp, err := r.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("registration request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
-	// Read response body
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // 1MB limit
 	if err != nil {
 		return nil, fmt.Errorf("failed to read registration response: %w", err)
 	}
 
-	// Handle error responses
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		var regError ClientRegistrationError
 		if jsonErr := json.Unmarshal(body, &regError); jsonErr == nil && regError.Error != "" {
@@ -269,22 +254,17 @@ func (r *DynamicClientRegistrar) loadOrRegister(ctx context.Context, endpoint st
 		return nil, fmt.Errorf("registration failed with status %d: %s", resp.StatusCode, string(body))
 	}
 
-	// Parse successful response
 	var regResp ClientRegistrationResponse
 	if err := json.Unmarshal(body, &regResp); err != nil {
 		return nil, fmt.Errorf("failed to parse registration response: %w", err)
 	}
 
-	// Validate response
 	if regResp.ClientID == "" {
 		return nil, fmt.Errorf("registration response missing client_id")
 	}
 
-	// The plugin's runtime client-auth default is client_secret_post
-	// (settings.go Config.Validate); RFC 7591 registers a confidential
-	// client. For a secret-based auth method the response must carry a
-	// client_secret, otherwise every token exchange fails. Adopting a
-	// secret-less client would silently break all auth.
+	// A secret-based auth method needs client_secret in the response; adopting a
+	// client without one breaks every token exchange.
 	authMethod := "client_secret_post"
 	if r.config != nil && r.config.ClientMetadata != nil && r.config.ClientMetadata.TokenEndpointAuthMethod != "" {
 		authMethod = r.config.ClientMetadata.TokenEndpointAuthMethod
@@ -295,12 +275,10 @@ func (r *DynamicClientRegistrar) loadOrRegister(ctx context.Context, endpoint st
 
 	r.logger.Infof("Successfully registered client with ID: %s", regResp.ClientID)
 
-	// Cache the response
 	r.mu.Lock()
 	r.registrationResponse = &regResp
 	r.mu.Unlock()
 
-	// Persist credentials if enabled
 	if r.config.PersistCredentials {
 		if err := r.saveCredentialsToStore(ctx, &regResp); err != nil {
 			r.logger.Errorf("Failed to persist client credentials: %v", err)
@@ -318,14 +296,11 @@ func (r *DynamicClientRegistrar) buildRegistrationRequest() ([]byte, error) {
 		metadata = &ClientRegistrationMetadata{}
 	}
 
-	// Build request object
 	reqData := make(map[string]interface{})
 
 	// Required: redirect_uris
 	if len(metadata.RedirectURIs) > 0 {
-		// Reject malformed or wrong-scheme entries before they reach the IdP:
-		// RFC 7591 expects absolute http/https redirect URIs, and an invalid
-		// one sent to the IdP would corrupt the registered callback.
+		// Reject relative or non-http(s) URIs before they reach the IdP.
 		for _, uri := range metadata.RedirectURIs {
 			parsed, perr := url.ParseRequestURI(uri)
 			if perr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
@@ -337,11 +312,8 @@ func (r *DynamicClientRegistrar) buildRegistrationRequest() ([]byte, error) {
 		return nil, fmt.Errorf("redirect_uris is required for client registration")
 	}
 
-	// Validate the optional URI metadata fields with the same absolute
-	// http(s) rule as redirect_uris. A relative or non-http(s) value
-	// (e.g. a malformed jwks_uri on a private_key_jwt client) would be
-	// forwarded to the IdP and make the registered client unverifiable at
-	// runtime (R141).
+	// Same absolute http(s) rule for the optional URI fields: a bad value (for
+	// example jwks_uri with private_key_jwt) makes the client unverifiable.
 	for _, field := range []struct{ val, name string }{
 		{metadata.LogoURI, "logo_uri"},
 		{metadata.ClientURI, "client_uri"},
@@ -358,7 +330,6 @@ func (r *DynamicClientRegistrar) buildRegistrationRequest() ([]byte, error) {
 		}
 	}
 
-	// Optional fields - only include if set
 	if len(metadata.ResponseTypes) > 0 {
 		reqData["response_types"] = metadata.ResponseTypes
 	} else {
@@ -412,9 +383,7 @@ func (r *DynamicClientRegistrar) buildRegistrationRequest() ([]byte, error) {
 	if metadata.TokenEndpointAuthMethod != "" {
 		reqData["token_endpoint_auth_method"] = metadata.TokenEndpointAuthMethod
 	} else {
-		// Default must match the plugin's runtime client-auth default
-		// (client_secret_post, settings.go Config.Validate) so an IdP that
-		// enforces the registered method does not reject the token exchange.
+		// Must match the runtime default, client_secret_post.
 		reqData["token_endpoint_auth_method"] = "client_secret_post"
 	}
 
@@ -433,11 +402,8 @@ func (r *DynamicClientRegistrar) buildRegistrationRequest() ([]byte, error) {
 	if metadata.Scope != "" {
 		reqData["scope"] = metadata.Scope
 	} else if len(r.scopes) > 0 {
-		// Register with the union of runtime auth scopes when the operator
-		// gave no explicit registration scope. IdPs that only grant
-		// registered/advertised scopes (Keycloak offline_access, Auth0)
-		// otherwise register a client whose later token/refresh grant is
-		// rejected with invalid_scope, breaking refresh (R124).
+		// Without an explicit scope, register the runtime scopes: IdPs that grant only
+		// registered scopes otherwise reject refresh with invalid_scope.
 		reqData["scope"] = strings.Join(deduplicateScopes(r.scopes), " ")
 	}
 
@@ -457,11 +423,8 @@ func (r *DynamicClientRegistrar) areCredentialsValid(resp *ClientRegistrationRes
 		return false
 	}
 
-	// For a secret-based auth method the response must carry a client_secret,
-	// mirroring the fresh-registration check (RegisterClient). A stored
-	// record with a client_id but empty secret would otherwise be accepted
-	// and installed as t.clientSecret="", breaking every token exchange
-	// (R124).
+	// A stored record without the required client_secret would install an empty
+	// secret.
 	authMethod := "client_secret_post"
 	if r.config != nil && r.config.ClientMetadata != nil && r.config.ClientMetadata.TokenEndpointAuthMethod != "" {
 		authMethod = r.config.ClientMetadata.TokenEndpointAuthMethod
@@ -470,10 +433,8 @@ func (r *DynamicClientRegistrar) areCredentialsValid(resp *ClientRegistrationRes
 		return false
 	}
 
-	// Check if secret has expired
 	if resp.ClientSecretExpiresAt > 0 {
 		expiresAt := time.Unix(resp.ClientSecretExpiresAt, 0)
-		// Add 5 minute buffer before expiration
 		if time.Now().Add(5 * time.Minute).After(expiresAt) {
 			return false
 		}
