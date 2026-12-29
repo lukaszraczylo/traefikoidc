@@ -116,7 +116,7 @@ func (s *ClockSkewEdgeCasesSuite) TestOneSecondAfterExpiry() {
 }
 
 func (s *ClockSkewEdgeCasesSuite) TestWithinSkewTolerance() {
-	// 4 minutes past expiry: many implementations allow 5 minutes of skew.
+	// 4 minutes past expiry, beyond the 2-minute expiry tolerance; either result is accepted.
 	token, err := s.fixture.TokenWithSkew(-4 * time.Minute)
 	s.Require().NoError(err)
 

@@ -18,7 +18,7 @@ func TestGenerateNonce(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotEmpty(t, nonce)
 
-		// 32 bytes encode to 43 or 44 base64url characters.
+		// 32 random bytes encode to 44 base64url characters, padding included.
 		assert.GreaterOrEqual(t, len(nonce), 43, "nonce should be at least 43 characters")
 	})
 

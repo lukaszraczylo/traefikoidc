@@ -265,7 +265,7 @@ func TestRank11_TransportPoolTLSIsolationAtLimit(t *testing.T) {
 		t.Error("at the limit a TLS-compatible config should reuse the existing transport")
 	}
 
-	// Different TLS must not reuse: nil lets the caller use a verifying default.
+	// Different TLS must not reuse the strict transport.
 	insecure := DefaultHTTPClientConfig()
 	insecure.InsecureSkipVerify = true
 	if got := pool.GetOrCreateTransport(insecure); got == t1 {

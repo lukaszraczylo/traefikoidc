@@ -2289,8 +2289,6 @@ func TestMultipleMiddlewareInstances(t *testing.T) {
 
 		m.ServeHTTP(rr, req)
 
-		// The auth URL is not asserted: discovery uses a loopback host, which buildAuthURL's SSRF
-		// guard refuses. Only the redirect is checked.
 		if rr.Code != http.StatusFound {
 			t.Errorf("Instance %d: Expected redirect status %d, got %d", i, http.StatusFound, rr.Code)
 		}

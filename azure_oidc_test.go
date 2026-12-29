@@ -293,7 +293,7 @@ func (m *mockJWTVerifier) VerifyJWTSignatureAndClaims(jwt *JWT, token string) er
 	return nil
 }
 
-// validateGoogleTokens scenarios.
+// validateGoogleTokensRS scenarios.
 func TestValidateGoogleTokens(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
