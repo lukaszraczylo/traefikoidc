@@ -7,11 +7,7 @@ import (
 	"time"
 )
 
-// TestSingleflightCache_PanickingFetcherDoesNotDeadlock verifies that a
-// fetcher which panics (routines in this codebase treat panics as a normal
-// failure mode) does not wedge the singleflight entry: the leading caller
-// yields an error and waiting callers are released instead of blocking on
-// call.wg forever (R141).
+// A panicking fetcher must release waiters and not wedge the singleflight entry.
 func TestSingleflightCache_PanickingFetcherDoesNotDeadlock(t *testing.T) {
 	mr := NewMiniredisServer(t)
 	backend, err := NewRedisBackend(DefaultRedisConfig(mr.GetAddr()))
@@ -64,12 +60,7 @@ func TestSingleflightCache_PanickingFetcherDoesNotDeadlock(t *testing.T) {
 		ran = true
 		return []byte("ok"), time.Minute, nil
 	}
-	// Poll until the deferred cleanup goroutine (singleflight.go's
-	// time.Sleep(100ms) + delete) has released the key, instead of sleeping
-	// a fixed margin over that 100ms delay (FIX-22): a late-firing cleanup
-	// timer under load let the next GetOrFetch join the finished call and
-	// receive its stale panic error back, making the fixed-sleep version
-	// flaky on loaded CI runners.
+	// Poll until the delayed cleanup releases the key: a fixed sleep is flaky.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		cache.mu.Lock()

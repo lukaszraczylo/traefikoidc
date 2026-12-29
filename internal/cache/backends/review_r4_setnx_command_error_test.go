@@ -1,21 +1,10 @@
 package backends
 
-// R4 cache review (medium): RedisBackend.SetNX reported
-// backends.ErrSetNXAmbiguous for a definitive Redis command-error reply (a
-// RESP '-' line such as -READONLY, -OOM or -MISCONF), not only for a
-// genuinely lost reply. A command-error reply proves Redis rejected the
-// command outright — nothing was applied — so treating it as merely
-// "outcome unknown" let checkAndMarkLogoutJTIProcessed accept a logout
-// token's jti-claim outright instead of falling through to its process-local
-// fallback, so a captured logout token could be replayed indefinitely while
-// Redis rejects writes (e.g. a demoted read-only replica after a failover).
+// A RESP '-' reply to SET NX (-READONLY, -OOM) must not be ErrSetNXAmbiguous:
+// the logout jti claim would be accepted and the token could be replayed.
 //
-// errorReplyProxy relays a single TCP connection to a real miniredis
-// instance, but answers the FIRST command containing trigger with a
-// scripted RESP error line instead of forwarding it to the server —
-// modeling Redis actively refusing the write, as opposed to
-// review_r2_fix17_setnx_reply_dropped_test.go's dropReplyProxy, which
-// forwards the command and only swallows its reply.
+// errorReplyProxy answers the first command containing trigger with an error line
+// instead of forwarding it.
 
 import (
 	"bytes"

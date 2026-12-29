@@ -722,8 +722,7 @@ func TestRecoveryMetrics_HTTPMetricsHandler(t *testing.T) {
 		t.Error("Expected non-empty response body")
 	}
 
-	// Body must be valid JSON (R147): the handler previously declared
-	// Content-Type: application/json but wrote Go map syntax via fmt.
+	// The body must be valid JSON.
 	var decoded map[string]any
 	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
 		t.Errorf("metrics body is not valid JSON: %v (body: %s)", err, body)

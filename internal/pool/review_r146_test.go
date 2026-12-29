@@ -6,13 +6,7 @@ import (
 	"time"
 )
 
-// TestTransportPool_ConfigKeyDistinguishesMinTLSVersion guards the R146
-// fix in internal/pool/transport.go configKey: the key previously
-// omitted MinTLSVersion (and all timeouts), so two configs differing
-// only in the TLS minimum version collided on one key and silently
-// shared a single transport with whoever-arrived-first's settings — a
-// possible TLS-version downgrade. Distinct TLS minimum versions must
-// yield non-shared transports with the requested MinVersion.
+// Configs differing only in TLS minimum version must not share a transport.
 func TestTransportPool_ConfigKeyDistinguishesMinTLSVersion(t *testing.T) {
 	p := &TransportPool{
 		transports:  make(map[string]*sharedTransport),
@@ -38,9 +32,7 @@ func TestTransportPool_ConfigKeyDistinguishesMinTLSVersion(t *testing.T) {
 	}
 }
 
-// TestTransportPool_ConfigKeyDistinguishesTimeouts guards the R146 fix
-// for the timeout fields: configs differing only in a timeout must not
-// collide and share one transport.
+// Configs differing only in a timeout must not share a transport.
 func TestTransportPool_ConfigKeyDistinguishesTimeouts(t *testing.T) {
 	p := &TransportPool{
 		transports:  make(map[string]*sharedTransport),

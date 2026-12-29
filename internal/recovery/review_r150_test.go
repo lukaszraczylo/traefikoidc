@@ -5,11 +5,7 @@ import (
 	"time"
 )
 
-// TestRetryExecutor_HighRandomizationNoNegativeDelay guards the R150 fix in
-// RetryExecutor.calculateDelay: with RandomizationFactor > 1 the raw
-// minDelay = delay*(1-RF) is negative, letting time.After(negative)
-// fire immediately and defeating backoff. Delays must be clamped to
-// >= 0.
+// RandomizationFactor over 1 must not give a negative delay.
 func TestRetryExecutor_HighRandomizationNoNegativeDelay(t *testing.T) {
 	exec := NewRetryExecutor(RetryConfig{
 		InitialDelay:        100 * time.Millisecond,

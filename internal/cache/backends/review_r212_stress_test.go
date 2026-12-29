@@ -8,10 +8,8 @@ import (
 	"time"
 )
 
-// TestSingleflightStressDedup hammers GetOrFetch with many concurrent
-// waiters on the SAME key behind a slow fetcher: exactly one fetch must
-// run and all waiters must share its result, with no race on
-// call.val/call.err read after wg.Wait() (R212). Run under -race.
+// Concurrent waiters on one key run one fetch and share its result. Run with
+// -race.
 func TestSingleflightStressDedup(t *testing.T) {
 	mr := NewMiniredisServer(t)
 	backend, _ := NewRedisBackend(DefaultRedisConfig(mr.GetAddr()))
@@ -49,8 +47,7 @@ func TestSingleflightStressDedup(t *testing.T) {
 	}
 }
 
-// A panicking fetcher must not leave waiters blocked forever: they must all
-// receive the recovered error (R212).
+// A panicking fetcher must hand every waiter the recovered error.
 func TestSingleflightStressPanicUnblocks(t *testing.T) {
 	mr := NewMiniredisServer(t)
 	backend, _ := NewRedisBackend(DefaultRedisConfig(mr.GetAddr()))

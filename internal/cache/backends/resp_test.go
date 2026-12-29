@@ -142,10 +142,7 @@ func TestRESPReader_ReadError(t *testing.T) {
 			_, err := reader.ReadResponse()
 
 			require.Error(t, err)
-			// R177: a '-' reply is now wrapped with ErrCommandReply so
-			// callers can tell a Redis command error (healthy connection)
-			// apart from an IO/parse error. The command's message text is
-			// preserved verbatim inside the wrapped error.
+			// A '-' reply wraps ErrCommandReply and keeps the message text.
 			assert.True(t, errors.Is(err, ErrCommandReply), "want ErrCommandReply, got %v", err)
 			assert.Contains(t, err.Error(), tt.expectedError)
 		})

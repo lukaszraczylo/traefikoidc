@@ -11,11 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestCacheBackendContract defines a set of tests that all CacheBackend
-// implementations must pass. RedisBackend is the only implementation left
-// (FIX-43 deleted MemoryBackend and HybridBackend); it runs against a real
-// miniredis-backed instance via setupRedisBackend (R4 cache review — this
-// suite used to be a no-op: both subtests were t.Skip stubs).
+// TestCacheBackendContract runs the CacheBackend contract against RedisBackend
+// on miniredis.
 func TestCacheBackendContract(t *testing.T) {
 	t.Run("RedisBackend", func(t *testing.T) {
 		backend, advanceClock := setupRedisBackend(t)
@@ -374,12 +371,8 @@ func testSpecialCharactersInKeys(t *testing.T, ctx context.Context, backend Cach
 	}
 }
 
-// setupRedisBackend wires the contract suite to a real RedisBackend backed
-// by miniredis (R4 cache review), matching the pattern redis_test.go and
-// singleflight_test.go already use. The returned func advances miniredis's
-// own simulated clock (see MiniredisServer.FastForward): miniredis only
-// expires a key when that clock is explicitly moved forward, so it never
-// expires anything on real elapsed time alone.
+// setupRedisBackend returns a miniredis-backed RedisBackend. The returned func
+// advances miniredis's clock: keys expire only then.
 func setupRedisBackend(t *testing.T) (CacheBackend, func(d time.Duration)) {
 	t.Helper()
 	mr := NewMiniredisServer(t)

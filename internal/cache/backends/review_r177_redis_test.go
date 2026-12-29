@@ -9,12 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestR177_RedisCommandErrorDoesNotCloseConn regresses the RESP command-error
-// conflation: a Redis '-' (command error) reply, e.g. WRONGTYPE or OOM, is
-// a valid protocol response — it does not mean the connection is dead.
-// Previously Do and Pipeline treated it as an IO error, marking the healthy
-// pooled connection closed (and for pipelines aborting the whole batch),
-// discarding a perfectly reusable connection.
+// A Redis '-' reply (WRONGTYPE, OOM) must not close the connection or abort a
+// pipeline.
 func TestR177_RedisCommandErrorDoesNotCloseConn(t *testing.T) {
 	mr := NewMiniredisServer(t)
 	config := &PoolConfig{
@@ -44,9 +40,7 @@ func TestR177_RedisCommandErrorDoesNotCloseConn(t *testing.T) {
 
 		mr.SetError("") // clear; the connection must still be reusable
 
-		// On the buggy path Do marked the conn closed above, so this
-		// PING fails with "connection closed"; on the fixed path the
-		// conn is untouched and PING succeeds.
+		// PING fails if Do closed the connection.
 		resp, err := conn.Do("PING")
 		require.NoError(t, err)
 		require.Equal(t, "PONG", resp)
@@ -59,9 +53,7 @@ func TestR177_RedisCommandErrorDoesNotCloseConn(t *testing.T) {
 		p.Queue("SET", "k1", "v1")
 		p.Queue("SET", "k2", "v2")
 
-		// On the buggy path Execute returned after the first error (1
-		// response) and closed the conn; on the fixed path all replies
-		// are read (healthy conn), the batch is not aborted.
+		// All replies must be read and the batch not aborted.
 		responses, err := p.Execute()
 		require.NoError(t, err, "batch must complete with per-command errors")
 		require.Len(t, responses, 2)

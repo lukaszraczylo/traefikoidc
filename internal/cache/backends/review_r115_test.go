@@ -8,11 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRedisBackend_SetNegativeTTL_NotPersistent guards the R115 negative-TTL
-// fix. The cache stack's convention is that a non-positive TTL means "already
-// expired". Previously RedisBackend.Set/SetMany fell through to a bare SET
-// when ttl<=0, writing an entry with NO expiry — i.e. an expired-dated value
-// became permanent. Now expired TTLs write nothing.
+// A negative TTL means already expired: Set and SetMany write nothing.
 func TestRedisBackend_SetNegativeTTL_NotPersistent(t *testing.T) {
 	_, backend := setupTestRedis(t)
 	ctx := context.Background()

@@ -7,11 +7,8 @@ import (
 	"time"
 )
 
-// TestTransportPool_TLSMatchesNormalizesDefault covers the previously
-// 0%-covered tlsMatches security guard (R146): two transports share the
-// pool only when their TLS posture (certificate verification and
-// minimum protocol version) matches, with 0 normalized to the TLS1.2
-// default that createTransport applies.
+// tlsMatches compares certificate verification and minimum version, with 0 as
+// TLS 1.2.
 func TestTransportPool_TLSMatchesNormalizesDefault(t *testing.T) {
 	p := &TransportPool{}
 
@@ -37,10 +34,7 @@ func TestTransportPool_TLSMatchesNormalizesDefault(t *testing.T) {
 	}
 }
 
-// TestTransportPool_NoTLSMismatchReuse drives getExistingTransport
-// directly: a strict-verifying caller must never be handed a pooled
-// InsecureSkipVerify transport (silent cert-verification bypass, R146);
-// it falls back to nil so the caller builds a safe verifying client.
+// A verifying caller must never get an InsecureSkipVerify transport at the cap.
 func TestTransportPool_NoTLSMismatchReuse(t *testing.T) {
 	p := &TransportPool{
 		transports: map[string]*sharedTransport{

@@ -27,11 +27,8 @@ func (c *recordingCache) Set(key string, value any, ttl time.Duration) error {
 	return nil
 }
 
-// TestRedisStore_NoExpiry_EffectivePermanent guards the R116 fix: an IdP that
-// reports client_secret_expires_at == 0 (RFC 7591: never expires) must be
-// persisted effectively-permanently. Previously such credentials were given a
-// 30-day default TTL, so a valid non-expiring credential was evicted mid-use,
-// forcing a needless re-registration and orphaning the old client at the IdP.
+// client_secret_expires_at == 0 (never expires) is persisted effectively
+// forever.
 func TestRedisStore_NoExpiry_EffectivePermanent(t *testing.T) {
 	t.Parallel()
 

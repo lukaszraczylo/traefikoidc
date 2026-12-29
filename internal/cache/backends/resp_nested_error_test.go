@@ -9,14 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRESPReader_ReadArray_NestedCommandErrorDrainsAllElements is a
-// regression test for the review finding that a nested "-ERR" reply inside
-// an array left the trailing array elements unread on the connection. A
-// nested command-error reply is a valid protocol value (the connection
-// stays healthy, see ErrCommandReply), so readArray must keep reading past
-// it instead of aborting the whole array read. Failing to drain the
-// trailing elements leaves them on the stream, where the next command's
-// reader would pick them up as its own reply (response desync).
+// A nested "-ERR" inside an array must not stop the read: unread elements would
+// become the next command's reply.
 func TestRESPReader_ReadArray_NestedCommandErrorDrainsAllElements(t *testing.T) {
 	// *3: bulk "foo", a nested command-error reply, bulk "bar" - followed
 	// immediately by an independent "+PONG" reply on the same stream, as

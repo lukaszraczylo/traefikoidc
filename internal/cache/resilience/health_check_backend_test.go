@@ -68,9 +68,7 @@ func (f *fakeBackend) Ping(_ context.Context) error {
 	return nil
 }
 
-// TestHealthCheckBackendTransitions covers the previously 0%-covered
-// HealthCheckBackend wrapper: optimistic start, eventual transition to
-// unhealthy under backend failures, and recovery once the backend returns.
+// HealthCheckBackend starts healthy, turns unhealthy under failures and recovers.
 func TestHealthCheckBackendTransitions(t *testing.T) {
 	bt := newFakeBackend()
 	cfg := &HealthCheckConfig{

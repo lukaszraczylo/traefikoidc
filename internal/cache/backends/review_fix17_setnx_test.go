@@ -10,10 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestFIX17_RedisBackendSetNX_ClaimsOnlyWhenAbsent pins RedisBackend.SetNX's
-// contract: it stores the value and reports true only when the key does not
-// already exist, using Redis SET key value NX PX <ttl-ms> as one atomic
-// server-side operation, and never overwrites an existing key.
+// SetNX stores and returns true only for an absent key, and never overwrites.
 func TestFIX17_RedisBackendSetNX_ClaimsOnlyWhenAbsent(t *testing.T) {
 	t.Parallel()
 
@@ -41,13 +38,7 @@ func TestFIX17_RedisBackendSetNX_ClaimsOnlyWhenAbsent(t *testing.T) {
 	assert.Greater(t, ttl, 50*time.Second, "the winning SetNX must have attached the requested TTL")
 }
 
-// TestFIX17_RedisBackendSetNX_ConcurrentSameKeyExactlyOneWinner drives many
-// goroutines through SetNX on the SAME key against a single miniredis
-// instance shared by every caller (simulating every Traefik replica sharing
-// one Redis-backed session-invalidation cache). Exactly one must win: this
-// is the primitive UniversalCache.SetIfAbsent relies on to close the
-// cross-replica gap the FIX-17 R36 fix left open (backchannelLogoutJTIMu is
-// process-local and cannot coordinate across replicas; Redis SET NX can).
+// Concurrent SetNX on one key must have exactly one winner: replicas rely on it.
 func TestFIX17_RedisBackendSetNX_ConcurrentSameKeyExactlyOneWinner(t *testing.T) {
 	t.Parallel()
 

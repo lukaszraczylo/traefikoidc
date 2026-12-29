@@ -9,19 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestFIX31_GetNoExpiryReturnsDistinctSentinel guards RedisBackend.Get
-// against the R59 follow-up: the old code read TTL (second precision),
-// which maps both "no expiry" (-1) and "under one second left" to a
-// reported ttl of 0. UniversalCache.Get then treated any ttl<=0 as
-// DefaultTTL, so a key on the verge of expiring in Redis got re-cached
-// locally for the cache's full DefaultTTL (up to 25h for the
-// session-invalidation cache).
-//
-// Get must now use PTTL (millisecond precision) and report NoExpiryTTL,
-// not 0, for a key with no associated expiry, so the caller can still
-// distinguish "no expiry" from "expiring now".
-// Fail-on-old: a key stored with no TTL reports ttl == 0, indistinguishable
-// from an about-to-expire key.
+// A key without expiry reports NoExpiryTTL, not 0, else the caller re-caches an
+// expiring value for DefaultTTL.
 func TestFIX31_GetNoExpiryReturnsDistinctSentinel(t *testing.T) {
 	t.Parallel()
 
@@ -43,9 +32,7 @@ func TestFIX31_GetNoExpiryReturnsDistinctSentinel(t *testing.T) {
 	assert.Equal(t, NoExpiryTTL, ttl, "a key with no Redis expiry must report the distinct NoExpiryTTL sentinel, not 0")
 }
 
-// TestFIX31_GetWithRealTTLReportsPositiveDuration pins that a key with a
-// real remaining TTL still reports a normal positive duration (not the
-// sentinel, not zero) after switching from TTL to PTTL.
+// A key with a real TTL reports a positive duration.
 func TestFIX31_GetWithRealTTLReportsPositiveDuration(t *testing.T) {
 	t.Parallel()
 

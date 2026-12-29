@@ -8,9 +8,7 @@ import (
 	"time"
 )
 
-// TestRedisBackendStressCloseConcurrent hammers a miniredis-backed
-// RedisBackend (pooled connections) from many goroutines while Close runs,
-// the pooled-conn use-after-close race class (R208).
+// Hammer a RedisBackend while Close runs (use-after-close race).
 func TestRedisBackendStressCloseConcurrent(t *testing.T) {
 	mr := NewMiniredisServer(t)
 	backend, err := NewRedisBackend(DefaultRedisConfig(mr.GetAddr()))

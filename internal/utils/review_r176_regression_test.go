@@ -2,14 +2,8 @@ package utils
 
 import "testing"
 
-// TestR176_SanitizeForwardedHostRejectsPathDelimiters regresses
-// sanitizeForwardedHost: it previously only rejected control/whitespace
-// characters, so a crafted X-Forwarded-Host like "example.com/path" (or
-// with '?', '#', '@') survived and its delimiter was spliced verbatim into
-// the host part of a redirect URL (used as redirect_uri /
-// post_logout_redirect_uri and matched by the IdP). Valid host
-// characters — alphanumerics, '-', '.', ':', '[', ']' (port / IPv6) —
-// must still pass.
+// sanitizeForwardedHost rejects path delimiters ('/', '?', '#', '@'), which would
+// reach redirect_uri. Host characters and IPv6 brackets pass.
 func TestR176_SanitizeForwardedHostRejectsPathDelimiters(t *testing.T) {
 	valid := []string{
 		"example.com",

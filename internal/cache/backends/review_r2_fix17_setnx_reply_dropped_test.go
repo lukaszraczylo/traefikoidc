@@ -131,14 +131,8 @@ func (p *dropReplyProxy) handleConn(client net.Conn) {
 	wg.Wait()
 }
 
-// TestFIX17R2_RedisBackendSetNX_ReplyDropped_ReportsAmbiguousNotFalseClaim
-// pins that a SET NX whose reply is lost after the command reached Redis
-// must not be reported as (false, nil) — that reads as "someone else
-// already claimed it" when in fact THIS call may have (and, per the proxy,
-// did) claim it. It must instead report the request outcome as unknown
-// (ErrSetNXAmbiguous), and the key must actually exist in Redis (proving
-// the write really landed, so treating it as "not claimed" would have been
-// a false negative on a first-ever claim).
+// A lost SET NX reply must give ErrSetNXAmbiguous, not (false, nil), and the key
+// must exist: the claim landed.
 func TestFIX17R2_RedisBackendSetNX_ReplyDropped_ReportsAmbiguousNotFalseClaim(t *testing.T) {
 	mr, err := miniredis.Run()
 	require.NoError(t, err)

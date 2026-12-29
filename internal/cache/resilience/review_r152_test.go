@@ -7,13 +7,8 @@ import (
 	"time"
 )
 
-// TestCircuitBreaker_HalfOpenGateNotExceeded guards the R152 fix to
-// AllowRequest: the open→half-open transition returned true without
-// incrementing halfOpenRequests, so the very probe that opens the
-// half-open window was free — allowing exactly one more request than
-// the configured gate (on a serial refusal loop: gate+1 pass). The
-// probe must be counted so cumulative half-open admissions stay
-// within HalfOpenMaxRequests.
+// The probe that opens half-open must count, so admissions stay within
+// HalfOpenMaxRequests.
 func TestCircuitBreaker_HalfOpenGateNotExceeded(t *testing.T) {
 	config := &CircuitBreakerConfig{
 		MaxFailures:         2,

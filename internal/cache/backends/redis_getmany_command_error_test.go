@@ -9,13 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestRedisBackend_GetMany_CommandErrorReplyIsNotAMiss is a regression test
-// for the review finding that RedisBackend.GetMany silently counted a Redis
-// command-error reply (for example WRONGTYPE) as a cache miss instead of
-// surfacing it as an error. Pipeline.Execute stores such a reply as an
-// error value in the responses slice; GetMany must recognize that value and
-// report it, not swallow it as "key not found". Per the todo acceptance
-// criteria, this must also not increment the misses counter.
+// A command-error reply (e.g. WRONGTYPE) in GetMany must be reported, not counted
+// as a miss.
 func TestRedisBackend_GetMany_CommandErrorReplyIsNotAMiss(t *testing.T) {
 	t.Parallel()
 

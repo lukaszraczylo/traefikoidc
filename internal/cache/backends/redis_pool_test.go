@@ -367,10 +367,7 @@ func TestConnectionPool_Close(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestConnectionPool_GetDuringClose_NoNilRegression ensures a Get racing with
-// Close never yields a nil *RedisConn with a nil error (which previously
-// happened when the receive from the closed p.connections channel returned
-// the zero value), and never panics by calling Close on a nil receiver.
+// A Get racing Close must never return a nil *RedisConn with a nil error.
 func TestConnectionPool_GetDuringClose_NoNilRegression(t *testing.T) {
 	mr := NewMiniredisServer(t)
 

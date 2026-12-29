@@ -477,11 +477,7 @@ func TestCreateHTTPClient(t *testing.T) {
 
 // TestCreateHTTPClient_Fallback tests fallback when pool is exhausted
 func TestCreateHTTPClient_Fallback(t *testing.T) {
-	// GetTransportPool now runs unconditionally inside transportPoolOnce.Do
-	// (FIX-39: no unsynchronized nil pre-check), so a freshly reset Once
-	// always builds its own pool on the next call. Exhaust the real singleton
-	// in place (mutate its fields) instead of swapping in a hand-built
-	// *TransportPool, which Once.Do would otherwise immediately overwrite.
+	// Exhaust the real singleton in place: Once.Do would overwrite a swapped-in pool.
 	resetGlobalTransportPoolForTest()
 	defer resetGlobalTransportPoolForTest()
 

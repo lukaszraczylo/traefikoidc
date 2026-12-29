@@ -21,9 +21,7 @@ func TestDetermineScheme(t *testing.T) {
 		{"forwarded proto http", false, "http", true, "http"},
 		{"tls connection", false, "", true, "https"},
 		{"default http", false, "", false, "http"},
-		// R103: a malformed X-Forwarded-Proto must not be emitted verbatim
-		// into redirect_uri (would yield a broken/weakened scheme). It
-		// falls through to the TLS check / http default instead.
+		// A junk X-Forwarded-Proto must fall through, not reach redirect_uri.
 		{"invalid proto falls through to tls", false, "ftp", true, "https"},
 		{"invalid proto falls through to http", false, "ftp", false, "http"},
 	}
