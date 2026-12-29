@@ -12,13 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestFetchJWKSOversizeResponse: a provider JWKS larger than 1 MiB must be
-// rejected explicitly, not silently truncated (which could yield a partial
-// keyset and a spurious "no matching public key for kid").
+// A JWKS over 1 MiB is rejected, not truncated into a partial keyset.
 func TestFetchJWKSOversizeResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Body strictly larger than the 1 MiB read limit (prefixed with a
-		// valid JSON opener so the ONLY reason to reject is the size guard).
+		// Over the limit with a valid JSON opener, so only the size guard rejects it.
 		body := `{"keys":[` + strings.Repeat("{}", (1<<20)/2) + `]}`
 		w.Write([]byte(body))
 	}))
@@ -61,9 +58,7 @@ func waitForGdInstances(t *testing.T, want int) {
 	t.Fatalf("gd instances wanted %d got %d", want, n)
 }
 
-// TestConfigKeySeparatesBehaviorDifferingConfigs: two configs that differ only
-// in a transport-behavior field (here DisableCompression) must get distinct
-// transports, not share one built with the first config's settings.
+// Configs that differ only in a transport setting get distinct transports.
 func TestConfigKeySeparatesBehaviorDifferingConfigs(t *testing.T) {
 	pool := &SharedTransportPool{
 		transports:  make(map[string]*sharedTransport),
@@ -84,14 +79,13 @@ func TestConfigKeySeparatesBehaviorDifferingConfigs(t *testing.T) {
 	tb := pool.GetOrCreateTransport(b)
 	require.NotEqual(t, ta, tb, "behaviorally different configs must not share a transport")
 
-	// Same config still reuses its transport.
+	// The same config reuses its transport.
 	ta2 := pool.GetOrCreateTransport(a)
 	require.Equal(t, ta, ta2, "identical config reuses its transport")
 }
 
-// TestRegisterBackgroundTaskRestartsAfterStop: a singleton task stopped on a
-// close+recreate cycle must be restartable on re-registration (Start is
-// once-guarded, so the registry must replace a stopped task with a fresh one).
+// A stopped singleton task is restartable: re-registration replaces it, since Start is
+// once-guarded.
 func TestRegisterBackgroundTaskRestartsAfterStop(t *testing.T) {
 	rm := &ResourceManager{
 		tasks:  map[string]*BackgroundTask{},
@@ -113,7 +107,7 @@ func TestRegisterBackgroundTaskRestartsAfterStop(t *testing.T) {
 	require.NoError(t, rm.StopBackgroundTask(name))
 	require.False(t, rm.IsTaskRunning(name))
 
-	// Re-register after stop: must be restartable (fresh BackgroundTask).
+	// Re-registration restarts it.
 	register()
 	require.NoError(t, rm.StartBackgroundTask(name))
 	require.True(t, rm.IsTaskRunning(name), "re-registered singleton task must be restartable after stop")
@@ -141,8 +135,7 @@ func TestSharedHealthTaskSurvivesOtherInstanceClose(t *testing.T) {
 	waitForHealthTaskRunning(t, false)
 }
 
-// TestSharedHealthTaskReachesAllInstances: the shared health task must exercise
-// health checks registered on ANY live instance, not just the first one.
+// The shared health task runs checks of every live instance.
 func TestSharedHealthTaskReachesAllInstances(t *testing.T) {
 	resetGdInstancesForTest()
 
@@ -167,6 +160,3 @@ func TestSharedHealthTaskReachesAllInstances(t *testing.T) {
 	require.True(t, called.Load(),
 		"a health check registered on the second instance must be exercised by the shared task")
 }
-
-// TestRecordL2Error not here: the L2/hybrid cache it covered was removed as
-// unreachable dead code (FIX-43); no replacement test exists.

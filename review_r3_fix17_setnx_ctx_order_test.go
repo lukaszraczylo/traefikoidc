@@ -14,46 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Round-3 verifier regression (FIX-17, major): RedisBackend.SetNX checked
-// ctx.Err() BEFORE the `if sent` branch that reports ErrSetNXAmbiguous.
-// UniversalCache.setIfAbsentBackend gives SetNX a 500ms context, and the
-// pool's per-command read deadline is also 500ms (set right after the
-// write). So when a SET NX reply is lost, both deadlines expire at roughly
-// the same instant, and the (buggy) ctx.Err() check — reached first — wins
-// the race almost every time, returning context.DeadlineExceeded instead of
-// ErrSetNXAmbiguous.
-//
-// checkAndMarkLogoutJTIProcessed only special-cases err ==
-// backends.ErrSetNXAmbiguous (compared with ==, per FIX-17's "never wrap"
-// contract — wrapping with %w or comparing with errors.As breaks under
-// yaegi v0.16.1). Any other SetIfAbsent error falls through to the
-// mutex-guarded Get+Set fallback, whose Get finds THIS call's own possible
-// write and misreports a first-ever, never-before-seen logout token as a
-// replay.
-//
-// Reproducing the buggy ordering deterministically needs two independent
-// pieces:
-//
-//  1. dropReplyProxyR3 sits between the client and a real miniredis
-//     instance, forwarding every byte in both directions except the reply
-//     to the SET ... NX command, which it swallows entirely — simulating a
-//     lost reply after Redis already processed the write (sent=true,
-//     doErr=a local read-timeout error).
-//
-//  2. delayedSetNXBackend wraps the real RedisBackend and sleeps a fixed,
-//     large fraction of the 500ms ctx budget BEFORE calling the real
-//     SetNX. Without this, the write happens only microseconds after ctx
-//     is created, so the local read deadline (500ms after the write)
-//     expires only microseconds after ctx's own deadline (500ms after ctx
-//     started) — a race so close that RedisBackend's own background
-//     connection-health-check PING (always on; ConnectionPool.Get
-//     validates a pooled connection with a synchronous PING before handing
-//     it back) can tip it either way depending on scheduling, making the
-//     reproduction flaky. Sleeping first, inside the SAME goroutine that
-//     will call SetNX, pushes the write comfortably later relative to
-//     ctx's start with no dependency on background timing at all: by the
-//     time the dropped-reply read times out, ctx has been expired for a
-//     large, deterministic margin.
+// A SET NX whose reply is lost must report ErrSetNXAmbiguous, not the context error, although both
+// 500ms deadlines expire together. dropReplyProxyR3 drops only the SET NX reply.
+// delayedSetNXBackend sleeps first so ctx expires well before the read times out.
 type dropReplyProxyR3 struct {
 	ln     net.Listener
 	target string
@@ -136,7 +99,7 @@ func (p *dropReplyProxyR3) handleConn(client net.Conn) {
 						break
 					}
 				}
-				// drop == true: swallow this chunk, simulating a lost reply.
+				// swallow the chunk: lost reply
 			}
 			if rerr != nil {
 				break
@@ -148,21 +111,11 @@ func (p *dropReplyProxyR3) handleConn(client net.Conn) {
 	wg.Wait()
 }
 
-// setNXStartDelayR3 is how long delayedSetNXBackend sleeps before calling
-// the real RedisBackend.SetNX. It must leave enough of the 500ms ctx
-// budget for pool.Get + the write to complete (both are fast local/loopback
-// operations, on the order of low milliseconds), while being large enough
-// that the margin it creates (see delayedSetNXBackend's doc) swamps any
-// plausible scheduling jitter.
+// setNXStartDelayR3 leaves enough of the 500ms budget for the write, and margin over scheduling
+// jitter.
 const setNXStartDelayR3 = 450 * time.Millisecond
 
-// delayedSetNXBackend wraps a real *backends.RedisBackend, embedding it so
-// every backends.CacheBackend method (and the optional backendSetNXer
-// primitive UniversalCache.SetIfAbsent reaches through a type assertion)
-// still delegates to the real implementation — except SetNX, which this
-// type overrides to sleep setNXStartDelayR3 first. See the package-level
-// comment above for why this determinism trick is needed instead of relying
-// on the real 500ms ctx timing alone.
+// delayedSetNXBackend delays only SetNX on a real RedisBackend.
 type delayedSetNXBackend struct {
 	*backends.RedisBackend
 }
@@ -172,9 +125,7 @@ func (d *delayedSetNXBackend) SetNX(ctx context.Context, key string, value []byt
 	return d.RedisBackend.SetNX(ctx, key, value, ttl)
 }
 
-// newFIX17R3DelayedBackendBehindProxy starts a fresh miniredis instance and
-// a dropReplyProxyR3 in front of it, and returns a delayedSetNXBackend
-// wrapping a RedisBackend pointed at the proxy.
+// A fresh miniredis behind the drop proxy.
 func newFIX17R3DelayedBackendBehindProxy(t *testing.T) (*delayedSetNXBackend, *miniredis.Miniredis) {
 	t.Helper()
 
@@ -193,13 +144,7 @@ func newFIX17R3DelayedBackendBehindProxy(t *testing.T) (*delayedSetNXBackend, *m
 	return &delayedSetNXBackend{RedisBackend: backend}, mr
 }
 
-// TestFIX17R3_UniversalCacheSetIfAbsent_ReplyDropped_ReturnsAmbiguousErr pins
-// that UniversalCache.SetIfAbsent surfaces backends.ErrSetNXAmbiguous — not
-// context.DeadlineExceeded — when the SET NX reply is lost under the real
-// 500ms context setIfAbsentBackend uses. Before the fix, RedisBackend.SetNX
-// checked ctx.Err() ahead of the `sent` check, so this returned
-// context.DeadlineExceeded instead, indistinguishable to the caller from a
-// plain backend timeout.
+// A lost reply surfaces ErrSetNXAmbiguous, not context.DeadlineExceeded.
 func TestFIX17R3_UniversalCacheSetIfAbsent_ReplyDropped_ReturnsAmbiguousErr(t *testing.T) {
 	backend, mr := newFIX17R3DelayedBackendBehindProxy(t)
 
@@ -219,16 +164,7 @@ func TestFIX17R3_UniversalCacheSetIfAbsent_ReplyDropped_ReturnsAmbiguousErr(t *t
 	assert.NotEmpty(t, mr.Keys(), "the SET NX must have actually reached Redis despite the dropped reply — this is what makes the ambiguity real rather than a plain failure")
 }
 
-// TestFIX17R3_CheckAndMarkLogoutJTIProcessed_ReplyDropped_FirstEverJTIAccepted
-// pins the end-to-end consequence for logout.go: a first-ever, never-before
-// seen backchannel-logout jti must NOT be rejected as a replay when its
-// underlying SET NX reply is lost. Before the fix, SetNX's misreported
-// context.DeadlineExceeded (instead of ErrSetNXAmbiguous) fell through
-// checkAndMarkLogoutJTIProcessed's special case straight into the
-// mutex-guarded Get+Set fallback, whose Get found this call's own write
-// (the SET NX had actually landed in Redis despite the dropped reply) and
-// reported "logout token replay" for a token nobody had ever submitted
-// before.
+// A first-ever logout jti whose SET NX reply is lost is not rejected as a replay.
 func TestFIX17R3_CheckAndMarkLogoutJTIProcessed_ReplyDropped_FirstEverJTIAccepted(t *testing.T) {
 	backend, _ := newFIX17R3DelayedBackendBehindProxy(t)
 

@@ -7,8 +7,7 @@ import (
 	"time"
 )
 
-// r4MonoAsInt64 normalizes a cached numeric marker, which is int64 when it
-// comes from the local store and float64 when it is decoded from the backend.
+// r4MonoAsInt64 accepts int64 (local) and float64 (decoded from the backend).
 func r4MonoAsInt64(v interface{}) (int64, bool) {
 	switch n := v.(type) {
 	case int64:
@@ -21,13 +20,9 @@ func r4MonoAsInt64(v interface{}) (int64, bool) {
 	return 0, false
 }
 
-// TestR4_BackendStale_MonotonicMarker_SurvivesMarkTTL pins the round-4
-// re-verification fix. The backendStaleMarkTTL bound must not expire the
-// backend-stale mark of a MonotonicMarkers cache (session invalidation).
-// Redis holds an older marker (1000) and rejects the newer one (2000) with a
-// definitive error reply. After the mark TTL the replica must still enforce
-// its own newer marker, not fall back to the older backend value. A newer
-// marker that another replica writes must still win.
+// backendStaleMarkTTL must not expire a MonotonicMarkers mark: after it, the replica still
+// enforces its own newer marker over the older backend one. A newer marker from another replica
+// wins.
 func TestR4_BackendStale_MonotonicMarker_SurvivesMarkTTL(t *testing.T) {
 	orig := backendStaleMarkTTL
 	backendStaleMarkTTL = 50 * time.Millisecond

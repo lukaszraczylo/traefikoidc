@@ -9,34 +9,30 @@ import (
 	"time"
 )
 
-// TestConfigValidate_DCRSkipsCredentialCheck covers the P1 fix: with Dynamic
-// Client Registration (RFC 7591) enabled and no pre-provisioned client ID,
-// Config.Validate must NOT reject the config for missing clientID/clientSecret
-// (the provider provisions them at registration). Any other credential
-// combination is still validated as before.
+// With DCR and no clientID, Validate does not require clientID or clientSecret. Other credential
+// combinations are still validated.
 func TestConfigValidate_DCRSkipsCredentialCheck(t *testing.T) {
 	base := Config{
 		ProviderURL:          "https://issuer.example.com",
 		CallbackURL:          "/callback",
 		SessionEncryptionKey: "0123456789abcdef0123456789abcdef", // >= MinSessionEncryptionKeyLength
-		RateLimit:            100,                                // >= MinRateLimit (10)
+		RateLimit:            100,                                // meets MinRateLimit (10)
 	}
 
-	// Control: without DCR, an empty clientID must still be rejected.
+	// Without DCR an empty clientID is rejected.
 	cfg := base
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("expected 'clientID is required' error when DCR is disabled and clientID is empty")
 	}
 
-	// P1 fix: with DCR enabled and empty clientID, validation must pass.
+	// With DCR it passes.
 	cfg = base
 	cfg.DynamicClientRegistration = &DynamicClientRegistrationConfig{Enabled: true}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected validation to pass with DCR enabled and empty clientID, got: %v", err)
 	}
 
-	// With DCR enabled but an explicit clientID, credential checks still apply:
-	// a missing clientSecret with the default method must still be rejected.
+	// DCR with an explicit clientID still needs a clientSecret for the default method.
 	cfg = base
 	cfg.DynamicClientRegistration = &DynamicClientRegistrationConfig{Enabled: true}
 	cfg.ClientID = "explicit-client"
@@ -45,11 +41,7 @@ func TestConfigValidate_DCRSkipsCredentialCheck(t *testing.T) {
 	}
 }
 
-// TestDCRBuildRegistrationRequestDefaultAuthMethod covers the P2 fix: the
-// token_endpoint_auth_method registered with the provider must match the
-// plugin's runtime client-auth default (client_secret_post, settings.go
-// Config.Validate) so an IdP that enforces the registered method does not
-// reject the plugin's token exchange.
+// The registered token_endpoint_auth_method defaults to client_secret_post, the runtime default.
 func TestDCRBuildRegistrationRequestDefaultAuthMethod(t *testing.T) {
 	cfg := &DynamicClientRegistrationConfig{
 		Enabled: true,
@@ -72,12 +64,8 @@ func TestDCRBuildRegistrationRequestDefaultAuthMethod(t *testing.T) {
 	}
 }
 
-// TestVerifyTokenNoSelfReplayMarkAfterCacheEviction covers the P2 fix: on the
-// cookie path the same still-valid token is re-presented on every request, so
-// verifyTokenWithOpts must not self-record its own JTI into the per-instance
-// tokenBlacklist. Doing so turns an LRU eviction of the raw-token cache
-// (MaxSize 1000 / 5 MiB) into a false "token replay detected" for a valid,
-// unexpired session. Re-presentation after a cache eviction must keep working.
+// VerifyToken must not record its own jti as used: cookies re-present a token, and a token cache
+// eviction would then report replay.
 func TestVerifyTokenNoSelfReplayMarkAfterCacheEviction(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -103,31 +91,22 @@ func TestVerifyTokenNoSelfReplayMarkAfterCacheEviction(t *testing.T) {
 	if err := ts.tOidc.VerifyToken(token); err != nil {
 		t.Fatalf("first verification should succeed: %v", err)
 	}
-	// The per-instance tokenBlacklist must NOT be self-marked (this was the
-	// false-positive source after raw-token-cache eviction).
+	// The blacklist is not self-marked.
 	if blacklisted, exists := ts.tOidc.tokenBlacklist.Get(jti); exists && blacklisted != nil {
 		t.Error("per-instance tokenBlacklist must not self-record the JTI (would cause false replay after cache eviction)")
 	}
 
-	// Simulate an LRU eviction of the raw-token cache entry, then re-present
-	// the same still-valid token: it must be accepted, not flagged as replay.
+	// After a cache eviction the same token still verifies.
 	ts.tOidc.tokenCache.Delete(token)
 	if err := ts.tOidc.VerifyToken(token); err != nil {
 		t.Errorf("re-presentation after raw-token-cache eviction should succeed, got: %v", err)
 	}
 }
 
-// TestMetadataRefreshSharedTaskNotStoppedOnFirstClose covers the GlueLifecycle
-// P2 fix: the per-provider singleton metadata-refresh task (name derived from
-// providerURL only) is shared by every live instance pointing at that
-// provider. Close must gate stopping it on the LAST live instance (matching
-// singleton-token-cleanup), otherwise one instance's teardown (e.g. a config
-// reload) would kill 2h metadata refresh for a surviving sibling that never
-// re-registers.
+// The per-provider metadata-refresh task is shared, so Close stops it only for the last live
+// instance.
 func TestMetadataRefreshSharedTaskNotStoppedOnFirstClose(t *testing.T) {
-	// The live-instance counter is a shared package global. Pin it so this
-	// test's relative count is deterministic regardless of shuffle order, and
-	// restore it afterwards.
+	// Pin the shared counter, then restore it.
 	prev := atomic.LoadInt32(&liveInstanceCount)
 	defer atomic.StoreInt32(&liveInstanceCount, prev)
 	atomic.StoreInt32(&liveInstanceCount, 0)
@@ -137,7 +116,7 @@ func TestMetadataRefreshSharedTaskNotStoppedOnFirstClose(t *testing.T) {
 	hash := sha256.Sum256([]byte(providerURL))
 	taskName := "singleton-metadata-refresh-" + hex.EncodeToString(hash[:])[0:6]
 
-	// Clear any leftover task from prior tests and register a fresh one.
+	// Fresh task.
 	_ = rm.StopBackgroundTask(taskName)
 	if err := rm.RegisterBackgroundTask(taskName, time.Hour, func() {}); err != nil {
 		t.Fatalf("failed to register metadata task: %v", err)

@@ -1,24 +1,8 @@
 package traefikoidc
 
-// Round-3 verifier regression (FIX-02, low): deleting
-// Config.AllowUnauthenticatedPreflight -> allowUnauthenticatedPreflight in
-// main.go's NewWithContext (around line 333) fails no test, because every
-// existing middleware test builds *TraefikOidc as a struct literal and sets
-// allowUnauthenticatedPreflight directly, never exercising the
-// constructor's own field assignment. The tests below build the plugin
-// through NewWithContext instead, so they actually depend on that wiring
-// line.
-//
-// Real OIDC provider discovery is not needed to exercise this: the
-// preflight bypass check runs before ServeHTTP ever waits on provider
-// metadata (see shouldBypassAuth's doc comment in middleware.go), and the
-// "default config" companion case only needs the "no session -> redirect
-// into the login flow" path, which does not require a live provider
-// either. buildFIX02PreflightTestPlugin publishes the metadata a
-// successful discovery would have produced and closes initComplete
-// directly (the same technique middleware_edge_cases_test.go uses for a
-// raw struct literal) so the test stays fast and hermetic while still
-// going through the real constructor.
+// These tests build the plugin through NewWithContext, so they fail if the
+// AllowUnauthenticatedPreflight wiring is dropped. Struct-literal tests set the field directly and
+// cannot.
 
 import (
 	"context"
@@ -28,10 +12,7 @@ import (
 	"testing"
 )
 
-// buildFIX02PreflightTestPlugin builds a real *TraefikOidc through
-// NewWithContext with config.AllowUnauthenticatedPreflight set to
-// allowPreflight, and returns it alongside a counter of how many times the
-// next handler was invoked.
+// buildFIX02PreflightTestPlugin builds through NewWithContext and counts calls to next.
 func buildFIX02PreflightTestPlugin(t *testing.T, allowPreflight bool) (*TraefikOidc, *int32) {
 	t.Helper()
 
@@ -57,17 +38,15 @@ func buildFIX02PreflightTestPlugin(t *testing.T, allowPreflight bool) (*TraefikO
 	}
 	t.Cleanup(func() { _ = oidc.Close() })
 
-	// Publish the metadata a successful discovery would have set, and mark
-	// initialization complete, without waiting on (or depending on) a real
-	// network round trip to config.ProviderURL. Mirrors what
-	// initializeMetadata itself would do on success.
+	// Publish metadata and close initComplete as a successful discovery would, so no live provider
+	// is needed.
 	oidc.metadataMu.Lock()
 	oidc.issuerURL = config.ProviderURL
 	oidc.authURL = config.ProviderURL + "/auth"
 	oidc.metadataMu.Unlock()
 	select {
 	case <-oidc.initComplete:
-		// Already closed (the background metadata goroutine got there first).
+		// already closed by the metadata goroutine
 	default:
 		close(oidc.initComplete)
 	}
@@ -75,10 +54,8 @@ func buildFIX02PreflightTestPlugin(t *testing.T, allowPreflight bool) (*TraefikO
 	return oidc, &nextCalled
 }
 
-// newFIX02PreflightRequest builds a genuine CORS preflight: OPTIONS with
-// both Origin and Access-Control-Request-Method, no session cookie. Real
-// browsers send no other OPTIONS request shaped like this (see
-// shouldBypassAuth's doc comment).
+// newFIX02PreflightRequest is a CORS preflight: OPTIONS with Origin and
+// Access-Control-Request-Method, no cookie.
 func newFIX02PreflightRequest() *http.Request {
 	req := httptest.NewRequest(http.MethodOptions, "https://example.com/protected", nil)
 	req.Header.Set("Origin", "https://frontend.example.com")
@@ -86,12 +63,8 @@ func newFIX02PreflightRequest() *http.Request {
 	return req
 }
 
-// TestFIX02_AllowUnauthenticatedPreflightWiring_Enabled pins that
-// Config.AllowUnauthenticatedPreflight, set through NewWithContext, reaches
-// TraefikOidc.allowUnauthenticatedPreflight. With the flag on, a genuine
-// CORS preflight must reach next, and the response body must be discarded
-// (optionsPreflightWriter) so a forged OPTIONS-with-Origin-header request
-// still cannot read a protected resource's body.
+// With the flag on, a preflight reaches next and its response body is discarded, so a forged
+// OPTIONS cannot read a protected body.
 func TestFIX02_AllowUnauthenticatedPreflightWiring_Enabled(t *testing.T) {
 	oidc, nextCalled := buildFIX02PreflightTestPlugin(t, true)
 
@@ -109,11 +82,7 @@ func TestFIX02_AllowUnauthenticatedPreflightWiring_Enabled(t *testing.T) {
 	}
 }
 
-// TestFIX02_AllowUnauthenticatedPreflightWiring_DefaultRequiresAuth is the
-// companion case: with the default config (AllowUnauthenticatedPreflight
-// unset), the identical request must NOT bypass authentication. next must
-// not be called, and the session-less request must be sent into the login
-// flow (redirect) rather than forwarded.
+// With default config the same request is not bypassed: redirect to login, next not called.
 func TestFIX02_AllowUnauthenticatedPreflightWiring_DefaultRequiresAuth(t *testing.T) {
 	oidc, nextCalled := buildFIX02PreflightTestPlugin(t, false)
 
