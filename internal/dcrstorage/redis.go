@@ -84,11 +84,8 @@ func (s *RedisStore) Save(ctx context.Context, providerURL string, creds *Client
 			ttl -= time.Minute
 		}
 	} else {
-		// RFC 7591: client_secret_expires_at == 0 means the secret never
-		// expires (areCredentialsValid treats it as always-valid). Persist it
-		// effectively-permanently: a bounded TTL (previously 30 days) would
-		// evict a valid non-expiring credential mid-use, forcing a needless
-		// re-registration and orphaning the previous client at the IdP.
+		// RFC 7591: client_secret_expires_at == 0 means never expires. A bounded TTL
+		// would evict a valid credential and orphan the client at the IdP.
 		ttl = 100 * 365 * 24 * time.Hour
 	}
 

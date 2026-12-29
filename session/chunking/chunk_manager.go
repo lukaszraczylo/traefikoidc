@@ -31,7 +31,7 @@ type TokenConfig struct {
 // Global session tracking to prevent memory leaks across all instances
 var (
 	globalSessionCount int64 = 0
-	globalMaxSessions  int64 = 5000 // CRITICAL FIX: Global limit of 5000 total sessions
+	globalMaxSessions  int64 = 5000 // across all ChunkManagers
 )
 
 // ResetGlobalSessionCounters resets global session tracking for testing
@@ -119,8 +119,8 @@ func NewChunkManager(logger Logger) *ChunkManager {
 		logger:      logger,
 		mutex:       &sync.RWMutex{},
 		sessionMap:  make(map[string]*SessionEntry),
-		maxSessions: 200,              // CRITICAL FIX: Reduced from 1000 to 200 per instance
-		sessionTTL:  15 * time.Minute, // CRITICAL FIX: Reduced from 24h to 15 minutes
+		maxSessions: 200, // per instance
+		sessionTTL:  15 * time.Minute,
 		lastCleanup: time.Now(),
 	}
 }
@@ -338,7 +338,7 @@ func (cm *ChunkManager) StoreSession(key string, session *sessions.Session) {
 	cm.mutex.Lock()
 	defer cm.mutex.Unlock()
 
-	// CRITICAL FIX: Aggressive session limit enforcement
+	// Enforce the session limits
 	currentLocal := len(cm.sessionMap)
 	currentGlobal := atomic.LoadInt64(&globalSessionCount)
 
@@ -400,7 +400,7 @@ func (cm *ChunkManager) StoreSession(key string, session *sessions.Session) {
 		ExpiresAt: time.Now().Add(cm.sessionTTL),
 		LastUsed:  time.Now(),
 	}
-	atomic.AddInt64(&globalSessionCount, 1) // CRITICAL FIX: Track addition
+	atomic.AddInt64(&globalSessionCount, 1)
 }
 
 // GetSession retrieves a session from the session map

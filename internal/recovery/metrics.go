@@ -131,20 +131,8 @@ func (re *RetryExecutor) Execute(ctx context.Context, fn func() error) error {
 	return re.ExecuteWithContext(ctx, fn)
 }
 
-// asHTTPError reports whether err is, or (via a chain of Unwrap() error
-// methods) wraps, an *HTTPError. It exists because errors.As cannot be used
-// here: under yaegi v0.16.1 (the interpreter Traefik uses to load the
-// traefikoidc plugin, which imports this package transitively via
-// internal/utils), errors.As(err, &target) panics with "errors: *target must
-// be interface or implement error" whenever target's pointed-to type is
-// itself interpreted, and *HTTPError is declared in this package so it is
-// always interpreted at runtime, regardless of err's own concrete type.
-//
-// This manually reimplements errors.As's single-chain Unwrap() walk using
-// only type assertions and errors.Unwrap, both yaegi-safe, so native
-// classification is byte-for-byte identical to errors.As (see
-// TestR175_WrappedRetryableErrorIsRetried). See asOIDCError for the *OIDCError
-// equivalent.
+// asHTTPError reports whether err is or wraps an *HTTPError. errors.As is not
+// usable: under yaegi v0.16.1 it panics when the target type is interpreted.
 func asHTTPError(err error) (*HTTPError, bool) {
 	for err != nil {
 		if httpErr, ok := err.(*HTTPError); ok {
@@ -182,12 +170,7 @@ func (re *RetryExecutor) isRetryableError(err error) bool {
 		}
 	}
 
-	// Check for HTTP errors. Use asHTTPError (not errors.As -- see its doc
-	// comment) so an error that wraps an *HTTPError — e.g. fmt.Errorf("token
-	// exchange failed: %w", httpErr) — is still recognized as retryable: a
-	// wrapped retryable error must not be misclassified as terminal and bail
-	// after one attempt, defeating retry despite the production wrapping
-	// pattern.
+	// Unwraps, so a wrapped retryable error is still retried.
 	if httpErr, ok := asHTTPError(err); ok {
 		for _, code := range re.config.RetryableStatusCodes {
 			if httpErr.StatusCode == code {
@@ -229,9 +212,7 @@ func (re *RetryExecutor) calculateDelay(attempt int) time.Duration {
 	if re.config.RandomizationFactor > 0 {
 		jitter := delay * re.config.RandomizationFactor
 		minDelay := delay - jitter
-		// A RandomizationFactor > 1 makes minDelay negative, which turns
-		// time.After(negative) into an immediate (zero) backoff and defeats
-		// the retry spacing (R150). Clamp to zero so backoff stays bounded.
+		// A RandomizationFactor over 1 makes minDelay negative, which means no backoff.
 		if minDelay < 0 {
 			minDelay = 0
 		}

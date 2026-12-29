@@ -138,10 +138,7 @@ func DetermineScheme(req *http.Request, forceHTTPS bool) string {
 	}
 
 	// Check X-Forwarded-Proto header for proxy scenarios. Only trusted
-	// values are accepted: a malformed/junk scheme (e.g. an attacker-set
-	// "X-Forwarded-Proto: ftp") would otherwise be emitted verbatim into
-	// redirect_uri as a broken or weakened scheme. Invalid values fall
-	// through to the TLS check (R103).
+	// Accept only http or https: any other value would reach redirect_uri.
 	if scheme := strings.ToLower(req.Header.Get("X-Forwarded-Proto")); scheme == "https" || scheme == "http" {
 		return scheme
 	}

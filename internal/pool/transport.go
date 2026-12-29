@@ -61,11 +61,8 @@ var (
 
 // GetTransportPool returns the global transport pool instance.
 //
-// The whole body runs inside transportPoolOnce.Do so every caller, including
-// the very first concurrent callers, only ever reads globalTransportPool
-// after Once establishes happens-before (FIX-39). A pre-check outside Do
-// would read the pointer while another goroutine's Do closure writes it,
-// which is a data race that also defeats Once's synchronization guarantee.
+// The whole body runs inside transportPoolOnce.Do: a check outside Do is a data
+// race.
 func GetTransportPool() *TransportPool {
 	transportPoolOnce.Do(func() {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -169,15 +166,13 @@ func (p *TransportPool) ReleaseTransport(transport *http.Transport) {
 	}
 }
 
-// getExistingTransport returns any available transport when limit is reached
+// getExistingTransport returns a TLS-matching transport at the limit, else nil.
 func (p *TransportPool) getExistingTransport(config TransportConfig) *http.Transport {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	// Prefer a transport whose TLS settings (verification, min version)
-	// match the request. Reusing a mismatched transport at cap could hand a
-	// strict-verifying caller an InsecureSkipVerify transport (silent cert
-	// verification bypass) or an insecure caller a verifying one (R146).
+	// Require matching TLS settings: a mismatch could hand a verifying caller an
+	// InsecureSkipVerify transport.
 	for _, shared := range p.transports {
 		if shared != nil && shared.transport != nil && p.tlsMatches(config, shared.config) {
 			atomic.AddInt32(&shared.refCount, 1)
@@ -185,9 +180,7 @@ func (p *TransportPool) getExistingTransport(config TransportConfig) *http.Trans
 			return shared.transport
 		}
 	}
-	// No TLS-matching pooled transport: return nil so the caller falls back
-	// to a safe basic client (http.DefaultTransport verifies certs) rather
-	// than receiving a mismatched peer. Bounded by the cap (R146).
+	// No match: nil makes the caller fall back to a basic client that verifies certs.
 	return nil
 }
 
@@ -256,9 +249,7 @@ func (p *TransportPool) configKey(config TransportConfig) string {
 	sb := Get().GetStringBuilder()
 	defer Get().PutStringBuilder(sb)
 
-	// Write the int fields verbatim, not byte()s: a config value >=256 would
-	// otherwise truncate and make two distinct configs collide on one key,
-	// silently sharing a single transport with the wrong settings.
+	// Write ints verbatim: byte() truncates values over 255 and collides keys.
 	sb.WriteString(strconv.Itoa(config.MaxConnsPerHost))
 	sb.WriteByte('|')
 	sb.WriteString(strconv.Itoa(config.MaxIdleConnsPerHost))
@@ -285,11 +276,8 @@ func (p *TransportPool) configKey(config TransportConfig) string {
 	} else {
 		sb.WriteByte(0)
 	}
-	// Include MinTLSVersion and every timeout so two configs differing only
-	// in TLS minimum version or timeouts do NOT collide on one key and
-	// silently share a transport with whoever-arrived-first's settings
-	// (a possible TLS-version downgrade). Mirror http_client_pool.go's
-	// all-field key (R146).
+	// Key on MinTLSVersion and every timeout, else configs share a transport with the
+	// wrong settings. Mirrors http_client_pool.go.
 	sb.WriteByte('|')
 	if config.MinTLSVersion == 0 {
 		sb.WriteString("tls12")
