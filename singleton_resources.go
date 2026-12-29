@@ -66,12 +66,10 @@ func (rm *ResourceManager) GetHTTPClient(key string) *http.Client {
 	rm.clientsMu.Lock()
 	defer rm.clientsMu.Unlock()
 
-	// Double-check after acquiring write lock
 	if client, exists := rm.httpClients[key]; exists {
 		return client
 	}
 
-	// SECURITY FIX: Use secure HTTP client configuration with limits
 	config := DefaultHTTPClientConfig()
 	factory := NewHTTPClientFactory()
 	client = factory.CreateHTTPClient(config)
@@ -93,7 +91,6 @@ func (rm *ResourceManager) GetCache(key string) interface{} {
 	rm.cachesMu.Lock()
 	defer rm.cachesMu.Unlock()
 
-	// Double-check after acquiring write lock
 	if cache, exists := rm.caches[key]; exists {
 		return cache
 	}
@@ -123,27 +120,9 @@ func (rm *ResourceManager) RegisterBackgroundTask(name string, interval time.Dur
 	rm.tasksMu.Lock()
 	defer rm.tasksMu.Unlock()
 
-	// If a task with this name already exists and is still running, keep it
-	// (idempotent re-registration from another middleware instance). Keep it
-	// when it has STARTED (started==1 && stopped==0).
-	//
-	// FIX-19: a task that is registered but has not started yet
-	// (started==0, stopped==0, startRefused==0) must ALSO be kept, not
-	// replaced. CreateSingletonTask runs Register -> IsTaskRunning ->
-	// StartBackgroundTask without holding tasksMu across the three calls, so
-	// a second concurrent caller can land here in the narrow window before
-	// the first caller's Start() has run. Replacing the existing object in
-	// that window orphans it: the first caller still starts and runs the
-	// object it holds a reference to, but that object is no longer the one
-	// in rm.tasks, so StopBackgroundTask/StopAllTasks/Shutdown never reach
-	// it and its ticker goroutine outlives the last Close.
-	//
-	// Replace only when the existing task is definitively no longer usable:
-	// stopped==1 (it was torn down — BackgroundTask.Start is
-	// sync.Once-guarded, so a stopped task can never start again), or
-	// startRefused==1 (its one Start attempt was rejected by the circuit
-	// breaker or concurrency limiter, so it will never transition to
-	// started==1 on its own).
+	// Keep a task that runs or is not yet started: CreateSingletonTask calls
+	// Register, IsTaskRunning and Start without one lock, and replacing it in between
+	// orphans a goroutine. Replace only a stopped or refused task.
 	if existing, exists := rm.tasks[name]; exists {
 		started := atomic.LoadInt32(&existing.started) == 1
 		stopped := atomic.LoadInt32(&existing.stopped) == 1
@@ -155,11 +134,7 @@ func (rm *ResourceManager) RegisterBackgroundTask(name string, interval time.Dur
 			}
 			return nil
 		}
-		// The existing task was stopped, or its Start attempt was refused.
-		// Reusing the same BackgroundTask object would leave it permanently
-		// dead: BackgroundTask.Start is guarded by sync.Once, so once
-		// consumed it can never start again. Replace it with a fresh task
-		// so re-registration actually resumes it.
+		// A stopped or refused task can never start again (sync.Once): replace it.
 	}
 
 	task := NewBackgroundTask(name, interval, taskFunc, rm.logger, &rm.wg)
@@ -200,11 +175,7 @@ func (rm *ResourceManager) StopBackgroundTask(name string) error {
 	return nil
 }
 
-// StopAllTasks stops every background task registered with this ResourceManager.
-// BackgroundTask.Stop is stopOnce-guarded, so repeated calls are safe. This is
-// the terminal path for process-global singleton tasks; it must be called only
-// when the last plugin instance is shutting down, otherwise it would kill
-// cleanup for surviving instances sharing the same singletons.
+// StopAllTasks stops all tasks. Call only when the last instance shuts down.
 func (rm *ResourceManager) StopAllTasks() {
 	rm.tasksMu.RLock()
 	tasks := make([]*BackgroundTask, 0, len(rm.tasks))
@@ -245,7 +216,6 @@ func (rm *ResourceManager) GetGoroutinePool(key string, maxWorkers int) *Gorouti
 	rm.poolsMu.Lock()
 	defer rm.poolsMu.Unlock()
 
-	// Double-check after acquiring write lock
 	if pool, exists := rm.pools[key]; exists {
 		return pool
 	}
@@ -314,29 +284,17 @@ func (rm *ResourceManager) cleanupInstance(instanceID string) {
 	// This is a hook for future instance-specific cleanup needs
 }
 
-// liveInstanceCount tracks the number of fully-constructed TraefikOidc plugin
-// instances alive in this process. Process-global singleton tasks (such as the
-// shared token-cleanup) must only be stopped when the LAST instance shuts down,
-// otherwise one instance's teardown would disable them for all survivors.
-//
-// liveInstanceMu (FIX-35) serializes registerLiveInstance against
-// stopIfLastInstance. Close() decides once, early in its shutdown sequence,
-// whether it is the last instance (unregisterLiveInstance's return value),
-// but the actual process-global singleton stops happen much later, after
-// session/cache teardown. A concurrent New() (e.g. an overlapping Traefik
-// reload) can register and adopt those same singletons in between. Close()
-// must re-read the count fresh, under this same mutex, immediately before
-// each singleton stop, instead of trusting the stale early decision.
+// liveInstanceCount counts live plugin instances; process-global tasks stop only
+// with the last one. liveInstanceMu serializes registration with
+// stopIfLastInstance: Close decides long before it stops, and a new instance can
+// appear in between.
 var (
 	liveInstanceCount int32
 	liveInstanceMu    sync.Mutex
 )
 
-// registerLiveInstance records a newly constructed plugin instance. New()
-// calls this before it adopts any process-global singleton task (memory
-// monitor, token cleanup, metadata refresh; FIX-35), so a concurrent Close()
-// elsewhere always sees this instance counted before it can decide, via
-// stopIfLastInstance, to stop those singletons.
+// registerLiveInstance counts a new instance. New calls it before adopting any
+// shared task.
 func registerLiveInstance() {
 	liveInstanceMu.Lock()
 	defer liveInstanceMu.Unlock()
@@ -351,25 +309,9 @@ func unregisterLiveInstance() int32 {
 	return atomic.AddInt32(&liveInstanceCount, -1)
 }
 
-// stopIfLastInstance holds liveInstanceMu across BOTH the "is this the last
-// live instance" check and the stop action itself, and runs stop only when
-// the check passes.
-//
-// A separate count check followed by the stop would leave a check-then-stop
-// window open: the check releases liveInstanceMu as soon as it returns,
-// before the caller's stop actually runs. The singleton stops this guards (StopBackgroundTask,
-// StopAllTasks) can take real wall-clock time — BackgroundTask.Stop waits up
-// to 5s per task — during which a concurrent New() can register and adopt
-// the very singleton about to be stopped. stopIfLastInstance closes that
-// window: registerLiveInstance cannot complete while a stop triggered by
-// this function is still running, because both take the same liveInstanceMu.
-//
-// registerLiveInstance is the only other caller of liveInstanceMu besides
-// unregisterLiveInstance, and neither of them calls back into
-// stopIfLastInstance (main.go's New is the sole registerLiveInstance
-// caller, and no BackgroundTask taskFunc calls it), so this cannot deadlock.
-//
-// Returns whether stop was invoked.
+// stopIfLastInstance runs stop only for the last instance, holding liveInstanceMu
+// across check and stop (a stop can take seconds). stop must not call
+// registerLiveInstance. It reports whether stop ran.
 func stopIfLastInstance(stop func()) bool {
 	liveInstanceMu.Lock()
 	defer liveInstanceMu.Unlock()
@@ -510,12 +452,7 @@ func (p *GoroutinePool) worker(id int) {
 				}
 			}
 		case <-p.shutdownChan:
-			// Drain any tasks still queued before exiting. Without this, a
-			// worker that randomly selects the (now closed) shutdownChan over a
-			// ready task would exit, and once all workers have exited the
-			// remaining buffered tasks are silently dropped — and their
-			// pendingTasks count is never decremented, so a concurrent Wait()
-			// blocks forever.
+			// Drain queued tasks before exit, else they are dropped and Wait blocks forever.
 			for {
 				select {
 				case task := <-p.taskQueue:
@@ -706,15 +643,7 @@ func (gc *GenericCache) Delete(key string) {
 	delete(gc.data, key)
 }
 
-// cleanupRoutine periodically wipes the cache.
-//
-// NOTE: GenericCache does not track per-entry timestamps, so this is a
-// "clear-all on tick" strategy — every `gc.ttl` interval the entire map
-// is replaced, regardless of when each entry was written. This is the
-// intentional (simplified) behavior of GenericCache, which exists mainly
-// as a generic fallback for tests and non-typed caches. Callers that
-// require true per-entry TTL must use UniversalCache / UnifiedCache which
-// track expiry per entry.
+// cleanupRoutine clears the whole map every ttl; there is no per-entry expiry.
 func (gc *GenericCache) cleanupRoutine() {
 	wipeTicker := time.NewTicker(gc.ttl)
 	defer wipeTicker.Stop()
@@ -723,15 +652,12 @@ func (gc *GenericCache) cleanupRoutine() {
 		select {
 		case <-wipeTicker.C:
 			gc.mu.Lock()
-			// Clear-all on tick, not per-entry TTL (see function doc).
 			gc.data = make(map[string]interface{})
 			gc.mu.Unlock()
 		case <-gc.stopChan:
 			return
 		case <-gc.ownerStopChan:
-			// Owning ResourceManager is shutting down; exit so the goroutine
-			// does not outlive its owner. A nil channel blocks forever, so this
-			// case is inert when no owner is set.
+			// A nil channel never fires.
 			return
 		}
 	}

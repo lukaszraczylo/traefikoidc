@@ -35,9 +35,7 @@ type MemorySnapshot struct {
 	HeapProfile      []byte
 	GoroutineProfile []byte
 	RuntimeStats     runtime.MemStats
-	// Goroutines is the goroutine count (runtime.NumGoroutine()) captured at
-	// snapshot time, so leak analysis can diff a baseline against a later
-	// snapshot instead of sampling "now" twice (R118).
+	// Goroutines is the count at snapshot time, for leak diffs.
 	Goroutines int
 }
 
@@ -127,11 +125,7 @@ func (pm *ProfilingManager) TakeSnapshot() (*MemorySnapshot, error) {
 	return pm.takeSnapshot()
 }
 
-// takeSnapshot implements TakeSnapshot assuming the caller already holds the
-// lock (either RLock for the public API, or the write Lock during
-// Start/StopProfiling). Calling the public TakeSnapshot from Start/Stop
-// while holding pm.mu.Lock() would self-deadlock (an RWMutex is not
-// recursively re-entrant on the write side) — R118.
+// takeSnapshot is TakeSnapshot for a caller that holds pm.mu.
 func (pm *ProfilingManager) takeSnapshot() (*MemorySnapshot, error) { // nolint:unparam // error return kept for the exported TakeSnapshot contract
 	var buf bytes.Buffer
 	snapshot := &MemorySnapshot{
@@ -184,7 +178,7 @@ func (pm *ProfilingManager) StartProfiling(config ProfilingConfig) error {
 	pm.isProfiling = true
 	pm.startTime = time.Now()
 
-	baseline, err := pm.takeSnapshot() // lock already held -> use unlocked variant
+	baseline, err := pm.takeSnapshot()
 	if err != nil {
 		pm.isProfiling = false
 		return fmt.Errorf("failed to take baseline snapshot: %w", err)
@@ -204,7 +198,7 @@ func (pm *ProfilingManager) StopProfiling() (*MemorySnapshot, error) {
 		return nil, fmt.Errorf("profiling not in progress")
 	}
 
-	finalSnapshot, err := pm.takeSnapshot() // lock already held -> use unlocked variant
+	finalSnapshot, err := pm.takeSnapshot()
 	if err != nil {
 		pm.logger.Errorf("Failed to take final snapshot: %v", err)
 	}
@@ -239,10 +233,7 @@ func (pm *ProfilingManager) AnalyzeLeaks(baseline, current *MemorySnapshot) *Lea
 	memoryIncrease := current.RuntimeStats.Alloc - baseline.RuntimeStats.Alloc
 	analysis.MemoryIncrease = memoryIncrease
 
-	// Diff against the goroutine count captured when the baseline snapshot
-	// was taken, not a live double-sample at analysis time. Sampling "now"
-	// for both values made the increase always 0 and the goroutine-leak
-	// branch permanently dead (R118).
+	// Use the baseline's count: sampling now twice always gives 0.
 	baselineGoroutines := baseline.Goroutines
 	currentGoroutines := runtime.NumGoroutine()
 	goroutineIncrease := currentGoroutines - baselineGoroutines
@@ -676,9 +667,7 @@ func (hcp *HTTPClientProfiler) AnalyzeLeaks(baseline, current *MemorySnapshot) *
 	return analysis
 }
 
-// Deprecated profilers removed - use internal/pool statistics instead
-// The centralized pool manager in internal/pool provides comprehensive
-// statistics tracking that replaces these specialized profilers
+// internal/pool provides pool statistics.
 
 // Global profiling manager instance
 var globalProfilingManager *ProfilingManager

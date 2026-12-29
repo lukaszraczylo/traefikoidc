@@ -547,12 +547,8 @@ func (mm *MemoryMonitor) StopMonitoring() {
 		return
 	}
 
-	// The memory-monitor task is a process-global singleton registered via
-	// CreateSingletonTask, which stores the task in the ResourceManager's
-	// registry — NOT in TaskRegistry.tasks (R88 split). Look it up there;
-	// previously GetGlobalTaskRegistry().GetTask read TaskRegistry.tasks,
-	// always returned not-exists, so Stop was never called, the ticker
-	// goroutine leaked past shutdown, and this logged a spurious error.
+	// The task lives in the ResourceManager registry (CreateSingletonTask), not in
+	// TaskRegistry.tasks.
 	if err := GetResourceManager().StopBackgroundTask("memory-monitor"); err != nil {
 		mm.logger.Errorf("Failed to find memory monitoring task to stop: %v", err)
 		return
