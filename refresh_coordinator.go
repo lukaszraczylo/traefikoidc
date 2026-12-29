@@ -10,26 +10,14 @@ import (
 	"time"
 )
 
-// RefreshCoordinator prevents duplicate refresh token operations and manages
-// refresh attempt tracking to prevent infinite loops and OOM conditions.
-// It implements request coalescing, rate limiting, and circuit breaking
-// specifically for token refresh operations.
+// RefreshCoordinator coalesces concurrent refreshes of one token, rate-limits
+// attempts per session and breaks the circuit on provider failures.
 type RefreshCoordinator struct {
-	// inFlightRefreshes maps tokenHash -> *refreshOperation. sync.Map is used
-	// instead of a plain map + RWMutex so concurrent refreshes do not
-	// serialize on a single global lock. Under Yaegi the previous
-	// refreshMutex.Lock() was held for tens of milliseconds per request due
-	// to interpreter overhead on the work inside the critical section,
-	// causing dozens of goroutines to stack up on it and pin one CPU core.
+	// inFlightRefreshes maps tokenHash to *refreshOperation. sync.Map, not a mutex:
+	// under Yaegi a global lock serializes all refreshes.
 	inFlightRefreshes sync.Map
-	// sessionRefreshAttempts maps sessionID -> *refreshAttemptTracker.
-	// sync.Map + atomic tracker fields means isInCooldown/recordRefreshAttempt/
-	// recordRefreshSuccess/recordRefreshFailure are lock-free. Previously
-	// these used attemptsMutex sync.RWMutex; under Yaegi every Lock() acquisition
-	// adds 10-50ms of dispatch overhead, and they were called twice per leader
-	// request (once for recordRefreshAttempt, once for isInCooldown). That
-	// serializing pattern caused the v1.0.15 death spiral after v1.0.14
-	// removed the refreshMutex (same architectural shape, different mutex).
+	// sessionRefreshAttempts maps sessionID to *refreshAttemptTracker, lock-free for
+	// the same reason.
 	sessionRefreshAttempts sync.Map
 	circuitBreaker         *RefreshCircuitBreaker
 	metrics                *RefreshMetrics
@@ -37,31 +25,18 @@ type RefreshCoordinator struct {
 	stopChan               chan struct{}
 	config                 RefreshCoordinatorConfig
 	wg                     sync.WaitGroup
-	// ctx is the coordinator-owned parent for every in-flight refresh's
-	// timeout context (see executeRefreshAsync). Shutdown waits for
-	// in-flight refreshes to finish naturally, up to
-	// shutdownRefreshDrainTimeout, before canceling this via cancel — so a
-	// refresh still running once that cap elapses unblocks instead of
-	// running to RefreshTimeout or to refreshFunc's own natural completion
-	// (FIX-36). This bounds how long Shutdown itself can block.
+	// ctx parents every refresh timeout. Shutdown cancels it only after
+	// shutdownRefreshDrainTimeout.
 	ctx    context.Context
 	cancel context.CancelFunc
-	// lifecycleMu (FIX-36) makes "check stopChan, then wg.Add" atomic with
-	// respect to Shutdown closing stopChan. CoordinateRefresh takes RLock
-	// around its check-then-Add; Shutdown takes Lock() before closing
-	// stopChan, which cannot succeed while any CoordinateRefresh call holds
-	// RLock. This guarantees every wg.Add(1) that will ever happen has
-	// already completed by the time Shutdown calls wg.Wait(), satisfying the
-	// WaitGroup contract (Add must not race a Wait that could observe zero).
+	// lifecycleMu makes "check stopChan, then wg.Add" atomic against Shutdown's
+	// close(stopChan), so no Add races a Wait that saw zero.
 	lifecycleMu sync.RWMutex
-	// shutdownOnce makes Shutdown idempotent: close(rc.stopChan) on an
-	// already-closed channel would panic ('close of closed channel').
-	// Repeated setup/teardown (e.g. Traefik plugin reload) can close the
-	// same Authenticator -> same coordinator more than once.
+	// shutdownOnce: Shutdown can be called more than once (plugin reload).
 	shutdownOnce sync.Once
 }
 
-// RefreshCoordinatorConfig configures the refresh coordinator behavior
+// RefreshCoordinatorConfig configures the coordinator.
 type RefreshCoordinatorConfig struct {
 	// Maximum refresh attempts per session before giving up
 	MaxRefreshAttempts int
@@ -79,12 +54,11 @@ type RefreshCoordinatorConfig struct {
 	MemoryPressureThresholdMB uint64
 	// Cleanup interval for stale entries
 	CleanupInterval time.Duration
-	// Delay before cleaning up completed refresh operations from deduplication map
-	// Set to 0 for immediate cleanup (useful for tests)
+	// Delay before a finished operation leaves the dedup map; 0 is immediate.
 	DeduplicationCleanupDelay time.Duration
 }
 
-// DefaultRefreshCoordinatorConfig returns production-ready configuration
+// DefaultRefreshCoordinatorConfig returns the defaults.
 func DefaultRefreshCoordinatorConfig() RefreshCoordinatorConfig {
 	return RefreshCoordinatorConfig{
 		MaxRefreshAttempts:            5,
@@ -116,19 +90,8 @@ type refreshResult struct {
 	fromCache     bool
 }
 
-// attemptState is the immutable snapshot of a session's refresh-attempt
-// state. Lives behind refreshAttemptTracker.state (atomic.Value). Every
-// transition (record, success, failure, window-reset, cooldown-enter,
-// cooldown-exit) constructs a fresh attemptState and publishes it via
-// CompareAndSwap so the entire field set is updated together.
-//
-// Per-field atomic.Load/Store (the previous v1.0.15 design) had a benign
-// but observable hazard: the cooldown-exit reset wrote cooldownEndNano = 0
-// first, then separately stored attempts = 1 and windowStartNano = now.
-// A concurrent isInCooldown call could see cooldownEndNano = 0 (reset
-// just completed) with attempts still at MaxRefreshAttempts, triggering
-// a fresh cooldown immediately. The snapshot approach eliminates the
-// intermediate state entirely.
+// attemptState is an immutable snapshot of a session's attempts, replaced by CAS,
+// so that no reader sees a half-reset state.
 type attemptState struct {
 	lastAttemptNano     int64 // UnixNano of last attempt
 	windowStartNano     int64 // UnixNano of attempt-window start
@@ -137,17 +100,12 @@ type attemptState struct {
 	consecutiveFailures int32
 }
 
-// refreshAttemptTracker tracks refresh attempts for a session via a single
-// atomic.Value holding a *attemptState pointer. Readers do exactly one Load.
-// Writers do Load → construct new → CompareAndSwap (retry on conflict).
-// Under Yaegi this collapses 3-4 per-field atomic dispatches into one Load,
-// and eliminates the cross-field race in the window-reset path.
+// refreshAttemptTracker holds the snapshot: readers Load, writers CAS.
 type refreshAttemptTracker struct {
 	state atomic.Value // *attemptState
 }
 
-// stateOf returns the current attemptState, or a zero-value snapshot if none
-// has been published yet. The empty snapshot represents "no attempts recorded".
+// stateOf returns the snapshot, or an empty one.
 func (t *refreshAttemptTracker) stateOf() *attemptState {
 	if v := t.state.Load(); v != nil {
 		s, _ := v.(*attemptState)
@@ -170,12 +128,8 @@ type RefreshMetrics struct {
 	currentInFlightRefreshes int32
 }
 
-// RefreshCircuitBreaker implements a circuit breaker specifically for refresh
-// operations. All mutable fields are atomic so AllowRequest/RecordSuccess/
-// RecordFailure run without any mutex. The previous sync.RWMutex.RLock() was
-// taken on every CoordinateRefresh — under Yaegi this added 10-50ms of
-// interpreter dispatch per call, which compounded with attemptsMutex to keep
-// the pod's single CPU core saturated.
+// RefreshCircuitBreaker is the refresh breaker; all fields are atomic, as a lock
+// per request is costly under Yaegi.
 type RefreshCircuitBreaker struct {
 	lastFailureNano int64 // atomic, UnixNano of most recent failure
 	lastSuccessNano int64 // atomic, UnixNano of most recent success
@@ -200,8 +154,6 @@ func NewRefreshCoordinator(config RefreshCoordinatorConfig, logger *Logger) *Ref
 	ctx, cancel := context.WithCancel(context.Background())
 
 	rc := &RefreshCoordinator{
-		// inFlightRefreshes and sessionRefreshAttempts are both sync.Map;
-		// their zero values are ready to use.
 		config:   config,
 		metrics:  &RefreshMetrics{},
 		logger:   logger,
@@ -224,8 +176,7 @@ func NewRefreshCoordinator(config RefreshCoordinatorConfig, logger *Logger) *Ref
 	return rc
 }
 
-// CoordinateRefresh ensures only one refresh operation happens per refresh token
-// and implements request coalescing for concurrent refresh attempts
+// CoordinateRefresh runs one refresh per token and shares the result.
 func (rc *RefreshCoordinator) CoordinateRefresh(
 	ctx context.Context,
 	sessionID string,
@@ -244,22 +195,9 @@ func (rc *RefreshCoordinator) CoordinateRefresh(
 	// Create hash of refresh token for deduplication
 	tokenHash := rc.hashRefreshToken(refreshToken)
 
-	// CRITICAL FIX: Atomically check for existing operation OR create new one
-	// This prevents the race where multiple goroutines check, find nothing, then all create
-	//
-	// R154: increment the WaitGroup BEFORE getOrCreateOperation registers
-	// the operation. Previously the Add(1) happened only after the op was
-	// registered and published as new, so a concurrent Shutdown
-	// (close(stopChan); wg.Wait) could observe the registered op, see a
-	// zero wg count, and return before this goroutine's Add landed — the
-	// just-started refresh then ran past Shutdown unreaped. Done() is
-	// balanced once per path: by the spawned goroutine, or immediately
-	// on the join/reject paths (which spawn nothing).
-	//
-	// FIX-36: reject the operation instead of calling Add once stopChan is
-	// closed. lifecycleMu makes "check stopChan, then Add" atomic with
-	// respect to Shutdown's Lock()+close(stopChan) (see the struct field
-	// comment), so no Add can ever race a Wait that could observe zero.
+	// Add to the WaitGroup before registering the operation, or a concurrent Shutdown
+	// could miss it. Done is balanced on every path. lifecycleMu makes the stopChan
+	// check and Add atomic.
 	rc.lifecycleMu.RLock()
 	select {
 	case <-rc.stopChan:
@@ -279,15 +217,7 @@ func (rc *RefreshCoordinator) CoordinateRefresh(
 	}
 
 	if isNew {
-		// We created a new operation, so we need to execute it. Track the
-		// goroutine with wg so Shutdown's wg.Wait() covers it: executeRefreshAsync
-		// derives its timeout context from rc.ctx. Shutdown waits for this
-		// goroutine to finish naturally (the refresh completing, or
-		// RefreshTimeout) up to shutdownRefreshDrainTimeout before it cancels
-		// rc.ctx, so a refresh already sent to the IdP can still deliver its
-		// result; only a refresh still running once that cap elapses is
-		// unblocked by the cancellation (FIX-36; see executeRefreshAsync and
-		// Shutdown).
+		// Tracked by wg so that Shutdown waits for it.
 		go func() {
 			defer rc.wg.Done()
 			rc.executeRefreshAsync(operation, sessionID, tokenHash, refreshFunc) // detached from the request ctx on purpose; bounded by rc.ctx (canceled once Shutdown's drain cap elapses) and RefreshTimeout
@@ -307,12 +237,8 @@ func (rc *RefreshCoordinator) CoordinateRefresh(
 		operation.mutex.RUnlock()
 
 		if result != nil {
-			// Per-request counters only. The circuit breaker and per-session
-			// success/failure trackers must be recorded exactly once per
-			// refresh OPERATION (in executeRefreshAsync), not once per waiter:
-			// N requests coalescing onto a single refresh would otherwise
-			// multiply one upstream result into N failure records and
-			// over-trigger the circuit breaker (MaxFailures=3).
+			// Breaker and session outcomes are recorded once per operation
+			// (executeRefreshAsync), not per waiter, or N waiters count N failures.
 			if result.err != nil {
 				atomic.AddInt64(&rc.metrics.failedRefreshes, 1)
 			} else {
@@ -326,22 +252,15 @@ func (rc *RefreshCoordinator) CoordinateRefresh(
 	}
 }
 
-// getOrCreateOperation atomically checks for an existing operation or creates a new one
-// Returns (operation, true, nil) if a new operation was created
-// Returns (operation, false, nil) if joined an existing operation
-// Returns (nil, false, error) if the operation was rejected
+// getOrCreateOperation returns (op, true) for the leader, (op, false) for a joiner
+// or an error.
 func (rc *RefreshCoordinator) getOrCreateOperation(
 	_ context.Context,
 	sessionID string,
 	tokenHash string,
 	refreshToken string,
 ) (*refreshOperation, bool, error) {
-	// Speculatively construct the operation we WOULD register if we win the
-	// race. Allocating here keeps the LoadOrStore call below atomic and
-	// avoids any global lock — under Yaegi the previous map+RWMutex design
-	// held the write lock long enough (tens of ms per call) that concurrent
-	// refreshes on the same coordinator serialized into a queue that grew
-	// without bound. See struct comment on inFlightRefreshes.
+	// Build the candidate first, so LoadOrStore registers it atomically.
 	candidate := &refreshOperation{
 		refreshToken: refreshToken,
 		done:         make(chan struct{}),
@@ -352,9 +271,7 @@ func (rc *RefreshCoordinator) getOrCreateOperation(
 	if existing, loaded := rc.inFlightRefreshes.LoadOrStore(tokenHash, candidate); loaded {
 		existingOp, ok := existing.(*refreshOperation)
 		if !ok {
-			// Defensive: anything stored here is always *refreshOperation, but
-			// keep the typed assert so a programming error elsewhere doesn't
-			// surface as a confusing panic in an interpreter frame.
+			// Checked assertion: a bug elsewhere must not panic in the interpreter.
 			return nil, false, fmt.Errorf("inFlightRefreshes corrupt: unexpected type %T", existing)
 		}
 		if existingOp.refreshToken == refreshToken {
@@ -365,24 +282,14 @@ func (rc *RefreshCoordinator) getOrCreateOperation(
 		return nil, false, fmt.Errorf("refresh token mismatch")
 	}
 
-	// We won the race and registered `candidate`. Apply gates now. If any
-	// gate fails we must remove our entry from the map and signal failure
-	// to any joiners that snuck in between LoadOrStore and now.
+	// Leader: if a gate fails, remove the entry and tell any joiners.
 	if err := rc.applyLeaderGates(sessionID); err != nil {
 		rc.failCandidate(tokenHash, candidate, err)
 		return nil, false, err
 	}
 
-	// Reserve concurrent slot via ticket-and-return: increment optimistically,
-	// decrement if we overshot the limit. The previous CAS-loop allowed a
-	// transient overshoot of up to N-1 leaders when several goroutines all
-	// observed `current < max` in the same scheduling slice before any one
-	// of them succeeded their CAS — visible to readers as
-	// currentInFlightRefreshes > MaxConcurrentRefreshes for a brief window.
-	// The ticket pattern is strictly bounded: the counter momentarily reads
-	// max+k for k concurrent attempts past the limit, but only the k that
-	// produced max+1..max+k decrement back, and only k=1 ever observes max+1
-	// as committed.
+	// Increment first, undo on overshoot: the count never settles above
+	// MaxConcurrentRefreshes.
 	newCount := atomic.AddInt32(&rc.metrics.currentInFlightRefreshes, 1)
 	if int(newCount) > rc.config.MaxConcurrentRefreshes {
 		atomic.AddInt32(&rc.metrics.currentInFlightRefreshes, -1)
@@ -394,18 +301,11 @@ func (rc *RefreshCoordinator) getOrCreateOperation(
 	return candidate, true, nil
 }
 
-// applyLeaderGates runs the rate-limit, cooldown, and memory-pressure checks
-// that previously ran under the global refreshMutex. Only the leader (the
-// goroutine that just registered the operation) runs them; joiners share the
-// leader's outcome via operation.done.
+// applyLeaderGates checks cooldown, rate limit and memory. Only the leader runs
+// it.
 func (rc *RefreshCoordinator) applyLeaderGates(sessionID string) error {
-	// Cooldown check FIRST, BEFORE incrementing the attempt counter.
-	// Previously this function recorded the attempt and then read the
-	// cooldown state. Under burst load (many concurrent leaders with
-	// different token hashes but same session) every goroutine could
-	// increment past MaxRefreshAttempts before any one of them observed
-	// the threshold, so the cooldown gate fired too late — the same
-	// thundering-herd shape that drove v1.0.14 into the ground.
+	// Check cooldown before counting the attempt, or a burst passes the limit before
+	// anyone sees it.
 	if rc.isInCooldown(sessionID) {
 		atomic.AddInt64(&rc.metrics.cooldownsTriggered, 1)
 		return fmt.Errorf("refresh attempts exceeded for session, in cooldown period")
@@ -414,16 +314,11 @@ func (rc *RefreshCoordinator) applyLeaderGates(sessionID string) error {
 		atomic.AddInt64(&rc.metrics.memoryPressureEvents, 1)
 		return fmt.Errorf("system under memory pressure, refresh denied")
 	}
-	// Only count attempts that actually progress past the gates.
 	rc.recordRefreshAttempt(sessionID)
 	return nil
 }
 
-// failCandidate removes the leader's just-registered operation from the
-// in-flight map and signals the error to any joiners by recording the result
-// and closing the done channel. This keeps the (nil, false, err) return path
-// equivalent to the pre-sync.Map version: callers see the error directly,
-// joiners see it via operation.done.
+// failCandidate removes the leader's operation and reports err to joiners.
 func (rc *RefreshCoordinator) failCandidate(tokenHash string, op *refreshOperation, err error) {
 	rc.inFlightRefreshes.Delete(tokenHash)
 	op.mutex.Lock()
@@ -443,20 +338,11 @@ func (rc *RefreshCoordinator) executeRefreshAsync(
 		// Signal completion to all waiters
 		close(operation.done)
 
-		// Schedule delayed cleanup using timer instead of spawning a goroutine
-		// This prevents goroutine explosion under high load
 		rc.scheduleDelayedCleanup(tokenHash)
 	}()
 
-	// Create timeout context derived from rc.ctx (FIX-36), not
-	// context.Background(): rc.ctx is the coordinator-owned context that
-	// Shutdown cancels once its shutdownRefreshDrainTimeout cap elapses, so
-	// this operation is bounded by whichever comes first — RefreshTimeout,
-	// or that cap. Deriving from rc.ctx is what lets a refresh already sent
-	// to the IdP finish and deliver its result to Shutdown's wg.Wait()
-	// within the cap, while still unblocking a refresh that outlives it
-	// instead of leaving Shutdown waiting for RefreshTimeout (or the
-	// refreshFunc's own natural completion) on every in-flight refresh.
+	// Derived from rc.ctx, not Background: bounded by RefreshTimeout or Shutdown's
+	// drain cap.
 	refreshCtx, cancel := context.WithTimeout(rc.ctx, rc.config.RefreshTimeout)
 	defer cancel()
 
@@ -466,28 +352,11 @@ func (rc *RefreshCoordinator) executeRefreshAsync(
 		err  error
 	}, 1)
 
-	// This inner goroutine calls refreshFunc directly and is NOT tracked by
-	// rc.wg. When refreshCtx.Done() fires (RefreshTimeout, or Shutdown
-	// canceling rc.ctx) the outer select below moves on immediately and
-	// executeRefreshAsync returns, but this goroutine keeps running
-	// refreshFunc to completion — it has no way to abort an in-progress
-	// call given the func() (*TokenResponse, error) signature. In
-	// production refreshFunc makes an HTTP call, so this goroutine is
-	// bounded by that call's own client timeout, not by RefreshCoordinator.
-	// Its result is simply discarded: the buffered resultChan send either
-	// lands in the unread buffer or loses the select race, either way with
-	// no reader left listening.
+	// refreshFunc takes no context: after a timeout this untracked goroutine runs on,
+	// bounded by the HTTP client timeout, and its result is dropped.
 	go func() {
-		// FIX-36 round 4: a refresh not yet started must never start once
-		// Shutdown has begun, even though Shutdown does not cancel rc.ctx
-		// until its shutdownRefreshDrainTimeout cap elapses (or every
-		// in-flight refresh finishes naturally) — see Shutdown's doc.
-		// Checking only rc.ctx.Err() left a gap: an operation whose wg.Add
-		// ran just before Shutdown started, but whose goroutine reached this
-		// point only afterward, would still see rc.ctx.Err() == nil for up
-		// to the whole drain cap and call refreshFunc anyway. Shutdown
-		// closes stopChan synchronously as the very first thing it does, so
-		// checking it here closes that gap.
+		// Do not start a refresh once Shutdown began: it would spend a rotating token.
+		// ctx stays uncanceled during the drain, so check stopChan.
 		select {
 		case <-rc.stopChan:
 			resultChan <- struct {
@@ -497,14 +366,8 @@ func (rc *RefreshCoordinator) executeRefreshAsync(
 			return
 		default:
 		}
-		// rc.ctx is canceled once Shutdown's drain cap elapses with this (or
-		// another) refresh still running, or once every in-flight refresh
-		// has finished naturally. Either way, refreshCtx is already Done by
-		// the time this goroutine would observe it here, so the outer select
-		// below will not use whatever this call returns — but refreshFunc is
-		// the IdP refresh-token grant, and calling it anyway still spends
-		// the request against a rotating refresh token whose result nobody
-		// reads. Skip the call outright.
+		// A canceled ctx means nobody reads the result: skip the grant, which would spend
+		// the rotating token.
 		if rc.ctx.Err() != nil {
 			return
 		}
@@ -529,11 +392,7 @@ func (rc *RefreshCoordinator) executeRefreshAsync(
 		}
 		operation.mutex.Unlock()
 	case <-refreshCtx.Done():
-		// refreshCtx ended either because RefreshTimeout elapsed or because
-		// Shutdown canceled rc.ctx (FIX-36). Report which one: a waiter
-		// blocked in CoordinateRefresh's own select on operation.done needs
-		// an accurate error, not a blanket "timed out" that is wrong for
-		// the Shutdown case.
+		// Report timeout and shutdown apart.
 		var opErr error
 		if rc.ctx.Err() != nil {
 			opErr = fmt.Errorf("refresh coordinator is shutting down: %w", rc.ctx.Err())
@@ -549,11 +408,7 @@ func (rc *RefreshCoordinator) executeRefreshAsync(
 		operation.mutex.Unlock()
 	}
 
-	// Record the circuit breaker and per-session outcome exactly once per
-	// refresh operation. This function runs once per operation regardless of
-	// how many requests coalesced onto it (see CoordinateRefresh), so a
-	// single upstream refresh yields a single CB/session record rather than
-	// N (one per waiter), which would over-trigger the circuit breaker.
+	// Once per operation, not per waiter.
 	if err := operation.result.err; err != nil {
 		// A rejected grant concerns one user. It must not open the breaker
 		// that all users share.
@@ -569,18 +424,8 @@ func (rc *RefreshCoordinator) executeRefreshAsync(
 	}
 }
 
-// scheduleDelayedCleanup schedules a cleanup using a timer instead of spawning
-// a goroutine — time.AfterFunc uses the runtime's timer heap and never spawns
-// a per-timer goroutine until the callback actually fires.
-//
-// The previous implementation tracked every pending timer in a map guarded by
-// cleanupTimerMu so a duplicate scheduling could cancel the prior timer. That
-// "shouldn't happen" path was the only consumer of the map, but the mutex
-// fired on every successful refresh completion — yet another per-request
-// Yaegi-dispatched lock acquisition. performCleanup is already idempotent
-// (LoadAndDelete on the sync.Map), so a duplicate scheduling at worst fires
-// performCleanup twice; the second call is a no-op. Dropping the map removes
-// the whole class of contention on this code path.
+// scheduleDelayedCleanup uses a timer. Duplicate timers are harmless, since
+// performCleanup is idempotent.
 func (rc *RefreshCoordinator) scheduleDelayedCleanup(tokenHash string) {
 	delay := rc.config.DeduplicationCleanupDelay
 	if delay <= 0 {
@@ -590,24 +435,15 @@ func (rc *RefreshCoordinator) scheduleDelayedCleanup(tokenHash string) {
 	time.AfterFunc(delay, func() { rc.performCleanup(tokenHash) })
 }
 
-// performCleanup removes the operation from the in-flight map.
-// Idempotent: only decrements the in-flight counter if an entry was actually
-// removed. LoadAndDelete is atomic so any concurrent failCandidate or repeat
-// cleanup call will see exactly one removal — the budget cannot be corrupted
-// by double-decrement.
+// performCleanup removes the operation; the counter drops only for the caller
+// that removed it.
 func (rc *RefreshCoordinator) performCleanup(tokenHash string) {
 	if _, existed := rc.inFlightRefreshes.LoadAndDelete(tokenHash); existed {
 		atomic.AddInt32(&rc.metrics.currentInFlightRefreshes, -1)
 	}
 }
 
-// getOrCreateTracker fetches the tracker for sessionID or atomically creates a
-// fresh one. The sync.Map.LoadOrStore semantics make this lock-free even under
-// concurrent first-touch races: at most one tracker per sessionID survives.
-//
-// trackerFromMapValue centralizes the type assertion so the lint-mandated
-// two-value form lives in one place; the stored type is always
-// *refreshAttemptTracker by construction.
+// trackerFromMapValue asserts the map value.
 func trackerFromMapValue(v interface{}) *refreshAttemptTracker {
 	t, _ := v.(*refreshAttemptTracker)
 	return t
@@ -623,15 +459,8 @@ func (rc *RefreshCoordinator) getOrCreateTracker(sessionID string) *refreshAttem
 	return trackerFromMapValue(actual)
 }
 
-// mutateState performs a CompareAndSwap loop that applies mutate to the
-// current snapshot. mutate must be PURE: it receives an immutable view of
-// the current state and returns a fresh *attemptState. If mutate returns nil
-// the update is skipped (used by isInCooldown for "no change needed" paths).
-//
-// Retries on CAS conflict are bounded by the number of concurrent writers —
-// in practice 1-3. Under Yaegi each retry pays the dispatch cost of one Load
-// + one CompareAndSwap; still cheaper than the previous per-field atomic
-// sequence and immune to the cross-field race the v1.0.15 design had.
+// mutateState applies mutate by CAS. mutate must be pure; returning nil skips the
+// update.
 func (t *refreshAttemptTracker) mutateState(mutate func(cur *attemptState) *attemptState) *attemptState {
 	for {
 		cur := t.stateOf()
@@ -645,11 +474,7 @@ func (t *refreshAttemptTracker) mutateState(mutate func(cur *attemptState) *atte
 	}
 }
 
-// isInCooldown checks if a session is in cooldown. Snapshot-based: every
-// transition publishes a fresh *attemptState atomically so readers never see
-// a partially-updated state. The previous per-field atomic design had a
-// benign race in the cooldown-exit path (cooldownEndNano reset before
-// attempts reset) that could double-trigger cooldown.
+// isInCooldown reports cooldown and starts a new window once it expired.
 func (rc *RefreshCoordinator) isInCooldown(sessionID string) bool {
 	v, ok := rc.sessionRefreshAttempts.Load(sessionID)
 	if !ok {
@@ -669,9 +494,7 @@ func (rc *RefreshCoordinator) isInCooldown(sessionID string) bool {
 		if nowNano <= cur.cooldownEndNano {
 			return true // still in cooldown
 		}
-		// Cooldown expired: atomically publish a fresh state with the window
-		// restarted from one attempt. Whichever goroutine wins the CAS sets
-		// the new snapshot; losers see it via the next stateOf load.
+		// Cooldown expired: restart the window with one attempt.
 		tracker.mutateState(func(s *attemptState) *attemptState {
 			if s.cooldownEndNano == 0 || nowNano <= s.cooldownEndNano {
 				return nil // someone else already reset, or back in cooldown
@@ -718,8 +541,7 @@ func (rc *RefreshCoordinator) isInCooldown(sessionID string) bool {
 	return false
 }
 
-// recordRefreshAttempt records a refresh attempt for rate limiting. Lock-free
-// snapshot mutation; attempts and lastAttemptNano are advanced atomically.
+// recordRefreshAttempt counts an attempt.
 func (rc *RefreshCoordinator) recordRefreshAttempt(sessionID string) {
 	tracker := rc.getOrCreateTracker(sessionID)
 	nowNano := time.Now().UnixNano()
@@ -731,7 +553,7 @@ func (rc *RefreshCoordinator) recordRefreshAttempt(sessionID string) {
 	})
 }
 
-// recordRefreshSuccess records a successful refresh: zero consecutiveFailures.
+// recordRefreshSuccess resets consecutiveFailures.
 func (rc *RefreshCoordinator) recordRefreshSuccess(sessionID string) {
 	v, ok := rc.sessionRefreshAttempts.Load(sessionID)
 	if !ok {
@@ -747,7 +569,7 @@ func (rc *RefreshCoordinator) recordRefreshSuccess(sessionID string) {
 	})
 }
 
-// recordRefreshFailure records a failed refresh: increments consecutiveFailures.
+// recordRefreshFailure increments consecutiveFailures.
 func (rc *RefreshCoordinator) recordRefreshFailure(sessionID string) {
 	v, ok := rc.sessionRefreshAttempts.Load(sessionID)
 	if !ok {
@@ -765,26 +587,15 @@ func (rc *RefreshCoordinator) hashRefreshToken(token string) string {
 	return refreshCoordinatorSessionID(token)
 }
 
-// refreshCoordinatorSessionID derives a stable identifier from a refresh token
-// for both deduplication and per-session attempt tracking. Using sha256 of the
-// raw token means each rotation produces a fresh sessionID with its own attempt
-// budget, which is what we want.
+// refreshCoordinatorSessionID is sha256 of the refresh token, so each rotation
+// gets its own attempt budget.
 func refreshCoordinatorSessionID(token string) string {
 	hash := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(hash[:])
 }
 
-// shutdownRefreshDrainTimeout bounds how long Shutdown waits for in-flight
-// refresh operations (and cleanupRoutine) to finish before giving up.
-//
-// DECIDED (FIX-36 follow-up): a refresh whose refreshFunc call already
-// reached the IdP may complete and deliver its result to its waiters —
-// discarding it would lose the token response and, for a rotating IdP,
-// consume a one-time-use refresh token for nothing (see Shutdown). Refreshes
-// that finish within this cap succeed or fail normally; a refresh still
-// running once the cap elapses is abandoned the same way Shutdown always
-// abandoned every in-flight refresh, so Shutdown itself never blocks longer
-// than this.
+// shutdownRefreshDrainTimeout bounds Shutdown. A refresh already sent to the IdP
+// may deliver: dropping it would waste a one-time refresh token.
 const shutdownRefreshDrainTimeout = 5 * time.Second
 
 // refreshCoordinatorWaitTimeout caps how long a request may wait for a
@@ -792,11 +603,7 @@ const shutdownRefreshDrainTimeout = 5 * time.Second
 // always sees the leader's result instead of timing out independently.
 const refreshCoordinatorWaitTimeout = 35 * time.Second
 
-// isUnderMemoryPressure checks if the system is under memory pressure by
-// consulting the global memory monitor. Returns true when the current heap
-// exceeds the coordinator's OWN configured MemoryPressureThresholdMB, at
-// which point we refuse new refresh operations to avoid aggravating an
-// already-stressed heap.
+// isUnderMemoryPressure reports a heap above MemoryPressureThresholdMB.
 func (rc *RefreshCoordinator) isUnderMemoryPressure() bool {
 	monitor := GetGlobalMemoryMonitor()
 	if monitor == nil {
@@ -826,8 +633,7 @@ func (rc *RefreshCoordinator) cleanupRoutine() {
 	}
 }
 
-// cleanupStaleEntries removes outdated tracking entries. Lock-free iteration
-// via sync.Map.Range; safe to race with concurrent reads/writes.
+// cleanupStaleEntries removes old trackers; safe against concurrent use.
 func (rc *RefreshCoordinator) cleanupStaleEntries() {
 	now := time.Now()
 	cutoff := now.Add(-2 * rc.config.RefreshAttemptWindow).UnixNano()
@@ -839,8 +645,7 @@ func (rc *RefreshCoordinator) cleanupStaleEntries() {
 		}
 		st := tracker.stateOf()
 		if st.lastAttemptNano < cutoff && st.cooldownEndNano <= nowNano {
-			// Compare-and-delete to avoid evicting a tracker that was just
-			// re-used by a concurrent caller. We compare by pointer identity.
+			// Compare-and-delete: a concurrent caller may have replaced it.
 			rc.sessionRefreshAttempts.CompareAndDelete(key, value)
 		}
 		return true
@@ -862,52 +667,20 @@ func (rc *RefreshCoordinator) GetMetrics() map[string]interface{} {
 	}
 }
 
-// Shutdown gracefully shuts down the coordinator. Pending delayed-cleanup
-// timers are NOT canceled explicitly: time.AfterFunc callbacks are tiny
-// (one map LoadAndDelete) and harmless after Shutdown — sync.Map operations
-// remain safe on an unused coordinator until GC.
-//
-// DECIDED (FIX-36 follow-up): Shutdown no longer cancels rc.ctx up front.
-// canceling immediately aborted every in-flight refresh unconditionally,
-// including one whose refreshFunc call had already reached the IdP and
-// would complete on its own — discarding a token response the IdP already
-// issued, and for a rotating refresh token, consuming a one-time-use grant
-// whose result nobody read (see the caller-side comment in
-// executeRefreshAsync). Shutdown now waits for in-flight refreshes to drain
-// naturally, up to shutdownRefreshDrainTimeout; it cancels rc.ctx once that
-// cap elapses to unblock whatever is still running, and unconditionally once
-// more (a no-op if already canceled) before it returns on every path —
-// including the clean-drain fast path where nothing was in flight — so
-// rc.ctx.Err() is always non-nil once Shutdown has returned (round 4:
-// without this, a clean Shutdown left rc.ctx never canceled). CoordinateRefresh's
-// own stopChan check (still gated by lifecycleMu) continues to reject any
-// call arriving after Shutdown starts, before wg.Add. executeRefreshAsync's
-// inner goroutine now also gates on stopChan directly (round 4), because
-// rc.ctx.Err() alone stays nil for up to the whole drain cap after Shutdown
-// begins — see that goroutine's comment.
+// Shutdown waits for in-flight refreshes up to shutdownRefreshDrainTimeout, then
+// cancels rc.ctx; it is always canceled on return. It does not cancel up front,
+// which would discard responses the IdP already issued. Cleanup timers are left to
+// fire.
 func (rc *RefreshCoordinator) Shutdown() {
 	rc.shutdownOnce.Do(func() {
-		// Close stopChan under lifecycleMu's write lock (FIX-36): this
-		// cannot proceed while any CoordinateRefresh call holds the read
-		// lock around its own check-then-Add, so every Add that will ever
-		// happen has already completed by the time this returns.
+		// Under lifecycleMu, so every wg.Add has happened.
 		rc.lifecycleMu.Lock()
 		close(rc.stopChan)
 		rc.lifecycleMu.Unlock()
 
-		// Round 4: always cancel rc.ctx before Shutdown returns, on every
-		// path — a no-op if the drain-cap branch below already canceled it.
-		// A refresh not yet started relies on rc.ctx (in addition to
-		// stopChan) to know Shutdown ran; without this, a clean Shutdown
-		// (everything drained before the cap) left rc.ctx uncanceled
-		// forever.
 		defer rc.cancel()
 
-		// Wait for every tracked goroutine (cleanupRoutine, plus each
-		// in-flight executeRefreshAsync) to finish on its own, bounded by
-		// shutdownRefreshDrainTimeout. cleanupRoutine returns immediately
-		// once stopChan is closed; a refresh completes on its own if
-		// refreshFunc returns before the cap.
+		// Wait for the tracked goroutines, bounded.
 		waitDone := make(chan struct{})
 		go func() {
 			rc.wg.Wait()
@@ -920,22 +693,10 @@ func (rc *RefreshCoordinator) Shutdown() {
 		case <-time.After(shutdownRefreshDrainTimeout):
 		}
 
-		// The drain cap elapsed with something still running. Cancel the
-		// coordinator-owned context: every in-flight refresh's timeout
-		// context is derived from rc.ctx (executeRefreshAsync), so this
-		// unblocks it instead of leaving it bounded only by RefreshTimeout or
-		// by refreshFunc's own natural completion. The refreshFunc calls
-		// themselves keep running in their own untracked goroutines (see
-		// executeRefreshAsync) — this cancels waiting for them, not the
-		// calls in progress.
+		// Cap elapsed: cancel rc.ctx to stop waiting. The calls themselves run on.
 		rc.cancel()
 
-		// Wait for cancellation to actually land: each aborted
-		// executeRefreshAsync goroutine still has to take the
-		// refreshCtx.Done() branch, record the circuit-breaker/session
-		// outcome, and call wg.Done() before it is safe to say Shutdown is
-		// complete (R63/R154 wg-tracking contract). cancel() makes this
-		// return promptly.
+		// Wait for the aborted goroutines to record and call Done.
 		<-waitDone
 	})
 }
