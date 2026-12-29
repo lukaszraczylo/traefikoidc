@@ -7,17 +7,11 @@ import (
 	"github.com/gorilla/sessions"
 )
 
-// TestChunkManagerReadsWhatWritePathAllows is an R95 regression for the
-// write/read chunk-limit mismatch: the write path (session.go Set*Token)
-// accepts up to 50 chunks, but the read path rejected any token with more
-// than its per-type MaxChunks (access 25 / refresh 15 / id 20). A token
-// needing e.g. 16 refresh chunks was therefore written yet permanently
-// unreadable (data loss / forced re-auth). The read limits are now aligned
-// to the write cap, so 16 refresh chunks must round-trip.
+// The read limit matches the write path's 50 chunks, so a written token is readable.
 func TestChunkManagerReadsWhatWritePathAllows(t *testing.T) {
 	cm := NewChunkManager(NewLogger("error"))
 
-	const n = 16                             // unique refresh token only becomes readable after the R95 fix
+	const n = 16                             // readable only with the 50-chunk limit
 	payload := strings.Repeat("abcdefgh", 8) // 64 chars, > MinLength
 	parts := splitIntoChunks(payload, len(payload)/n)
 
@@ -34,8 +28,7 @@ func TestChunkManagerReadsWhatWritePathAllows(t *testing.T) {
 		if strings.Contains(res.Error.Error(), "too many") || strings.Contains(res.Error.Error(), "max") {
 			t.Fatalf("written token is unreadable: %v", res.Error)
 		}
-		// Other validation error would be a different (legit) concern; fail
-		// hard so the round-trip guarantee is explicit.
+		// Any other error fails the round trip.
 		t.Fatalf("unexpected reassembly error: %v", res.Error)
 	}
 	if res.Token != payload {

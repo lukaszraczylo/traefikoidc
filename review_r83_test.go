@@ -8,11 +8,7 @@ import (
 	"testing"
 )
 
-// TestDCR_MissingClientSecretRejected is a regression: a registration
-// response carrying client_id but no client_secret was accepted and adopted,
-// although the plugin's client-auth default is client_secret_post (RFC 7591
-// confidential client) — every subsequent token exchange would fail. The fix
-// rejects a secret-less response for secret-based auth methods.
+// A registration response without client_secret is rejected for secret-based auth methods.
 func TestDCR_MissingClientSecretRejected(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -39,10 +35,7 @@ func TestDCR_MissingClientSecretRejected(t *testing.T) {
 	}
 }
 
-// TestConfig_RejectsCallbackQueryOrFragment is a regression: a callbackURL
-// containing a query string or fragment passed config validation but can
-// never match the request path (req.URL.Path == redirURLPath) and breaks
-// redirect_uri, causing an endless re-auth loop. The fix rejects it.
+// A callbackURL with a query or fragment is rejected: it never matches the request path and loops.
 func TestConfig_RejectsCallbackQueryOrFragment(t *testing.T) {
 	tests := []string{
 		"/callback?from=idp",
@@ -64,10 +57,7 @@ func TestConfig_RejectsCallbackQueryOrFragment(t *testing.T) {
 	}
 }
 
-// TestDCR_InvalidRedirectURIScheme is a regression: redirect_uris entries
-// were sent to the IdP without validating scheme/host, so a malformed or
-// wrong-scheme URI reached the provider and corrupted the registered
-// callback. The fix rejects non-absolute http(s) entries before the POST.
+// DCR redirect_uris must be absolute http(s).
 func TestDCR_InvalidRedirectURIScheme(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

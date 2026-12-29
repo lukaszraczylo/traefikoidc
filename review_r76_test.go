@@ -11,10 +11,7 @@ import (
 	"time"
 )
 
-// TestDCR_ConcurrentGate_RegistersOnce regresses the data race and double
-// dynamic client registration when the init goroutine and the metadata
-// refresh goroutine both evaluate the DCR gate concurrently. The dcrMu guard
-// must allow exactly one RegistrationRequest.
+// The init and refresh goroutines evaluating the DCR gate together register exactly once.
 func TestDCR_ConcurrentGate_RegistersOnce(t *testing.T) {
 	var mu sync.Mutex
 	var regs int
@@ -59,15 +56,13 @@ func TestDCR_ConcurrentGate_RegistersOnce(t *testing.T) {
 	wg.Add(1)
 	go func() { defer wg.Done(); oidc.updateMetadataEndpoints(md) }()
 
-	// Wait until the first registration has reached the server (and is
-	// blocked), then let a second goroutine evaluate the gate concurrently.
+	// Wait until the first registration blocks in the server, then start a second goroutine.
 	<-entered
 
 	wg.Add(1)
 	go func() { defer wg.Done(); oidc.updateMetadataEndpoints(md) }()
 
-	// On the unfixed code the second goroutine sees clientID=="" and
-	// registers a second client; on the fix it blocks on dcrMu and skips.
+	// Give the second goroutine time to reach dcrMu.
 	time.Sleep(500 * time.Millisecond)
 	close(release)
 	wg.Wait()

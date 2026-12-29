@@ -6,12 +6,8 @@ import (
 	"testing"
 )
 
-// TestRefreshToken_EmptyAccessTokenKeepsPrevious is a regression for the
-// refresh path storing an empty access token: validateStandardTokensRS treats
-// a stored empty access token (with a refresh token present) as "needs
-// refresh", so persisting it made every subsequent request re-trigger a
-// refresh (an infinite refresh loop). The fix keeps the previous tokens and
-// reports the refresh as failed instead.
+// A refresh returning an empty access token fails and keeps the old tokens: storing it loops
+// refresh forever.
 func TestRefreshToken_EmptyAccessTokenKeepsPrevious(t *testing.T) {
 	testLogger := newNoOpLogger()
 
@@ -34,7 +30,7 @@ func TestRefreshToken_EmptyAccessTokenKeepsPrevious(t *testing.T) {
 		userIdentifierClaim: "sub",
 		tokenExchanger: &EnhancedMockTokenExchanger{
 			RefreshTokenFunc: func(rt string) (*TokenResponse, error) {
-				// Provider returns a valid id_token but an empty access token.
+				// Valid id_token, empty access token.
 				return &TokenResponse{IDToken: "valid-idtoken", AccessToken: ""}, nil
 			},
 		},
@@ -50,9 +46,7 @@ func TestRefreshToken_EmptyAccessTokenKeepsPrevious(t *testing.T) {
 	session.SetRefreshToken("refresh-token")
 	session.SetAccessToken("old-access-token-value-abcdefghij")
 
-	// OLD behavior: refresh "succeeds" and returns true while persisting an
-	// empty access token, so the next request validates as needs-refresh
-	// again (refresh loop). NEW: returns false and keeps previous tokens.
+	// returns false
 	if ok := oidc.refreshToken(rw, req, session); ok {
 		t.Fatalf("expected refresh to be reported as failed on an empty access token")
 	}
@@ -61,11 +55,7 @@ func TestRefreshToken_EmptyAccessTokenKeepsPrevious(t *testing.T) {
 	}
 }
 
-// TestCallback_EmptyAccessTokenRejected is a regression: handleCallback
-// accepted a code-exchange response with a valid id_token but no access
-// token, authenticating the user with an empty Bearer credential and
-// persisting an empty access token. Per OIDC Core 3.1.3.3 the exchange
-// must return an access token; the fix rejects the response.
+// A code exchange without an access token is rejected (OIDC Core 3.1.3.3).
 func TestCallback_EmptyAccessTokenRejected(t *testing.T) {
 	testLogger := newNoOpLogger()
 
@@ -95,7 +85,7 @@ func TestCallback_EmptyAccessTokenRejected(t *testing.T) {
 				ExpiresIn:    3600,
 			},
 		},
-		tokenVerifier: &EnhancedMockTokenVerifier{Err: nil}, // id_token "valid"
+		tokenVerifier: &EnhancedMockTokenVerifier{Err: nil}, // the id_token verifies
 		extractClaimsFunc: func(token string) (map[string]interface{}, error) {
 			return map[string]interface{}{"sub": "123", "email": "test@example.com", "nonce": nonce}, nil
 		},
@@ -124,8 +114,7 @@ func TestCallback_EmptyAccessTokenRejected(t *testing.T) {
 	rw2 := httptest.NewRecorder()
 	oidc.handleCallback(rw2, req2, "https://example.com/callback")
 
-	// OLD: authenticated and redirected (302) with an empty access token.
-	// NEW: rejects the incomplete response.
+	// Rejected.
 	if rw2.Code != http.StatusInternalServerError {
 		t.Fatalf("expected 500 on missing access token, got %d", rw2.Code)
 	}

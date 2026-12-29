@@ -5,13 +5,8 @@ import (
 	"testing"
 )
 
-// TestSharedTransportPoolAtCapPreservesTLS is an R95 regression: when the
-// pool is at its client cap and no existing transport was built for the
-// requested TLS config, GetOrCreateTransport must still return a properly
-// configured transport. Before the fix it returned nil, so the caller fell
-// back to http.DefaultTransport and silently dropped the configured
-// RootCAs / InsecureSkipVerify (custom-CA TLS broke, self-signed
-// skip-verify was lost).
+// At the pool's client cap, a new TLS config still gets a configured transport, not nil (which
+// would drop RootCAs and skip-verify).
 func TestSharedTransportPoolAtCapPreservesTLS(t *testing.T) {
 	pool := &SharedTransportPool{
 		transports:  make(map[string]*sharedTransport),
@@ -20,13 +15,13 @@ func TestSharedTransportPoolAtCapPreservesTLS(t *testing.T) {
 		clientCount: 0,
 	}
 
-	// Fill the pool to the cap (2) with two distinct TLS configs.
+	// Fill the cap of 2.
 	configA := HTTPClientConfig{}
 	configB := HTTPClientConfig{RootCAs: x509.NewCertPool()}
 	pool.GetOrCreateTransport(configA)
 	pool.GetOrCreateTransport(configB)
 
-	// Request a third, distinct TLS config (InsecureSkipVerify) at the cap.
+	// A third TLS config at the cap.
 	configC := HTTPClientConfig{InsecureSkipVerify: true} //nolint:gosec // test-only: asserts skip-verify survives at cap
 	tr := pool.GetOrCreateTransport(configC)
 	if tr == nil {

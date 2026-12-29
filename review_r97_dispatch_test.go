@@ -7,15 +7,8 @@ import (
 	"testing"
 )
 
-// R97 regression (Dispatch): when a session cookie has expired past
-// sessionMaxAge, GetSession returns (nil, "session expired") and the
-// retry also returns nil, so the middleware must obtain a fresh clean
-// session and re-initiate authentication instead of answering an
-// unrecoverable HTTP 500. The fix introduces SessionManager.newSession to
-// hand out exactly such a session with correct pool/active-session
-// accounting. Old code has no newSession (build fail on old); new code
-// returns a usable, correctly-accounted clean session whose sub-sessions
-// are non-nil so the auth flow can write CSRF/nonce and Save.
+// An expired session must yield a clean session from SessionManager.newSession with correct pool
+// accounting, not a 500.
 func TestSessionManagerNewSessionReturnsCleanReusableSession(t *testing.T) {
 	sm := createTestSessionManager(t)
 

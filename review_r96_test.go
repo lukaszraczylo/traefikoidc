@@ -8,12 +8,7 @@ import (
 	"time"
 )
 
-// R96 regression: backchannel/front-channel logout must invalidate sessions in
-// distributed (serializing-backend) deployments too. The Redis backend JSON
-// round-trips the stored unix-second int64 as a float64, so the previous
-// strict `val.(int64)` assertion always failed and isSessionInvalidated
-// returned false — the user stayed authenticated after IdP-initiated logout
-// whenever sessionInvalidationCache was backed by Redis.
+// A serializing backend returns the invalidation time as float64, which must still invalidate.
 func TestSessionInvalidationReadsFloat64FromSerializingBackend(t *testing.T) {
 	oidc := &TraefikOidc{
 		logger:                   NewLogger("error"),
@@ -22,24 +17,22 @@ func TestSessionInvalidationReadsFloat64FromSerializingBackend(t *testing.T) {
 	sid, sub := "session-123", "subject-9"
 	now := time.Now()
 	cache := oidc.sessionInvalidationCache
-	// Simulate the Redis round-trip: invalidateSession stores time.Now().Unix()
-	// (int64), but the serializing backend returns float64 on Get.
+	// Redis returns float64.
 	cache.Set(oidc.buildSessionInvalidationKey("sid", sid), float64(now.Unix()), time.Hour)
 
-	// Session created before the invalidation must be considered invalid (by sid).
+	// By sid: created before invalidation.
 	if !oidc.isSessionInvalidated(sid, "", now.Add(-time.Minute)) {
 		t.Fatalf("expected session to be invalidated when cache returns float64 (Redis)")
 	}
 
-	// By-subject invalidation must also work with the same float64 round-trip.
+	// By subject too.
 	cache.Set(oidc.buildSessionInvalidationKey("sub", sub), float64(now.Unix()), time.Hour)
 	if !oidc.isSessionInvalidated("", sub, now.Add(-time.Minute)) {
 		t.Fatalf("expected subject to be invalidated when cache returns float64 (Redis)")
 	}
 }
 
-// sessionInvalidationTime must accept every representation a cache backend may
-// return: raw int64 (in-memory), float64 (JSON round-trip), json.Number.
+// sessionInvalidationTime accepts int64, float64 and json.Number.
 func TestSessionInvalidationTimeAcceptsAllBackendTypes(t *testing.T) {
 	now := time.Now().Unix()
 	cases := []struct {
@@ -66,10 +59,7 @@ func TestSessionInvalidationTimeAcceptsAllBackendTypes(t *testing.T) {
 	}
 }
 
-// R96 P2-1 regression: a JSON-null group claim must be treated as an empty
-// list, not a hard error. Previously a null group claim made the extraction
-// fail, and with allowedRolesAndGroups set a valid holder of an allowed role
-// was 403'd before the gate could see that role.
+// A null group claim is an empty list, so role authorization still works.
 func TestNullGroupClaimStillAllowsRoleAuth(t *testing.T) {
 	oidc := &TraefikOidc{
 		next:                  http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
@@ -77,11 +67,11 @@ func TestNullGroupClaimStillAllowsRoleAuth(t *testing.T) {
 		groupClaimName:        "groups",
 		roleClaimName:         "roles",
 		allowedRolesAndGroups: map[string]struct{}{"admin": {}},
-		minimalHeaders:        false, // R173: minimal mode now drops X-User-Roles; keep default mode to test the sibling-interaction
+		minimalHeaders:        false, // minimalHeaders drops X-User-Roles, so keep it off.
 	}
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rw := httptest.NewRecorder()
-	// groups present but null (decodes to nil); the allowed value is in roles.
+	// groups is null, the allowed value is in roles
 	p := &principal{Identifier: "u", Claims: map[string]interface{}{"sub": "s", "groups": nil, "roles": []string{"admin"}}}
 	oidc.forwardAuthorized(rw, req, p)
 
@@ -93,20 +83,18 @@ func TestNullGroupClaimStillAllowsRoleAuth(t *testing.T) {
 	}
 }
 
-// R96 P2-2 regression: a malformed claim in one signal (e.g. numeric
-// groups) must not suppress the valid sibling signal's header. Previously a
-// single bad claim set extractErr != nil, skipping BOTH header writes.
+// A malformed claim does not suppress the valid sibling header.
 func TestMalformedGroupDoesNotDropValidRoleHeader(t *testing.T) {
 	oidc := &TraefikOidc{
 		next:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
 		logger:         NewLogger("error"),
 		groupClaimName: "groups",
 		roleClaimName:  "roles",
-		minimalHeaders: false, // R173: minimal mode now drops X-User-Roles; keep default mode to test the sibling-interaction
+		minimalHeaders: false, // minimalHeaders drops X-User-Roles, so keep it off.
 	}
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rw := httptest.NewRecorder()
-	// groups is malformed (numeric), roles is valid.
+	// groups is numeric, roles valid
 	p := &principal{Identifier: "u", Claims: map[string]interface{}{"sub": "s", "groups": float64(7), "roles": []string{"editor"}}}
 	oidc.forwardAuthorized(rw, req, p)
 
@@ -115,9 +103,7 @@ func TestMalformedGroupDoesNotDropValidRoleHeader(t *testing.T) {
 	}
 }
 
-// R96 regression: the per-IP 429 must report the ACTUAL remaining penalty
-// (time until the penalty box expires), not the full configured penalty.
-// writeBearerError previously overwrote the real value with the full penalty.
+// The per-IP 429 reports the remaining penalty, not the full one.
 func TestWriteBearerErrorReportsActualRetryAfter(t *testing.T) {
 	oidc := &TraefikOidc{bearerFailurePenalty: 60 * time.Second}
 	actual := 5 * time.Second
@@ -136,11 +122,7 @@ func TestWriteBearerErrorReportsActualRetryAfter(t *testing.T) {
 	}
 }
 
-// R96 regression: a ported r.Host must not defeat the subdomain-bounding
-// safeguard that keeps the token-bearing session cookie scoped to the serving
-// host. Previously host = "app.example.com:8080" made HasSuffix(host,
-// ".example.com") false, so the cookie Domain fell back to the strict
-// parent X-Forwarded-Host — scoping it to every sibling subdomain.
+// A port in r.Host must not defeat the bounding of the cookie Domain to the serving host.
 func TestEnhanceSessionSecurity_StripPortBeforeSubdomainBound(t *testing.T) {
 	sm := createTestSessionManager(t)
 	req := httptest.NewRequest(http.MethodGet, "https://app.example.com:8080/", nil)

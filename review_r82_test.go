@@ -12,17 +12,11 @@ import (
 	"time"
 )
 
-// TestMetadataDiscovery_RequiresEndpoints is a regression: an OIDC discovery
-// document missing the core endpoints (authorization_endpoint or
-// token_endpoint) was accepted, cached, and adopted as the working
-// auth/token URL, failing only at runtime (wrong authorize redirect, token
-// exchange failure). The fix validates the endpoints at startup.
+// A discovery document without authorization or token endpoint is rejected at startup.
 func TestMetadataDiscovery_RequiresEndpoints(t *testing.T) {
 	mc := NewMetadataCacheWithLogger(nil, newNoOpLogger())
 
-	// Discovery document with a matching issuer but no authorization/token
-	// endpoint: the issuer check passes, so only the missing-endpoint
-	// validation can reject it.
+	// The issuer matches, so only the missing endpoints can reject it.
 	var serverURL string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -40,11 +34,7 @@ func TestMetadataDiscovery_RequiresEndpoints(t *testing.T) {
 	}
 }
 
-// TestRetryExecutor_SingleUse_DoesNotRetryTimeout guards the single-use
-// (authorization-code exchange) retry policy: a timeout is NOT retried,
-// because the provider may already have consumed the one-time code; re-sending
-// would surface invalid_grant permanently even though the first attempt
-// succeeded.
+// A single-use code exchange is not retried on timeout: the provider may have consumed the code.
 func TestRetryExecutor_SingleUse_DoesNotRetryTimeout(t *testing.T) {
 	cfg := DefaultRetryConfig()
 	cfg.MaxAttempts = 3
@@ -66,16 +56,8 @@ func TestRetryExecutor_SingleUse_DoesNotRetryTimeout(t *testing.T) {
 	}
 }
 
-// TestRetryExecutor_SingleUse_RetriesPreSendError guards that single-use still
-// retries errors which prove the request was never sent (connection refused),
-// so a transient dial failure of the token endpoint does not lose the
-// (unconsumed) authorization code.
-//
-// The simulated failure is a *net.OpError, matching what net/http.Client.Do
-// actually returns for a dial failure (FIX-14 scopes the single-use retry
-// fragment match to this concrete type, not an arbitrary error string, so a
-// token-endpoint HTTPError whose body happens to mention "connection
-// refused" is never mistaken for a pre-send failure).
+// It is retried when nothing was sent (connection refused). The failure is a *net.OpError, the
+// only type this match accepts.
 func TestRetryExecutor_SingleUse_RetriesPreSendError(t *testing.T) {
 	cfg := DefaultRetryConfig()
 	cfg.MaxAttempts = 3

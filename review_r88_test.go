@@ -8,19 +8,13 @@ import (
 	"time"
 )
 
-// R88 regression: process-global singleton tasks are created via
-// TaskRegistry.CreateSingletonTask but stored in the ResourceManager's
-// registry, not in TaskRegistry.tasks. TaskRegistry.StopAllTasks previously
-// iterated its own (always-empty) registry, silently leaking every singleton
-// task's ticker goroutine past the last Close (memory-monitor,
-// replay-cache-cleanup). It must now delegate to the ResourceManager that
-// actually owns the tasks so a last-instance shutdown stops them.
+// TaskRegistry.StopAllTasks stops the singleton tasks held by ResourceManager, not only its own
+// registry.
 func TestR88StopAllTasksStopsResourceManagerOwnedTasks(t *testing.T) {
 	rm := GetResourceManager()
 	reg := GetGlobalTaskRegistry()
 
-	// Snapshot the currently-running singleton tasks so we can re-create them
-	// after the global teardown below and leave the shared suite un-polluted.
+	// Snapshot running singletons to re-create them after the teardown.
 	type restore struct {
 		name     string
 		interval time.Duration
@@ -46,16 +40,14 @@ func TestR88StopAllTasksStopsResourceManagerOwnedTasks(t *testing.T) {
 		t.Fatalf("expected singleton task %q to be running after CreateSingletonTask", name)
 	}
 
-	// This is the exact shutdown path Close() relies on
-	// (utilities.go: lastInstance -> GetGlobalTaskRegistry().StopAllTasks()).
+	// The path Close takes for the last instance.
 	reg.StopAllTasks()
 
 	if rm.IsTaskRunning(name) {
 		t.Fatalf("singleton task %q still running after StopAllTasks: global task teardown is a no-op (task lived in ResourceManager, registry iterated its own empty map)", name)
 	}
 
-	// Restore the pre-existing running singletons so this global teardown does
-	// not destabilize sibling tests that still hold live instances.
+	// Restore them for sibling tests with live instances.
 	for _, r := range toRestore {
 		if _, err := reg.CreateSingletonTask(r.name, r.interval, r.fn, r.logger, r.wg); err != nil {
 			t.Errorf("restore task %q: %v", r.name, err)

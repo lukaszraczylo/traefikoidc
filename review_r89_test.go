@@ -5,15 +5,9 @@ import (
 	"testing"
 )
 
-// R89 regression: pathExcluded matched the RAW request path as a string
-// prefix. Go's server leaves ".." in req.URL.Path (url.ParseRequestURI does
-// not normalize dot segments), so an exclusion for "/public" also matched
-// "/public/../admin", letting a dot-segment traversal reach a sibling
-// resource (e.g. /admin) unauthenticated. The matcher must normalize the
-// request path (path.Clean) before the boundary comparison so traversal
-// cannot widen an exclusion into an authentication bypass.
+// pathExcluded cleans the path first, so /public/../admin does not match the /public exclusion.
 func TestR89ExcludedPathDotTraversal(t *testing.T) {
-	// Exact-matching and legitimate-subtree exclusions must be preserved.
+	// Legitimate matches still hold.
 	if !pathExcluded("/public", "/public") {
 		t.Error("exact match should be excluded")
 	}
@@ -24,8 +18,7 @@ func TestR89ExcludedPathDotTraversal(t *testing.T) {
 		t.Error("un-escaped ./ inside the excluded subtree should still be excluded")
 	}
 
-	// Dot-segment traversal must NOT escape INTO the exclusion namespace and
-	// thereby reach a sibling resource unauthenticated.
+	// A traversal does not match.
 	if pathExcluded("/public/../admin", "/public") {
 		t.Error("excluded /public must not also cover /admin reached via ../ (auth bypass)")
 	}
@@ -40,12 +33,7 @@ func TestR89ExcludedPathDotTraversal(t *testing.T) {
 	}
 }
 
-// R89 regression: CreatePooledHTTPClient / GetOrCreateTransport must apply the
-// same zero-value defaults as CreateHTTPClient. Before, a partially populated
-// config (e.g. only {Timeout: 10s}, or zero) produced an http.Client with
-// Timeout == 0 and a transport with ResponseHeaderTimeout == 0 — an unbounded
-// stall on a hanging upstream. Both must now be bounded by the shared
-// defaults.
+// Pooled clients apply the same zero-value timeout defaults as CreateHTTPClient.
 func TestR89PooledClientAppliesDefaults(t *testing.T) {
 	client := CreatePooledHTTPClient(HTTPClientConfig{})
 	if client.Timeout == 0 {

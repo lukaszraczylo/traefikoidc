@@ -6,10 +6,7 @@ import (
 	"testing"
 )
 
-// TestValidateAzureTokensRS_UnauthNoRefresh_FailsClosed regresses the Azure
-// validation copy-paste: an unauthenticated session with NO refresh token
-// must fail closed (force re-auth) instead of returning needsRefresh=true
-// with nothing to refresh with.
+// An unauthenticated Azure session without a refresh token fails closed, not needsRefresh.
 func TestValidateAzureTokensRS_UnauthNoRefresh_FailsClosed(t *testing.T) {
 	oidc := &TraefikOidc{}
 	rs := &requestState{authenticated: false}
@@ -19,9 +16,7 @@ func TestValidateAzureTokensRS_UnauthNoRefresh_FailsClosed(t *testing.T) {
 	}
 }
 
-// TestDefaultInitiateAuthentication_DCRNoClientID_Returns503 regresses that
-// dynamic client registration that has not yet produced a client_id does not
-// send the user to the provider on a broken authorize URL (client_id="").
+// DCR without a client_id yet answers 503, not a redirect with client_id="".
 func TestDefaultInitiateAuthentication_DCRNoClientID_Returns503(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -42,10 +37,7 @@ func TestDefaultInitiateAuthentication_DCRNoClientID_Returns503(t *testing.T) {
 	}
 }
 
-// TestEnhanceSessionSecurity_BoundsCookieDomainToServingHost regresses that a
-// broader/unrelated X-Forwarded-Host does not widen the token-bearing
-// session cookie's Domain to sibling subdomains — it is bounded to the
-// serving host.
+// A broader X-Forwarded-Host does not widen the session cookie Domain beyond the serving host.
 func TestEnhanceSessionSecurity_BoundsCookieDomainToServingHost(t *testing.T) {
 	sm := createTestSessionManager(t)
 	req := httptest.NewRequest(http.MethodGet, "https://app.example.com/", nil)

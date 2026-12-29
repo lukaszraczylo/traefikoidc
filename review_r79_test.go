@@ -9,8 +9,7 @@ import (
 	"time"
 )
 
-// ttlRecordingCache is a CacheInterface that records the TTL passed to Set
-// so tests can assert the invalidation TTL tracks session max age.
+// ttlRecordingCache records the TTL passed to Set.
 type ttlRecordingCache struct {
 	mu   sync.Mutex
 	ttls map[string]time.Duration
@@ -33,11 +32,8 @@ func (c *ttlRecordingCache) Cleanup()                   {}
 func (c *ttlRecordingCache) Close()                     {}
 func (c *ttlRecordingCache) GetStats() map[string]any   { return nil }
 
-// TestBackchannelInvalidationTTL_TracksSessionMaxAge is a regression for the
-// hardcoded 25h invalidation TTL: when the session max age is configured
-// longer than 25h, the invalidation entry must outlive the cookie, or a
-// replayed dead cookie would be re-accepted after the entry lapses. The
-// fix derives the invalidation TTL from the session manager's max age.
+// The invalidation entry's TTL follows the session max age, so a dead cookie cannot be replayed
+// after it lapses.
 func TestBackchannelInvalidationTTL_TracksSessionMaxAge(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -69,11 +65,7 @@ func TestBackchannelInvalidationTTL_TracksSessionMaxAge(t *testing.T) {
 	}
 }
 
-// TestHeaderTemplate_EmptyRender_DoesNotClobberIdentity is a regression for
-// an operator-header template that renders an empty value: the old code
-// req.Header.Set(name, "") after identity headers were already injected,
-// silently blanking X-Forwarded-User with the authenticated identifier.
-// The fix skips an empty render so the identity header survives.
+// A header template that renders empty must not blank the injected identity header.
 func TestHeaderTemplate_EmptyRender_DoesNotClobberIdentity(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -90,7 +82,7 @@ func TestHeaderTemplate_EmptyRender_DoesNotClobberIdentity(t *testing.T) {
 	rw := httptest.NewRecorder()
 	oidc.forwardAuthorized(rw, req, &principal{
 		Identifier: "alice@example.com",
-		Claims:     map[string]interface{}{"sub": "alice"}, // no email -> template renders empty
+		Claims:     map[string]interface{}{"sub": "alice"}, // no email, so the template renders empty
 	})
 
 	if got := req.Header.Get("X-Forwarded-User"); got != "alice@example.com" {

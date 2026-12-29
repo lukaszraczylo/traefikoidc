@@ -7,13 +7,7 @@ import (
 	"testing"
 )
 
-// TestSession_ReturnToPool_ExactlyOnce is a regression for ReturnToPool's
-// inverted, non-atomic inUse guard. The old code returned the session only
-// when it was NOT in use — so immediately after GetSession (inUse=true)
-// ReturnToPool did nothing (leaked the object and left activeSessions
-// inflated). The fix mirrors returnToPoolSafely: an atomic
-// compare-and-swap returns the session exactly once. Observable contract:
-// returning one in-use session decrements activeSessions by exactly 1.
+// ReturnToPool returns an in-use session exactly once.
 func TestSession_ReturnToPool_ExactlyOnce(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -35,14 +29,8 @@ func TestSession_ReturnToPool_ExactlyOnce(t *testing.T) {
 	}
 }
 
-// TestSession_ReauthAfterClear_BalancesPool guards the IdP-initiated-logout
-// re-auth fix: processAuthorizedRequest(RS) called session.Clear (which
-// returns the object to the shared pool) and then reused that same object
-// to write the re-auth challenge — a use-after-return raced with a
-// concurrent GetSession. The fix re-acquires an owned session from the
-// pool instead. This deterministic test locks in that the fixed
-// reacquire-then-return pattern leaves activeSessions exactly balanced
-// (no leak, no double decrement).
+// Re-auth after Clear must use a newly acquired session, since Clear returns the object to the
+// pool.
 func TestSession_ReauthAfterClear_BalancesPool(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -57,8 +45,7 @@ func TestSession_ReauthAfterClear_BalancesPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSession: %v", err)
 	}
-	// Handler branch: Clear returns sd to the pool, then we re-acquire an
-	// owned session for the re-auth challenge and return it.
+	// Clear pools sd, then acquire a new session and return it.
 	if err := sd.Clear(req, rw); err != nil {
 		t.Fatalf("Clear: %v", err)
 	}

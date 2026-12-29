@@ -5,12 +5,8 @@ import (
 	"testing"
 )
 
-// TestIntrospectionRequiresClientSecret is a regression: Config.Validate allowed
-// requireTokenIntrospection together with clientAuthMethod=private_key_jwt and no
-// client secret, but the introspection path always authenticates via
-// client_secret_basic (SetBasicAuth in token_introspection.go) — so the dead
-// config passed validation yet every introspection sent empty Basic credentials
-// and failed. Validate must reject it.
+// requireTokenIntrospection without a client secret is rejected: introspection authenticates with
+// client_secret_basic.
 func TestIntrospectionRequiresClientSecret(t *testing.T) {
 	mk := func() *Config {
 		c := CreateConfig()
@@ -25,7 +21,6 @@ func TestIntrospectionRequiresClientSecret(t *testing.T) {
 		return c
 	}
 
-	// OLD behavior: no client secret -> Validate still passed, introspection dead.
 	noSecret := mk()
 	noSecret.ClientSecret = ""
 	if err := noSecret.Validate(); err == nil {
@@ -34,7 +29,7 @@ func TestIntrospectionRequiresClientSecret(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// With a secret the config is valid.
+	// With a secret it is valid.
 	withSecret := mk()
 	withSecret.ClientSecret = "secret"
 	if err := withSecret.Validate(); err != nil {

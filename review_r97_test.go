@@ -8,11 +8,8 @@ import (
 	"testing"
 )
 
-// R97 regression (Session): the refresh token's issued_at (used by the
-// maxRefreshTokenAge staleness heuristic) must survive a combined-cookie
-// save/load round-trip. Previously combined storage dropped it, so after
-// reload GetRefreshTokenIssuedAt() returned zero and the heuristic was
-// silently disabled.
+// The refresh token issued_at survives combined-cookie storage, or maxRefreshTokenAge is silently
+// disabled.
 func TestCombinedRoundTripPreservesRefreshIssuedAt(t *testing.T) {
 	sm := createTestSessionManager(t)
 
@@ -21,7 +18,7 @@ func TestCombinedRoundTripPreservesRefreshIssuedAt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
-	s.useCombinedStorage = true // exercise the combined (not legacy) path
+	s.useCombinedStorage = true // combined path
 	s.SetRefreshToken("test-refresh-token-123")
 	issuedAt := s.GetRefreshTokenIssuedAt()
 	if issuedAt.IsZero() {
@@ -51,26 +48,19 @@ func TestCombinedRoundTripPreservesRefreshIssuedAt(t *testing.T) {
 	}
 }
 
-// R97 regression (Session): when the combined-cookie payload is too
-// large (>10 chunks), saveCombined must fall back to the legacy
-// per-token chunk format (which supports ~100KB) instead of returning
-// an error and dropping the session. Previously a large (incompressible)
-// refresh token made Save error and forced the user to re-authenticate.
+// A payload over 10 combined chunks falls back to the per-token format.
 func TestSaveCombined_OverflowFallsBackToLegacy(t *testing.T) {
 	sm := createTestSessionManager(t)
 
-	// A ~17KB random JWT payload → ~23KB token: under SetRefreshToken's 50KB
-	// cap (so it is stored) and under the JWT read guard (payload ≤ 40KB,
-	// sig ≤ 2KB, so legacy can read it back), but incompressible so the
-	// combined payload (14KB limit) overflows maxCombinedChunks. Old code
-	// errored here and dropped the session; new code falls back to legacy.
+	// Under SetRefreshToken's 50KB cap and the JWT read limits, but too incompressible for
+	// combined storage (14KB).
 	payload := make([]byte, 17*1024)
 	if _, err := rand.Read(payload); err != nil {
 		t.Fatalf("rand: %v", err)
 	}
 	bigToken := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." +
 		base64.RawURLEncoding.EncodeToString(payload) + "." +
-		base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123")) // 26-char sig (>=10 required)
+		base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123")) // 26-char signature, at least 10 required
 	if len(bigToken) > 50*1024 {
 		t.Fatalf("precondition: token must be under the 50KB SetRefreshToken cap, got %d", len(bigToken))
 	}
@@ -80,7 +70,7 @@ func TestSaveCombined_OverflowFallsBackToLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
-	s.useCombinedStorage = true // force the combined path
+	s.useCombinedStorage = true // combined path
 	s.SetRefreshToken(bigToken)
 	if s.GetRefreshToken() != bigToken {
 		t.Fatalf("precondition: SetRefreshToken must have stored the large token")
@@ -95,11 +85,8 @@ func TestSaveCombined_OverflowFallsBackToLegacy(t *testing.T) {
 	}
 }
 
-// R97 regression (Discovery): name-based discovery endpoints (localhost,
-// cloud metadata hostnames, internal hostnames) must be SSRF-guarded just
-// like IP-literal endpoints. Previously validateDiscoveredEndpoint only
-// checked net.ParseIP-literal hosts, so a discovery doc returning e.g.
-// metadata.google.internal or localhost bypassed the SSRF defense.
+// Name-based discovery endpoints (localhost, metadata and internal hostnames) are SSRF-guarded
+// like IP literals.
 func TestValidateDiscoveredEndpoint_RejectsDangerousHostnames(t *testing.T) {
 	oidc := &TraefikOidc{}
 
@@ -113,7 +100,7 @@ func TestValidateDiscoveredEndpoint_RejectsDangerousHostnames(t *testing.T) {
 		}
 	}
 
-	// A normal public hostname must still be accepted.
+	// A public hostname passes.
 	if err := oidc.validateDiscoveredEndpoint("https://login.example.com/oauth2/token", false); err != nil {
 		t.Fatalf("expected public hostname to be accepted, got %v", err)
 	}

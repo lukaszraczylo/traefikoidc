@@ -2,10 +2,7 @@ package traefikoidc
 
 import "testing"
 
-// TestIsLoopbackRegistrationEndpoint_HostBoundary checks the HTTP-allowed
-// gate is host-bounded: http://localhost and http://127.0.0.1 pass, but
-// http://localhost.evil.com (a remote host with an unfortunate name) must
-// not be mistaken for loopback.
+// The plain-HTTP exception is for loopback hosts only, not localhost.evil.com.
 func TestIsLoopbackRegistrationEndpoint_HostBoundary(t *testing.T) {
 	cases := []struct {
 		in   string

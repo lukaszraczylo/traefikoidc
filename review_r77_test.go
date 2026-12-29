@@ -8,12 +8,7 @@ import (
 	"testing"
 )
 
-// TestServeHTTP_Bearer_AllowedUsersGate guards the bearer (M2M) path against
-// bypassing the allowedUsers / allowedUserDomains gate. Every cookie-path
-// entry point enforces isAllowedUser; the bearer path reaches
-// forwardAuthorized with no earlier check, so a valid bearer whose subject
-// is absent from the allowlist must be rejected with 403 rather than be
-// forwarded (which would make the restriction a no-op on the bearer path).
+// A bearer subject outside allowedUsers gets 403, as on the cookie path.
 func TestServeHTTP_Bearer_AllowedUsersGate(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -47,15 +42,7 @@ func TestServeHTTP_Bearer_AllowedUsersGate(t *testing.T) {
 	}
 }
 
-// TestSessionPool_ReturnToPool_ExactlyOnce is a regression for the check-
-// then-put TOCTOU in returnToPoolSafely. The old code read sd.inUse,
-// decided to return it, then wrote inUse=false and Put the session back —
-// so two concurrent returns (request path + a background goroutine) could
-// both decide to return the SAME SessionData, putting it into the pool
-// twice and double-decrementing activeSessions. The fix uses a single
-// atomic CompareAndSwap so exactly one caller claims and returns the
-// object. The observable contract: N concurrent returns of one in-use
-// session decrement activeSessions by exactly 1.
+// Concurrent returns of one session pool it once: activeSessions drops by exactly 1.
 func TestSessionPool_ReturnToPool_ExactlyOnce(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

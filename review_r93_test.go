@@ -7,12 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestR93CallbackRejectsUnverifiedEmail is a security regression: an email
-// used for email/domain authorization must be rejected when the IdP
-// explicitly marks it unverified (email_verified == false). Before the R93
-// fix the callback admitted the user purely on the matching email string,
-// so an attacker registering an unverified address inside an allowed
-// domain (or matching an allowed user) could pass the allowlist.
+// An email with email_verified=false must not pass email or domain authorization.
 func (s *AuthFlowBehaviourSuite) TestR93CallbackRejectsUnverifiedEmail() {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!",
@@ -25,7 +20,7 @@ func (s *AuthFlowBehaviourSuite) TestR93CallbackRejectsUnverifiedEmail() {
 	s.Require().NoError(err)
 	defer sessionManager.Shutdown()
 	s.tOidc.sessionManager = sessionManager
-	// Allow all users so the only blocking condition is email verification.
+	// Allow all users, so only verification can block.
 	s.tOidc.allowedUsers = nil
 	s.tOidc.allowedUserDomains = nil
 
@@ -43,7 +38,7 @@ func (s *AuthFlowBehaviourSuite) TestR93CallbackRejectsUnverifiedEmail() {
 	s.tOidc.tokenExchanger = mockExchanger
 	s.tOidc.tokenVerifier = &EnhancedMockTokenVerifier{Err: nil}
 
-	// Claims carry an email that the IdP explicitly reports as unverified.
+	// The IdP reports the email unverified.
 	s.tOidc.extractClaimsFunc = func(token string) (map[string]interface{}, error) {
 		return map[string]interface{}{
 			"sub":            "1234567890",
@@ -74,13 +69,11 @@ func (s *AuthFlowBehaviourSuite) TestR93CallbackRejectsUnverifiedEmail() {
 
 	s.tOidc.handleCallback(rw2, req2, "https://example.com/callback")
 
-	// Unverified email must be rejected with 403, not admitted.
+	// 403
 	s.Equal(http.StatusForbidden, rw2.Code, "callback must reject email_verified=false for email-based authorization")
 }
 
-// TestR93CallbackAdmitsVerifiedOrAbsentEmail guards the backward-compatible
-// side of the R93 gate: absence of email_verified (the historical norm)
-// and email_verified == true both still admit the user.
+// email_verified absent or true is admitted.
 func (s *AuthFlowBehaviourSuite) TestR93CallbackAdmitsVerifiedOrAbsentEmail() {
 	for _, tc := range []struct {
 		name          string
