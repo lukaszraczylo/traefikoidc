@@ -1546,3 +1546,52 @@ func TestCacheConsolidatedCoverage(t *testing.T) {
 
 	assert.True(t, true, "All scenarios covered in consolidated test")
 }
+
+func TestGenericCache_Operations(t *testing.T) {
+	logger := NewLogger("debug")
+	gc := NewGenericCache(time.Minute, logger)
+
+	// Test Set
+	gc.Set("key1", "value1")
+	gc.Set("key2", 42)
+
+	// Test Get
+	val, exists := gc.Get("key1")
+	if !exists {
+		t.Error("Expected key1 to exist")
+	}
+	if val != "value1" {
+		t.Errorf("Expected value1, got %v", val)
+	}
+
+	// Test Delete
+	gc.Delete("key1")
+	_, exists = gc.Get("key1")
+	if exists {
+		t.Error("Expected key1 to be deleted")
+	}
+
+	// Test Stop
+	gc.Stop()
+}
+
+func TestMetadataCache_DeleteAndClearRemoveEntries(t *testing.T) {
+	var wg sync.WaitGroup
+	mc := NewMetadataCache(&wg)
+	for name, remove := range map[string]func(string){
+		"delete": mc.Delete,
+		"clear":  func(string) { mc.Clear() },
+	} {
+		url := "https://" + name + ".example.com"
+		if err := mc.Set(url, &ProviderMetadata{Issuer: url}, time.Minute); err != nil {
+			t.Fatalf("%s: set: %v", name, err)
+		}
+		if got, ok := mc.Get(url); !ok || got.Issuer != url {
+			t.Fatalf("%s: expected stored metadata, got %v", name, got)
+		}
+		remove(url)
+		if _, ok := mc.Get(url); ok {
+			t.Errorf("%s: entry still present", name)
+		}
+	}
+}

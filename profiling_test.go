@@ -614,3 +614,67 @@ func TestProviderMetadataMemoryLeakDetection(t *testing.T) {
 func TestMemoryPoolLeakDetection(t *testing.T) {
 	t.Skip("Deprecated - memory pool profilers removed. Use internal/pool statistics instead")
 }
+
+func TestProfilingManager_RegisterUnregisterProfiler(t *testing.T) {
+	logger := NewLogger("info")
+	pm := NewProfilingManager(logger)
+
+	// Create a mock profiler using an existing type
+	mockProfiler := NewCacheMemoryProfiler(nil, logger)
+
+	// Register profiler
+	pm.RegisterProfiler("test-profiler", mockProfiler)
+
+	// Get registered profilers
+	profilers := pm.GetRegisteredProfilers()
+	found := false
+	for _, name := range profilers {
+		if name == "test-profiler" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Error("Expected to find registered profiler")
+	}
+
+	// Unregister profiler
+	pm.UnregisterProfiler("test-profiler")
+
+	// Verify it's gone
+	profilers = pm.GetRegisteredProfilers()
+	for _, name := range profilers {
+		if name == "test-profiler" {
+			t.Error("Expected profiler to be unregistered")
+		}
+	}
+}
+
+func TestMemoryTestOrchestrator_LeakDetectionDisabled(t *testing.T) {
+	logger := NewLogger("info")
+	config := LeakDetectionConfig{
+		EnableLeakDetection: false, // Disabled
+	}
+
+	mto := NewMemoryTestOrchestrator(config, logger)
+
+	// Should fail because detection is disabled
+	err := mto.StartLeakDetection()
+	if err == nil {
+		t.Error("Expected error when leak detection is disabled")
+	}
+}
+
+func TestProfilingManager_AnalyzeLeaks_NilSnapshots(t *testing.T) {
+	logger := NewLogger("info")
+	pm := NewProfilingManager(logger)
+
+	analysis := pm.AnalyzeLeaks(nil, nil)
+	if analysis == nil {
+		t.Fatal("Expected analysis even with nil snapshots")
+	}
+
+	if analysis.HasLeak {
+		t.Error("Should not report leak with nil snapshots")
+	}
+}

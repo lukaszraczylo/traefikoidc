@@ -64,6 +64,9 @@ func TestIssue149_TemplateSecurityBoundary(t *testing.T) {
 		{"simple range over claims", `{{range .Claims.groups}}{{.}} {{end}}`, false},
 		{"default over claim", `{{default "none" .Claims.email}}`, false},
 		{"access token", `{{.AccessToken}}`, false},
+		{"refresh token", `{{.RefreshToken}}`, false},
+		{"get over claim", `{{get .Claims "email"}}`, false},
+		{"get with leading space (issue #148)", `{{ get .Claims "email" }}`, false},
 		{"with over claim field", `{{with .Claims.email}}{{.}}{{end}}`, false},
 		{"id token IdToken spelling", `{{.IdToken}}`, false}, // documented spelling (C6)
 		{"id token IDToken spelling", `{{.IDToken}}`, false}, // actual data key (C6)

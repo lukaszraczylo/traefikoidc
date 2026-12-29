@@ -46,6 +46,25 @@ func TestIsOriginAllowed_HttpsWildcardRejectsHttpScheme(t *testing.T) {
 	}
 }
 
+func TestIsOriginAllowed_ExactAndCatchAll(t *testing.T) {
+	cases := []struct {
+		name    string
+		origin  string
+		allowed []string
+		want    bool
+	}{
+		{"exact match", "https://example.com", []string{"https://example.com"}, true},
+		{"catch-all", "https://any.domain.com", []string{"*"}, true},
+		{"no match", "https://other.com", []string{"https://example.com"}, false},
+		{"empty list", "https://example.com", nil, false},
+	}
+	for _, tc := range cases {
+		if got := isOriginAllowed(tc.origin, tc.allowed); got != tc.want {
+			t.Errorf("%s: isOriginAllowed(%q, %v) = %v, want %v", tc.name, tc.origin, tc.allowed, got, tc.want)
+		}
+	}
+}
+
 // TestApplySecurityHeaders_CorsWildcardEnsuresScheme asserts that the CORS
 // reflection path (which feeds isOriginAllowed) does not set
 // Access-Control-Allow-Origin for a scheme-mismatched origin.
