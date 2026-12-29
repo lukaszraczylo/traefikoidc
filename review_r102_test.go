@@ -9,13 +9,8 @@ import (
 	"time"
 )
 
-// TestServeHTTP_ExcludedURL_StripsIdentityHeaders regresses excluded-URL
-// (public path) bypass forwarding client-forged identity headers to the
-// backend. forwardAuthorized and the SSE/WebSocket bypass both strip the
-// owned identity headers so token-derived values are authoritative; the
-// excluded branch forwarded t.next.ServeHTTP without clearing them, so a
-// client could put X-Forwarded-User: admin on a public path (health,
-// metrics) and the backend would trust it (R102).
+// The excluded-URL bypass must strip owned identity headers, or a client can forge
+// X-Forwarded-User on a public path.
 func TestServeHTTP_ExcludedURL_StripsIdentityHeaders(t *testing.T) {
 	excluded := map[string]struct{}{"/health": {}}
 
@@ -72,17 +67,12 @@ func (r *recordingCache) Cleanup()                 {}
 func (r *recordingCache) Close()                   {}
 func (r *recordingCache) GetStats() map[string]any { return nil }
 
-// TestRevokeToken_BlacklistDurationCoversTokenExp regresses RevokeToken
-// hardcoding a 24h blacklist TTL and ignoring the token's exp claim. A
-// revoked token stays cryptographically valid until exp, so with exp > 24h
-// away it became re-presentable (and re-cacheable) after 24h. The
-// blacklist TTL must extend to cover the token's full validity window.
+// The revocation blacklist TTL must cover the token's exp, not a fixed 24h.
 func TestRevokeToken_BlacklistDurationCoversTokenExp(t *testing.T) {
 	bl := &recordingCache{ttls: map[string]time.Duration{}}
 	oidc := &TraefikOidc{tokenBlacklist: bl, tokenCache: NewTokenCache(), logger: NewLogger("debug")}
 
-	// Long-lived token: exp 72h away. Blacklist must outlast 24h for both
-	// the signed content and its jti.
+	// exp 72h away: both the signed content and jti entries must outlast 24h.
 	now := time.Now()
 	longToken := makeJWTForTest(map[string]any{"exp": float64(now.Add(72 * time.Hour).Unix()), "jti": "jt-long"})
 	oidc.RevokeToken(longToken)
@@ -93,7 +83,7 @@ func TestRevokeToken_BlacklistDurationCoversTokenExp(t *testing.T) {
 		t.Fatalf("blacklist TTL for jti of exp=72h token = %v, want > 24h", d)
 	}
 
-	// Token already expiring soon: 24h floor still covers it.
+	// The 24h floor covers a short-lived token.
 	shortToken := makeJWTForTest(map[string]any{"exp": float64(now.Add(6 * time.Hour).Unix())})
 	oidc.RevokeToken(shortToken)
 	if d := bl.ttls[signedContentKey(shortToken)]; d < 24*time.Hour {
@@ -101,11 +91,7 @@ func TestRevokeToken_BlacklistDurationCoversTokenExp(t *testing.T) {
 	}
 }
 
-// TestClaimScalarString regresses user-identifier extraction doing a strict
-// .(string) assertion so a numeric identifier claim (e.g. a numeric sub
-// from a non-conformant IdP) was silently dropped -> spurious 500/401 for
-// an otherwise valid principal. Scalar numbers are now coerced to their
-// decimal string form; non-scalars stay invalid.
+// Numeric identifier claims are stringified; non-scalars are invalid.
 func TestClaimScalarString(t *testing.T) {
 	cases := []struct {
 		name string
@@ -133,9 +119,7 @@ func TestClaimScalarString(t *testing.T) {
 	}
 }
 
-// TestResolveBearerIdentifier_NumericClaim regresses the bearer path
-// rejecting a numeric identifier claim with 'not a string' -> 401 for a
-// valid principal. A numeric sub is now stringified and accepted.
+// The bearer path accepts a numeric identifier claim.
 func TestResolveBearerIdentifier_NumericClaim(t *testing.T) {
 	oidc := &TraefikOidc{logger: NewLogger("debug")}
 	var _ = oidc

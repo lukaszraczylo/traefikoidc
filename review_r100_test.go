@@ -10,13 +10,8 @@ import (
 	"time"
 )
 
-// TestApplyBypassUserHeaders_ClearsForgedIdentityHeaders regresses the SSE/
-// WebSocket bypass path (applyBypassUserHeaders) letting client-forged
-// identity headers through to the backend. Unlike forwardAuthorized, the
-// bypass path previously set only X-Forwarded-User / X-Auth-Request-User
-// without clearing the other owned identity headers first, so a request
-// carrying e.g. "X-User-Groups: admin" reached the backend unmodified —
-// a spoofable trust boundary for backends that authorize on those headers.
+// The SSE/WebSocket bypass must clear all owned identity headers, or a client-forged
+// X-User-Groups: admin reaches the backend.
 func TestApplyBypassUserHeaders_ClearsForgedIdentityHeaders(t *testing.T) {
 	sm := createTestSessionManager(t)
 
@@ -41,7 +36,6 @@ func TestApplyBypassUserHeaders_ClearsForgedIdentityHeaders(t *testing.T) {
 		req.AddCookie(c)
 	}
 
-	// Client forges identity headers that this path does not compute.
 	req.Header.Set("X-User-Groups", "admin")
 	req.Header.Set("X-User-Roles", "superuser")
 	req.Header.Set("X-Auth-Request-Redirect", "/evil")
@@ -58,8 +52,7 @@ func TestApplyBypassUserHeaders_ClearsForgedIdentityHeaders(t *testing.T) {
 		t.Fatalf("applyBypassUserHeaders returned false; bypass should be honored")
 	}
 
-	// The authoritative value wins; every other owned identity header must be
-	// cleared so no forged value reaches the backend.
+	// The session value wins and every other owned header is cleared.
 	if v := req.Header.Get("X-Forwarded-User"); v != "user@company.com" {
 		t.Fatalf("X-Forwarded-User = %q, want authoritative %q", v, "user@company.com")
 	}
@@ -75,12 +68,7 @@ func TestApplyBypassUserHeaders_ClearsForgedIdentityHeaders(t *testing.T) {
 	}
 }
 
-// TestApplyBypassUserHeaders_UnsafeIdentifierClearsForgedValue regresses the
-// sanitize-failure early return in applyBypassUserHeaders previously
-// leaving an inbound forged X-Forwarded-User / X-Auth-Request-User
-// intact (it returned without touching headers). Clear-before-sanitize now
-// guarantees forged values are gone even when the authoritative one is
-// dropped as unsafe.
+// Forged identity headers are cleared even when the real identifier is dropped as unsafe.
 func TestApplyBypassUserHeaders_UnsafeIdentifierClearsForgedValue(t *testing.T) {
 	sm := createTestSessionManager(t)
 
@@ -123,12 +111,8 @@ func TestApplyBypassUserHeaders_UnsafeIdentifierClearsForgedValue(t *testing.T) 
 	}
 }
 
-// TestEmailIdentityPermitted_NumericUnverifiedRejected regresses that an
-// email explicitly marked unverified via a numeric email_verified claim
-// (0, as emitted by some IdPs) is rejected from an email/domain
-// allowlist. emailVerifiedTrue previously handled only bool/string, so a
-// numeric 0 was treated as "claim absent" and the unverified email was
-// permitted.
+// A numeric email_verified of 0 means unverified and must be rejected from an email or domain
+// allowlist.
 func TestEmailIdentityPermitted_NumericUnverifiedRejected(t *testing.T) {
 	for name, claims := range map[string]map[string]interface{}{
 		"numeric-zero":     {"email_verified": float64(0)},
@@ -153,18 +137,9 @@ func TestEmailIdentityPermitted_NumericUnverifiedRejected(t *testing.T) {
 	}
 }
 
-// TestForceJWKSRefresh_FailedFetchDoesNotSetCooldown regresses that a
-// failed live JWKS refresh does not consume the FULL per-URL cooldown
-// window. Recording the cooldown before the fetch meant a transient
-// 5xx/network blip (during a key rotation) routed every new-kid request
-// to the stale cached keyset for the next jwksForceRefreshCooldown,
-// producing "no matching public key" 401s with no upstream retry.
-//
-// FIX-30 (R30) intentionally records a short jwksFailureCooldown after a
-// failure instead of none at all, so a burst of unknown-kid requests
-// during an IdP outage does not each hit the JWKS endpoint. This test now
-// pins the bound that matters: a retry becomes due well before the full
-// success cooldown would have elapsed, not that no cooldown is recorded.
+// A failed JWKS refresh must not consume the full success cooldown, or new-kid tokens fail against
+// the stale keyset. A short jwksFailureCooldown applies instead, so a retry becomes due much
+// sooner.
 func TestForceJWKSRefresh_FailedFetchDoesNotSetCooldown(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)

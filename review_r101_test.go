@@ -8,13 +8,7 @@ import (
 	"time"
 )
 
-// TestBuildURLWithParams_PreservesEndpointQuery regresses buildURLWithParams
-// overwriting (RawQuery = params.Encode()) and thus dropping any query
-// string already present on a discovered endpoint URL. Some IdPs embed
-// client_id or template params in their authorization/end-session
-// endpoints; dropping them produced an invalid authorize/logout request.
-// Authoritative plugin params (client_id, redirect_uri, state, ...) still
-// take precedence over the preserved base query.
+// buildURLWithParams keeps the query already on an endpoint URL; the plugin's params win.
 func TestBuildURLWithParams_PreservesEndpointQuery(t *testing.T) {
 	oidc := &TraefikOidc{logger: NewLogger("debug")}
 
@@ -41,12 +35,8 @@ func TestBuildURLWithParams_PreservesEndpointQuery(t *testing.T) {
 	}
 }
 
-// TestSessionClear_ExpiresCookies regresses Clear() discarding its MaxAge=-1
-// expiry on the combined-storage path. Previously Clear cleared the values
-// but its subsequent Save() rebuilt options with a positive sessionMaxAge,
-// so the browser was left an EMPTY merged session cookie with a fresh
-// Max-Age that lingered for the full session lifetime after logout,
-// instead of an expired one.
+// Clear() on combined storage must expire the cookie (MaxAge -1), not leave an empty one with a
+// fresh Max-Age.
 func TestSessionClear_ExpiresCookies(t *testing.T) {
 	sm, err := NewSessionManager("test-encryption-key-32-characters-long", false, "", "", time.Hour, NewLogger("debug"))
 	if err != nil {
@@ -54,7 +44,6 @@ func TestSessionClear_ExpiresCookies(t *testing.T) {
 	}
 	defer sm.Shutdown()
 
-	// Write an authenticated session so Clear has a real cookie to expire.
 	req1 := httptest.NewRequest(http.MethodGet, "/protected", nil)
 	rw1 := httptest.NewRecorder()
 	sd1, err := sm.GetSession(req1)
@@ -68,7 +57,6 @@ func TestSessionClear_ExpiresCookies(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 
-	// Reload the session from the written cookies.
 	req2 := httptest.NewRequest(http.MethodGet, "/protected", nil)
 	for _, c := range rw1.Result().Cookies() {
 		req2.AddCookie(c)
@@ -81,8 +69,7 @@ func TestSessionClear_ExpiresCookies(t *testing.T) {
 		t.Fatal("expected session to reload as authenticated")
 	}
 
-	// Force the combined-storage path — the one where Clear historically
-	// re-issued a fresh positive Max-Age instead of expiring the cookie.
+	// Combined storage.
 	sd2.useCombinedStorage = true
 
 	rw2 := httptest.NewRecorder()
@@ -105,12 +92,7 @@ func TestSessionClear_ExpiresCookies(t *testing.T) {
 	t.Fatalf("combined chunk cookie %q not expired after Clear; Set-Cookie set: %v", combinedName, clearCookies)
 }
 
-// TestSendErrorResponse_NoStore regresses sendErrorResponse leaving auth
-// error responses cacheable. Every /login and /callback failure (401/403/
-// 429/503) goes through it; without Cache-Control a browser or shared
-// intermediary could serve a stale 401/403 body after a subsequent
-// successful authentication. Both the JSON and HTML branches must carry
-// no-store.
+// Auth error responses (JSON and HTML) carry Cache-Control: no-store.
 func TestSendErrorResponse_NoStore(t *testing.T) {
 	tests := []struct {
 		name   string

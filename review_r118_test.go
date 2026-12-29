@@ -9,12 +9,9 @@ import (
 	"time"
 )
 
-// --- R118 fix A: token-endpoint 5xx must be retryable -----------------
+// --- token-endpoint 5xx must be retryable ---
 
-// TestExchangeTokens_ReturnsHTTPErrorOn5xx regresses the dead retry branch:
-// exchangeTokens returned a plain fmt.Errorf for non-200, so the retry
-// executor's *HTTPError 5xx/429 classification (errors.As) never matched in
-// production and transient IdP 5xx on refresh was never retried.
+// exchangeTokens returns *HTTPError for non-200, so 5xx and 429 are classified as retryable.
 func TestExchangeTokens_ReturnsHTTPErrorOn5xx(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -50,7 +47,7 @@ func TestIsRetryableError_HTTPErrorStatus(t *testing.T) {
 		{503, true},
 		{429, true},
 		{400, false},
-		{0, false}, // unset status = message carrier only, not retryable
+		{0, false}, // status 0 carries a message only, not retryable
 	}
 	for _, c := range cases {
 		err := &HTTPError{StatusCode: c.status, Message: "m"}
@@ -60,14 +57,9 @@ func TestIsRetryableError_HTTPErrorStatus(t *testing.T) {
 	}
 }
 
-// --- R118 fix C: bypass role gate must fall back to access-token claims ---
+// --- bypass role gate falls back to access-token claims ---
 
-// TestApplyBypassUserHeaders_AccessTokenGroupFallback regresses R118: the
-// SSE/WebSocket bypass role gate read only the session's ID token, while the
-// main authorization path falls back to access-token claims when no ID token
-// is present. For opaque-ID-token providers (groups only in the access
-// token) a legitimate user was granted on normal requests but 403'd on
-// streaming, fail-closed but wrong.
+// Without an ID token the SSE/WebSocket role gate reads access-token claims, like the normal path.
 func TestApplyBypassUserHeaders_AccessTokenGroupFallback(t *testing.T) {
 	sm := createTestSessionManager(t)
 
@@ -81,7 +73,7 @@ func TestApplyBypassUserHeaders_AccessTokenGroupFallback(t *testing.T) {
 		t.Fatalf("SetAuthenticated: %v", err)
 	}
 	session.SetUserIdentifier("user@company.com")
-	// Groups live in the ACCESS token; no ID token is set.
+	// Groups are in the access token; no ID token.
 	session.SetAccessToken(tokenWithGroups(t, map[string]interface{}{"groups": []string{"team-a"}}))
 	if err := session.Save(base, baseRec); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -96,7 +88,7 @@ func TestApplyBypassUserHeaders_AccessTokenGroupFallback(t *testing.T) {
 		sessionManager:        sm,
 		logger:                NewLogger("debug"),
 		extractClaimsFunc:     extractClaims,
-		groupClaimName:        "groups", // default; set explicitly for direct construction
+		groupClaimName:        "groups",
 		allowedRolesAndGroups: map[string]struct{}{"team-a": {}},
 	})
 
@@ -106,7 +98,7 @@ func TestApplyBypassUserHeaders_AccessTokenGroupFallback(t *testing.T) {
 	}
 }
 
-// --- R118 fix D: Start/StopProfiling must not self-deadlock ------------
+// --- Start/StopProfiling must not self-deadlock ---
 
 func TestProfilingStartStop_NoSelfDeadlock(t *testing.T) {
 	pm := NewProfilingManager(NewLogger("error"))
@@ -136,13 +128,12 @@ func TestProfilingStartStop_NoSelfDeadlock(t *testing.T) {
 	}
 }
 
-// --- R118 fix E: AnalyzeLeaks must diff against baseline ---------------
+// --- AnalyzeLeaks diffs against the baseline ---
 
 func TestAnalyzeLeaks_GoroutineBaselineDiff(t *testing.T) {
 	pm := NewProfilingManager(NewLogger("error"))
 
-	// Inflate the live goroutine count deterministically so the diff is
-	// meaningful regardless of ambient (possibly very low) test count.
+	// Start goroutines so the difference is positive whatever the ambient count.
 	release := make(chan struct{})
 	defer close(release)
 	for i := 0; i < 30; i++ {
@@ -151,8 +142,7 @@ func TestAnalyzeLeaks_GoroutineBaselineDiff(t *testing.T) {
 		}()
 	}
 
-	// Baseline captured much earlier (count 0) vs a later snapshot taken
-	// while 30+ goroutines are alive -> a positive, meaningful increase.
+	// Baseline 0 goroutines, later snapshot with 30+.
 	baseline := &MemorySnapshot{Goroutines: 0}
 	current := &MemorySnapshot{}
 

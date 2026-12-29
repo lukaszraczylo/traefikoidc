@@ -8,11 +8,9 @@ import (
 	"time"
 )
 
-// --- R117 fix #4: allowOpaqueTokens without a client secret must be rejected ---
+// --- allowOpaqueTokens requires a client secret ---
 
-// buildValidSecretlessPrivateKeyJWTConfig returns a config that, absent the
-// opaque-token gate, would validate: private_key_jwt carries its own key so a
-// missing client secret is otherwise permitted.
+// buildValidPrivateKeyJWTConfig is valid without a client secret.
 func buildValidPrivateKeyJWTConfig() *Config {
 	return &Config{
 		ProviderURL:      "https://provider.example.com",
@@ -29,12 +27,8 @@ MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCwduphekeyz
 	}
 }
 
-// TestConfig_AllowOpaqueTokensRequiresSecret regresses R117: opaque tokens are
-// introspected via client_secret_basic (token_introspection.go SetBasicAuth),
-// so a config that enables allowOpaqueTokens without a client secret would
-// send empty Basic credentials and reject every opaque token. Previously the
-// gate covered only requireTokenIntrospection; allowOpaqueTokens alone was
-// accepted and silently broken.
+// Opaque tokens are introspected with client_secret_basic, so allowOpaqueTokens without a secret
+// is rejected.
 func TestConfig_AllowOpaqueTokensRequiresSecret(t *testing.T) {
 	cfg := buildValidPrivateKeyJWTConfig()
 	cfg.AllowOpaqueTokens = true
@@ -52,7 +46,7 @@ func TestConfig_AllowOpaqueTokensWithSecret_Valid(t *testing.T) {
 	}
 }
 
-// --- R117 fix #3: bearer auth-rejection responses must not be cached ---
+// --- bearer rejections must not be cached ---
 
 func TestWriteBearerError_CacheControlNoStore(t *testing.T) {
 	oidc := &TraefikOidc{logger: NewLogger("error")}
@@ -69,13 +63,12 @@ func TestWriteBearerError_CacheControlNoStore(t *testing.T) {
 	}
 }
 
-// --- R117 fix #2: bearerFailureTracker must bound its per-IP map ---
+// --- bearerFailureTracker bounds its per-IP map ---
 
 func TestBearerFailureTracker_PruneStaleEntries(t *testing.T) {
 	tr := newBearerFailureTracker(20, 60*time.Second, 60*time.Second)
 
-	// Seed more than the sweep threshold, all stale (penalty anyway expired
-	// well before window+penalty).
+	// More than the sweep threshold, all stale.
 	for i := 0; i < defaultBearerEntrySweepThreshold+100; i++ {
 		tr.entries[ipKey(i)] = &bearerFailureEntry{
 			firstFailureAt: time.Now().Add(-10 * time.Minute),
@@ -84,8 +77,6 @@ func TestBearerFailureTracker_PruneStaleEntries(t *testing.T) {
 		}
 	}
 
-	// A new failure on a fresh IP should trigger the sweep and drop the
-	// stale entries.
 	tr.recordFailure("fresh-ip")
 
 	tr.mu.Lock()
@@ -102,21 +93,20 @@ func ipKey(i int) string {
 	return "10.0." + strconv.Itoa(i/250) + "." + strconv.Itoa(i%250)
 }
 
-// --- R117 fix #5: BackgroundTask.Stop must not hang on a blocked task ---
+// --- BackgroundTask.Stop must not hang on a blocked task ---
 
 func TestBackgroundTask_StopReturnsForBlockedTask(t *testing.T) {
 	block := make(chan struct{})
-	defer close(block) // release the in-flight goroutine after the assertion
+	defer close(block) // release the goroutine after the assertion
 	entered := make(chan struct{})
 	bt := NewBackgroundTask("blocked-task", time.Hour, func() {
-		close(entered) // signal that taskFunc is now executing (can't observe stopChan)
+		close(entered)
 		<-block
 	}, NewLogger("error"))
 
 	bt.Start()
 
-	// Wait until taskFunc is genuinely in flight before stopping, so stopChan
-	// has no immediate effect (the task is mid-execution and can't see it).
+	// Stop while taskFunc is in flight, so it cannot see stopChan.
 	select {
 	case <-entered:
 	case <-time.After(3 * time.Second):
@@ -129,11 +119,9 @@ func TestBackgroundTask_StopReturnsForBlockedTask(t *testing.T) {
 		close(stopped)
 	}()
 
-	// Stop must return (after its bounded 5s timeout) rather than hanging
-	// on internalWG.Wait() while the task is blocked.
+	// Stop returns after its 5s timeout instead of hanging.
 	select {
 	case <-stopped:
-		// OK: Stop returned despite the still-running task.
 	case <-time.After(9 * time.Second):
 		t.Fatal("BackgroundTask.Stop hung on a blocked task (old behavior waited on internalWG forever)")
 	}

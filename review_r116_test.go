@@ -7,14 +7,8 @@ import (
 	"testing"
 )
 
-// TestRefreshToken_PersistsRotatedRefreshTokenOnGateFailure guards the R116
-// fix. Rotation IdPs (Zitadel, Authentik, Auth0, ...) consume the presented
-// refresh token on EVERY successful token exchange, regardless of which
-// downstream validation gate (missing ID token, verification failure, empty
-// access token) subsequently rejects the response. If the just-rotated
-// refresh token is not persisted when refreshToken returns false, the next
-// refresh presents the now-consumed token, hits invalid_grant, and forces a
-// full logout. The rotated token must be salvaged even on a failed gate.
+// Rotating IdPs consume the refresh token on every successful exchange, so the new one must be
+// persisted even when a later gate rejects the response, or the next refresh gets invalid_grant.
 func TestRefreshToken_PersistsRotatedRefreshTokenOnGateFailure(t *testing.T) {
 	tests := []struct {
 		name            string

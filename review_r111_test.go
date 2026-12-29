@@ -16,12 +16,7 @@ func (e *testNetError) Error() string   { return "test net error" }
 func (e *testNetError) Timeout() bool   { return e.timeout }
 func (e *testNetError) Temporary() bool { return e.timeout }
 
-// TestIsRetryableError_WrappedTransient regresses RetryExecutor's retry
-// classifier using direct type assertions on the top-level error instead of
-// errors.As. Transient errors surfaced as fmt.Errorf("...: %w", err) from
-// an upstream layer (net timeout, 5xx, 429) were misclassified as
-// permanent and never retried, failing on the first attempt. Wrapped
-// retryable errors must now be recognized and retried.
+// Wrapped retryable errors (net timeout, 5xx, 429) must be recognized with errors.As and retried.
 func TestIsRetryableError_WrappedTransient(t *testing.T) {
 	re := NewRetryExecutor(DefaultRetryConfig(), nil)
 	require := require.New(t)
@@ -45,13 +40,8 @@ func TestIsRetryableError_WrappedTransient(t *testing.T) {
 	}
 }
 
-// TestSessionAccessors_ConcurrentAccess regresses the 8 simple session
-// accessors (Get/SetCSRF, Get/SetNonce, Get/SetCodeVerifier,
-// Get/SetIncomingPath) that read/wrote mainSession.Values WITHOUT holding
-// sessionMutex while every other accessor (e.g. GetUserIdentifier,
-// SetUserIdentifier) does. When two requests share one pooled SessionData
-// (the documented pool-aliasing case), concurrent map read/write hits
-// mainSession.Values and races/crashes. Run with -race.
+// The simple session accessors must hold sessionMutex: pooled sessions can be shared. Run with
+// -race.
 func TestSessionAccessors_ConcurrentAccess(t *testing.T) {
 	sd := &SessionData{
 		mainSession: sessions.NewSession(nil, "main"),

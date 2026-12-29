@@ -9,12 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestBlacklist_NoIntrospectionKeyCollision_Redis guards the R114 blacklist /
-// introspection key collision. Both caches keyed an opaque token by its raw
-// value, and both previously used CacheTypeToken, so in Redis (shared
-// backend) mode they composed the SAME Redis key (KeyPrefix + "token:" + raw).
-// An introspection write could then clobber a same-token blacklist marker, so
-// a revoked opaque token could be re-accepted on another replica.
+// The blacklist and introspection caches must not compose the same Redis key, or an introspection
+// write clobbers a revocation marker.
 func TestBlacklist_NoIntrospectionKeyCollision_Redis(t *testing.T) {
 	t.Parallel()
 	mr, err := miniredis.Run()
@@ -27,17 +23,15 @@ func TestBlacklist_NoIntrospectionKeyCollision_Redis(t *testing.T) {
 	require.NoError(t, err)
 	defer backend.Close()
 
-	// Both caches share ONE Redis backend — mirrors production where every
-	// UniversalCache wraps the same redisBackend (createBackend ignores its arg).
 	blacklist := NewUniversalCacheWithBackend(UniversalCacheConfig{
-		Type:       CacheTypeBlacklist, // distinct "blacklist:" namespace (R128)
+		Type:       CacheTypeBlacklist,
 		MaxSize:    1000,
 		DefaultTTL: 24 * time.Hour,
 	}, backend)
 	defer blacklist.Close()
 
 	introsp := NewUniversalCacheWithBackend(UniversalCacheConfig{
-		Type:       CacheTypeIntrospection, // distinct "introspection:" namespace
+		Type:       CacheTypeIntrospection,
 		MaxSize:    1000,
 		DefaultTTL: 5 * time.Minute,
 	}, backend)
@@ -45,14 +39,13 @@ func TestBlacklist_NoIntrospectionKeyCollision_Redis(t *testing.T) {
 
 	raw := "opaque.signed.revoked-token"
 
-	// 1. Revoke the opaque token: blacklist marker lands at blacklist:<raw>.
+	// Revoke: marker at blacklist:<raw>.
 	require.NoError(t, blacklist.Set(raw, true, time.Hour))
 
-	// 2. Cache an introspection result for the SAME raw token.
-	//    Distinct namespaces — introspection:<raw> — marker stays intact.
+	// Cache introspection for the same token at introspection:<raw>.
 	require.NoError(t, introsp.Set(raw, &IntrospectionResponse{Active: true}, time.Minute))
 
-	// 3. The blacklist must STILL report the token as revoked.
+	// Still revoked.
 	v, ok := blacklist.Get(raw)
 	require.True(t, ok, "blacklist entry must exist for a revoked token")
 	revoked, isBool := v.(bool)

@@ -10,10 +10,7 @@ import (
 	"text/template"
 )
 
-// TestCheckForMemoryIssues_NoSpuriousLeakOnZeroHeap regresses the heap-growth
-// check dividing by a zero previous HeapAlloc, which produced +Inf growth
-// and a spurious "Potential memory leak" INFO alert on the first
-// measurement after a fresh start (R103).
+// A zero previous HeapAlloc must not yield infinite growth and a false leak alert.
 func TestCheckForMemoryIssues_NoSpuriousLeakOnZeroHeap(t *testing.T) {
 	var buf bytes.Buffer
 	mm := &TaskMemoryMonitor{logger: NewLogger("")}
@@ -28,13 +25,8 @@ func TestCheckForMemoryIssues_NoSpuriousLeakOnZeroHeap(t *testing.T) {
 	}
 }
 
-// TestHeaderTemplate_EmbeddedNoValuePreserved regresses the header-template
-// strip of "<no value>" doing a blanket strings.ReplaceAll over the whole
-// rendered output, which corrupted a legitimate claim value containing the
-// substring. The strip now matches "<no value>" only as a whole token, so
-// a value where it is embedded within a larger token survives verbatim;
-// genuine missing-key renders are still removed (existing
-// TestHeaderTemplate_MissingClaimNoNoValue keeps passing).
+// Only a whole-token "<no value>" is stripped from a rendered header, not one embedded in a claim
+// value.
 func TestHeaderTemplate_EmbeddedNoValuePreserved(t *testing.T) {
 	oidc := &TraefikOidc{
 		next:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),

@@ -5,12 +5,8 @@ import (
 	"time"
 )
 
-// TestRevokeToken_EvictsIntrospectionCache guards the R120 fix: RevokeToken
-// cleared tokenCache + blacklist but never the positive introspection cache,
-// so a revoked OPAQUE access token (which has no jti and is therefore not
-// covered by the JTI blacklist) kept passing via a cached "active"
-// introspection verdict after logout. Revocation must evict that verdict so
-// the next request re-introspects and sees active=false.
+// RevokeToken must evict the cached introspection result: an opaque token has no jti, so a cached
+// "active" verdict would keep it alive.
 func TestRevokeToken_EvictsIntrospectionCache(t *testing.T) {
 	introCache := NewCache()
 	introCache.Set("opaque-token", &IntrospectionResponse{Active: true}, time.Minute)
@@ -29,14 +25,8 @@ func TestRevokeToken_EvictsIntrospectionCache(t *testing.T) {
 	}
 }
 
-// TestShouldSkipGraceRefresh_UsesAccessTokenExpiry guards the R120 fix: the
-// proactive-refresh grace check was keyed off the ID token's expiry even
-// though the token forwarded downstream is the ACCESS token (and needsRefresh
-// is derived from the access token's expiry for verifiable-JWT access
-// tokens). With an access token inside the grace window but a longer-lived
-// ID token, the old code skipped the refresh and forwarded a stale access
-// token. The skip decision must be access-first (ID fallback only for
-// opaque access tokens).
+// The grace-window skip uses the access token's expiry, since that token is forwarded; the ID
+// token only for opaque access tokens.
 func TestShouldSkipGraceRefresh_UsesAccessTokenExpiry(t *testing.T) {
 	now := time.Now()
 	const grace = 60 * time.Second
@@ -45,17 +35,17 @@ func TestShouldSkipGraceRefresh_UsesAccessTokenExpiry(t *testing.T) {
 	accessFresh := makeJWTForTest(map[string]any{"exp": float64(now.Add(time.Hour).Unix())})
 	idFresh := makeJWTForTest(map[string]any{"exp": float64(now.Add(time.Hour).Unix())})
 
-	// Access within grace (needs refresh), ID still fresh: must NOT skip.
+	// Access token within grace: no skip.
 	if skipRefreshForTokens(accessWithinGrace, idFresh, grace) {
 		t.Fatal("access token inside the grace window must trigger refresh even when the ID token is fresh")
 	}
 
-	// Access far outside grace: should skip.
+	// Far outside grace: skip.
 	if !skipRefreshForTokens(accessFresh, idFresh, grace) {
 		t.Fatal("access token outside the grace window should skip the refresh")
 	}
 
-	// Opaque access token: fall back to the ID token (safe direction).
+	// Opaque access token falls back to the ID token.
 	if !skipRefreshForTokens("opaque-access-token", idFresh, grace) {
 		t.Fatal("opaque access token should fall back to the fresh ID token and skip")
 	}
