@@ -7,24 +7,8 @@ import (
 	"time"
 )
 
-// TestRefreshCoordinatorShutdownReleasesWaiterOnInflight verifies that
-// Shutdown does not hang forever while a refresh operation is in flight, and
-// that the caller waiting on an operation Shutdown gives up on gets an error
-// rather than blocking forever.
-//
-// This test originally pinned the "Shutdown blocks until the in-flight
-// refresh finishes naturally" contract, fixed for a goroutine-tracking bug
-// where in-flight refresh goroutines were not tracked at all and Shutdown
-// returned immediately with no wait and no error to the waiter. FIX-36 then
-// replaced that with "Shutdown cancels immediately, waiter always gets an
-// error". DECIDED follow-up: canceling immediately discarded a refresh the
-// IdP had already completed, losing its (possibly one-time-use, rotated)
-// tokens. Shutdown now waits up to shutdownRefreshDrainTimeout for an
-// in-flight refresh to finish naturally before giving up — this test's
-// refreshFunc never releases on its own, so it still exercises the
-// "Shutdown eventually gives up and the waiter gets an error" path, just
-// bounded by the drain cap instead of returning immediately. See
-// refresh_coordinator.go's Shutdown and executeRefreshAsync comments.
+// With a refreshFunc that never returns, Shutdown gives up after shutdownRefreshDrainTimeout and
+// the waiter gets an error. A refresh that finishes within it keeps its (possibly rotated) tokens.
 func TestRefreshCoordinatorShutdownReleasesWaiterOnInflight(t *testing.T) {
 	logger := GetSingletonNoOpLogger()
 	cfg := DefaultRefreshCoordinatorConfig()
@@ -64,8 +48,7 @@ func TestRefreshCoordinatorShutdownReleasesWaiterOnInflight(t *testing.T) {
 		t.Fatalf("Shutdown returned after %v, want at least the %v drain cap since the refresh never completed on its own", elapsed, shutdownRefreshDrainTimeout)
 	}
 
-	// R63/R154 wg tracking: Shutdown's wg.Wait must not return before the
-	// tracked executeRefreshAsync goroutine has recorded the aborted outcome.
+	// Shutdown's wg.Wait must not return before executeRefreshAsync records the aborted outcome.
 	if got := atomic.LoadInt32(&rc.circuitBreaker.failures); got != 1 {
 		t.Fatalf("Shutdown returned before the tracked refresh goroutine finished: circuit-breaker failures=%d, want 1", got)
 	}

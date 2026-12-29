@@ -7,13 +7,8 @@ import (
 	"text/template"
 )
 
-// TestForwardAuthorized_BearerStripPreservesTemplatedAuthorization is a
-// regression test for the order in forwardAuthorized between the bearer
-// Authorization strip and header-template application. Previously the strip
-// (when source==sourceBearer && StripAuthorizationHeader, the default) ran
-// AFTER template application, deleting an operator-supplied Authorization
-// template (e.g. "Authorization: Bearer {{.AccessToken}}") and defeating
-// its purpose. The strip must run first so an explicit template survives.
+// The bearer Authorization strip runs before header templates, so an operator's Authorization
+// template survives.
 func TestForwardAuthorized_BearerStripPreservesTemplatedAuthorization(t *testing.T) {
 	var forwarded *http.Request
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,16 +36,13 @@ func TestForwardAuthorized_BearerStripPreservesTemplatedAuthorization(t *testing
 	})
 
 	d := forwarded.Header.Get("Authorization")
-	// The operator's templated value must survive, replacing the raw inbound
-	// token that would otherwise leak into downstream logs.
+	// The templated value replaces the raw inbound token.
 	if d != "Bearer access-token-x" {
 		t.Fatalf("Authorization = %q, want %q", d, "Bearer access-token-x")
 	}
 }
 
-// TestForwardAuthorized_BearerStripDefault is the regression-guard for the
-// default config (strip on, no Authorization template): the raw inbound
-// bearer header must still be removed before forwarding.
+// Default: the raw inbound bearer header is removed.
 func TestForwardAuthorized_BearerStripDefault(t *testing.T) {
 	var forwarded *http.Request
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -7,18 +7,11 @@ import (
 	"time"
 )
 
-// TestSession_TimeoutNoDoublePool regresses a double return of the same
-// SessionData to the session pool on the session-timeout path: GetSession
-// called sessionData.Clear(r,nil) (whose defer returnToPoolSafely pooled
-// the object) and then handleError pooled it AGAIN. The identical pointer
-// therefore entered the pool twice, so two concurrent GetSession calls
-// could hand out one shared object (data race / cross-request session
-// bleed), and activeSessions was double-decremented (could go negative).
+// On session timeout the SessionData returns to the pool once, never twice.
 func TestSession_TimeoutNoDoublePool(t *testing.T) {
 	sm := createTestSessionManager(t)
 
-	// Build an authenticated session whose creation time exceeds the max
-	// age (default 24h) and persist it so a later load sees it expired.
+	// Persist a session older than the 24h max age.
 	req0 := httptest.NewRequest("GET", "/", nil)
 	s, err := sm.GetSession(req0)
 	if err != nil {

@@ -8,13 +8,8 @@ import (
 	"testing"
 )
 
-// TestRefresh_SaveFailureClearsRotatedTokens regresses the refresh path
-// leaving a half-rotated session when the post-refresh Save fails: the
-// IdP had already consumed the old refresh token (rotation), but the old
-// code only flipped authenticated to false and kept the new rotated
-// tokens in memory — so the in-memory session carried a fresh refresh
-// token while flagged unauthenticated. The Save-failure branch must clear
-// the rotated tokens (mirroring the SetAuthenticated-error branch).
+// When the post-refresh Save fails, the rotated tokens are cleared from memory, not only
+// authenticated=false.
 func TestRefresh_SaveFailureClearsRotatedTokens(t *testing.T) {
 	sessionManager, err := NewSessionManager(
 		"test-encryption-key-32-bytes-long!!", false, "", "", 0, NewLogger("error"))
@@ -51,8 +46,7 @@ func TestRefresh_SaveFailureClearsRotatedTokens(t *testing.T) {
 
 	session.SetRefreshToken("initial-refresh-token")
 
-	// Bloat the session with incompressible data so the combined-cookie
-	// Save overflows maxCombinedChunks (10) and fails deterministically.
+	// Incompressible data overflows maxCombinedChunks (10), so Save fails.
 	bloat := make([]byte, 4000)
 	_, _ = rand.Read(bloat)
 	for i := 0; i < 25; i++ {
@@ -67,7 +61,7 @@ func TestRefresh_SaveFailureClearsRotatedTokens(t *testing.T) {
 	if session.GetAuthenticated() {
 		t.Error("session must not be authenticated after a failed refresh Save")
 	}
-	// Rotated tokens must not linger in memory (half-rotated state).
+	// Rotated tokens must not linger.
 	if got := session.GetRefreshToken(); got != "" {
 		t.Errorf("refresh token not cleared after failed Save, got %q", got)
 	}

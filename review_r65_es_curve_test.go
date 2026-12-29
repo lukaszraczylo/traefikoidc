@@ -9,12 +9,8 @@ import (
 	"testing"
 )
 
-// TestClientAssertionESAlgCurveMatch ensures the client-assertion signer
-// validates that an ES* key is on the NIST curve the algorithm requires
-// (ES256→P-256, ES384→P-384, ES512→P-521). Previously any EC key passed
-// construction regardless of curve, so a wrong-curve key built successfully
-// yet always produced a signature the IdP rejected (deterministic
-// client-authentication failure).
+// An ES* key must be on the curve its algorithm requires (P-256, P-384, P-521), or the signer
+// fails at construction.
 func TestClientAssertionESAlgCurveMatch(t *testing.T) {
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

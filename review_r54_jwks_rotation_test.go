@@ -14,21 +14,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestJWKSRotationPickedUpOnKidMiss reproduces the key-rotation availability
-// bug: after the IdP rotates signing keys and issues a NEW kid, GetPublicKey
-// must pick the new key up promptly (bounded live refresh) instead of
-// returning "no matching public key found for kid" for up to the 1h cache
-// TTL because the stale cached keyset is reused.
+// After key rotation, an unknown kid triggers a bounded live refresh instead of serving the stale
+// keyset for up to 1h.
 func TestJWKSRotationPickedUpOnKidMiss(t *testing.T) {
 	require := require.New(t)
 
-	// Two RSA key pairs: keyA is the "pre-rotation" key, keyB the rotated one.
+	// keyA is the pre-rotation key, keyB the rotated one.
 	keyA, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(err)
 	keyB, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(err)
 
-	// The server serves kidA until the atomic flag is set, then kidB.
+	// Serves kidA until the flag is set, then kidB.
 	var rotated int32
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -44,36 +41,30 @@ func TestJWKSRotationPickedUpOnKidMiss(t *testing.T) {
 
 	cache := NewJWKCache()
 
-	// Seed the raw cache with the pre-rotation keyset (as happens on a cold
-	// start), WITHOUT taking the kid-miss force path.
+	// Seed the cache with the old keyset, without the kid-miss force path.
 	_, err = cache.GetJWKS(context.Background(), srv.URL, http.DefaultClient)
 	require.NoError(err)
 
-	// Pre-rotation token for kidA resolves fine.
+	// The old kid resolves.
 	_, err = cache.GetPublicKey(context.Background(), srv.URL, "kidA", http.DefaultClient)
 	require.NoError(err, "pre-rotation kid should resolve")
 
-	// Simulate a long-lived process: the key rotation happens well after the
-	// process start (and thus well after any earlier live fetch), so the
-	// force-refresh cooldown has long expired.
+	// Expire the force-refresh cooldown: rotation happens long after start.
 	cache.forceMu.Lock()
 	cache.lastForceRefresh[srv.URL] = time.Time{}
 	cache.forceMu.Unlock()
 
-	// Provider rotates keys; now issues a token with the NEW kid.
 	atomic.StoreInt32(&rotated, 1)
 
-	// The new kid must be resolved now (bounded live refresh on kid-miss),
-	// not after the 1-hour cache TTL.
+	// The new kid resolves now, not after the TTL.
 	pub, err := cache.GetPublicKey(context.Background(), srv.URL, "kidB", http.DefaultClient)
 	require.NoError(err, "post-rotation new kid must be picked up promptly")
 	require.NotNil(pub)
 	require.Equal(&keyB.PublicKey, pub, "resolved key must be the rotated key")
 }
 
-// TestJWKSRotationBoundRefetch verifies the cooldown bounds repeated live
-// fetches when an attacker presents bogus unknown kids, while a real rotation
-// still succeeds on the first new-kid request.
+// The cooldown bounds live fetches for bogus kids, and a real rotation succeeds on the first
+// request.
 func TestJWKSRotationBoundRefetch(t *testing.T) {
 	require := require.New(t)
 
@@ -92,20 +83,16 @@ func TestJWKSRotationBoundRefetch(t *testing.T) {
 
 	cache := NewJWKCache()
 
-	// First kid-miss forces exactly one live fetch and returns "no key".
+	// The first kid miss forces one live fetch.
 	_, err = cache.GetPublicKey(context.Background(), srv.URL, "bogus1", http.DefaultClient)
 	require.Error(err)
 
 	time.Sleep(100 * time.Millisecond)
-	// The first request did exactly one live fetch: the gated refresh
-	// performed a fresh fetch and, finding no kid, did NOT re-fetch
-	// (R124 refinement — an immediate second fetch is redundant).
+	// Exactly one fetch: no immediate second one.
 	require.Equal(int32(1), atomic.LoadInt32(&fetches), "first request must make exactly one live fetch")
 
-	// Within the cooldown window, a further bogus kid triggers the gated
-	// (cached) refresh plus ONE ungated live pick-up for the lagging-
-	// rotation case (R124), so amplification stays bounded per-request
-	// (2 total across both requests, not 1 per unknown key).
+	// Within the cooldown another bogus kid gets one ungated pick-up fetch (lagging rotation), 2
+	// in total.
 	_, err = cache.GetPublicKey(context.Background(), srv.URL, "bogus2", http.DefaultClient)
 	require.Error(err)
 

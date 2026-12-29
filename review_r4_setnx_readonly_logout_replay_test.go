@@ -1,18 +1,8 @@
 package traefikoidc
 
-// R4 cache review (medium), end-to-end companion to internal/cache/backends'
-// review_r4_setnx_command_error_test.go: once RedisBackend.SetNX reports a
-// definitive Redis command-error reply (-READONLY, -OOM, -MISCONF, ...) as a
-// plain error instead of backends.ErrSetNXAmbiguous,
-// checkAndMarkLogoutJTIProcessed must fall through to its
-// backchannelLogoutJTIMu-guarded Get+Set fallback (see that mutex's comment
-// in logout.go) instead of accepting the token outright — and that fallback
-// must still reject a replayed jti while every distributed write keeps
-// failing the same way, exactly as it did before FIX-17 introduced the
-// atomic path. Before the redis.go fix, both calls below returned nil
-// (accepted): the atomic branch treated the sustained -READONLY rejection
-// as "outcome unknown" and never even reached the fallback, so a captured
-// logout token could be replayed indefinitely while Redis rejects writes.
+// With Redis rejecting writes (-READONLY), SetNX returns a plain error, so
+// checkAndMarkLogoutJTIProcessed uses its mutex-guarded Get and Set fallback and still rejects a
+// replayed jti.
 
 import (
 	"bytes"
@@ -27,11 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// r4AlwaysReadonlyProxy relays a single TCP connection to a real miniredis
-// instance, but answers EVERY write command (SET, SETEX, PSETEX all contain
-// "SET") with a scripted -READONLY reply instead of forwarding it — modeling
-// a demoted Redis master that keeps rejecting writes for the whole test,
-// unlike a proxy that only trips once.
+// r4AlwaysReadonlyProxy answers every command containing "SET" with -READONLY.
 type r4AlwaysReadonlyProxy struct {
 	ln     net.Listener
 	target string
@@ -129,7 +115,7 @@ func TestR4_CheckAndMarkLogoutJTIProcessed_SustainedReadonlyRedis_RejectsReplay(
 		DefaultTTL:       sessionInvalidationTTL,
 		Logger:           NewLogger("error"),
 		SkipAutoCleanup:  true,
-		MonotonicMarkers: true, // matches the real session-invalidation cache config
+		MonotonicMarkers: true, // matches the session-invalidation cache config
 	}, redisBackend)
 	t.Cleanup(func() { _ = uc.Close() })
 

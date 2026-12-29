@@ -6,11 +6,7 @@ import (
 	"time"
 )
 
-// TestExtractGroupsRolesSingleString guards against reject-on-single-string for
-// groups/roles claims. Some providers emit these as a bare string rather than
-// a JSON array; the previous strict []interface{} branch returned an error,
-// which dropped the identity (no allowedRolesAndGroups) or yielded a hard 403
-// (allowedRolesAndGroups configured) for a valid user.
+// A groups or roles claim given as a single string is accepted.
 func TestExtractGroupsRolesSingleString(t *testing.T) {
 	oidc := &TraefikOidc{
 		groupClaimName: "groups",
@@ -33,11 +29,7 @@ func TestExtractGroupsRolesSingleString(t *testing.T) {
 	}
 }
 
-// TestUniversalCacheMemoryUpdateDoesNotOverEvict guards the memory-limit eviction
-// loop: updating an existing key whose NET growth fits the cap must not evict
-// live (older, still-valid) entries. The old loop tested the FULL new size
-// against currentMemory while the old size was still accounted, so a
-// net-fitting update evicted otherwise-fit live entries.
+// A memory update whose net growth fits the limit evicts nothing.
 func TestUniversalCacheMemoryUpdateDoesNotOverEvict(t *testing.T) {
 	cache := NewUniversalCache(UniversalCacheConfig{
 		Type:           CacheTypeMetadata,

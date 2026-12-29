@@ -7,11 +7,7 @@ import (
 	"testing"
 )
 
-// TestServeHTTP_EventStream_EnforcesUserAllowlist is a regression for the
-// SSE/WebSocket cutoff subjecting the streaming bypass to the user
-// allowlist (isAllowedUser), mirroring the roles gate. Before the fix an
-// authenticated user not in allowedUsers (or outside allowedUserDomains)
-// could reach the backend just by setting Accept: text/event-stream.
+// The streaming bypass enforces the user allowlist (isAllowedUser).
 func TestServeHTTP_EventStream_EnforcesUserAllowlist(t *testing.T) {
 	sessionManager := createTestSessionManager(t)
 
@@ -28,7 +24,7 @@ func TestServeHTTP_EventStream_EnforcesUserAllowlist(t *testing.T) {
 		})
 	}
 
-	// SSE request carrying an authenticated session for user@example.com.
+	// SSE request with a session for user@example.com.
 	buildReq := func(t *testing.T) *http.Request {
 		req := httptest.NewRequest(http.MethodGet, "/events", nil)
 		req.Header.Set("Accept", "text/event-stream")
@@ -86,10 +82,7 @@ func TestServeHTTP_EventStream_EnforcesUserAllowlist(t *testing.T) {
 	})
 }
 
-// TestConfig_ValidateRejectsNegativeSessionMaxAge is a regression for a
-// config-validation gap: a negative sessionMaxAge passed Validate(),
-// producing a negative cookie MaxAge and an always-expired session
-// (permanent lockout).
+// A negative sessionMaxAge is rejected: it would expire every session.
 func TestConfig_ValidateRejectsNegativeSessionMaxAge(t *testing.T) {
 	base := Config{
 		ProviderURL:          "https://provider.example.com",
@@ -115,9 +108,7 @@ func TestConfig_ValidateRejectsNegativeSessionMaxAge(t *testing.T) {
 	}
 }
 
-// TestGetSecurityHeadersApplier_AppliesCrossOriginAndPermissions is a
-// regression for config no-effect: PermissionsPolicy and the three
-// Cross-Origin-* fields were parsed and documented but never applied.
+// PermissionsPolicy and the Cross-Origin-* fields are applied.
 func TestGetSecurityHeadersApplier_AppliesCrossOriginAndPermissions(t *testing.T) {
 	c := &Config{SecurityHeaders: &SecurityHeadersConfig{
 		Enabled:                   true,

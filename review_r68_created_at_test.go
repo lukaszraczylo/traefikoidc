@@ -6,13 +6,7 @@ import (
 	"time"
 )
 
-// TestSession_RefreshDoesNotResetCreatedAt regresses the absolute
-// session-max-age being made sliding: SetAuthenticated(true) was called on
-// every token refresh and unconditionally reset created_at to now, so an
-// active (or captured-but-refreshable) session never reached the
-// configured maximum age. The creation anchor must be set only on the
-// unauthenticated->authenticated transition, not on refresh of an
-// already-authenticated session.
+// A refresh must not reset created_at, or the absolute session max age slides forever.
 func TestSession_RefreshDoesNotResetCreatedAt(t *testing.T) {
 	sessionManager := createTestSessionManager(t)
 	req := httptest.NewRequest("GET", "/", nil)
@@ -26,13 +20,11 @@ func TestSession_RefreshDoesNotResetCreatedAt(t *testing.T) {
 		t.Fatalf("initial login: %v", err)
 	}
 
-	// Simulate a session that is still within its maximum age but was
-	// created a while ago (e.g. 2h ago, well under the 24h default
-	// maximum). getAuthenticatedUnsafe still considers it valid.
+	// Created 2h ago, within the 24h maximum.
 	oldCreated := time.Now().Add(-2 * time.Hour).Unix()
 	session.mainSession.Values["created_at"] = oldCreated
 
-	// This is what the refresh path does on success.
+	// As the refresh path does.
 	if err := session.SetAuthenticated(true); err != nil {
 		t.Fatalf("refresh SetAuthenticated: %v", err)
 	}

@@ -6,13 +6,8 @@ import (
 	"time"
 )
 
-// TestLenientAudienceRequiresUnexpiredAccessToken verifies that on the
-// default (lenient) audience-validation path, an access token with a valid
-// signature but wrong audience is still required to be unexpired before it is
-// accepted as authenticated. Previously jwt.Verify short-circuits at the aud
-// check before the exp check, so an expired wrong-audience access token (with
-// no ID token to corroborate it) was accepted without expiry ever being
-// checked, and its claims were trusted for RBAC.
+// With lenient audience, a wrong-audience access token must still be unexpired: jwt.Verify stops
+// at aud before exp.
 func TestLenientAudienceRequiresUnexpiredAccessToken(t *testing.T) {
 	ts := NewTestSuite(t)
 	ts.Setup()
@@ -40,7 +35,7 @@ func TestLenientAudienceRequiresUnexpiredAccessToken(t *testing.T) {
 		session.SetAuthenticated(true)
 		session.SetAccessToken(accessToken)
 		session.SetIDToken("")
-		session.SetRefreshToken("") // no refresh: must force re-auth, not accept
+		session.SetRefreshToken("") // no refresh token, so re-auth
 
 		rs := (&requestState{}).captureSession(session)
 		authenticated, _, expired := ts.tOidc.validateStandardTokensRS(rs)

@@ -6,20 +6,14 @@ import (
 	"testing"
 )
 
-// TestApplyBypassUserHeaders_SanitizesIdentifier is a regression test for the
-// auth-bypass header path (applyBypassUserHeaders). The claim-derived user
-// identifier is injected into X-Forwarded-User / X-Auth-Request-User without
-// sanitization, unlike forwardAuthorized which uses sanitizeHeaderClaimValue.
-// An IdP-controlled identifier containing CRLF (or a delimiter) would
-// otherwise inject or confuse downstream header parsing. Now the bypass path
-// sanitizes the identifier and drops the header on failure.
+// The auth-bypass header path sanitizes the claim-derived identifier and drops the header on
+// failure.
 func TestApplyBypassUserHeaders_SanitizesIdentifier(t *testing.T) {
 	sm := createTestSessionManager(t)
 
 	base := httptest.NewRequest(http.MethodGet, "/protected", nil)
 	baseRec := httptest.NewRecorder()
 
-	// Build an authenticated session whose user identifier contains CRLF.
 	session, err := sm.GetSession(base)
 	if err != nil {
 		t.Fatalf("GetSession: %v", err)
@@ -54,8 +48,7 @@ func TestApplyBypassUserHeaders_SanitizesIdentifier(t *testing.T) {
 	}
 }
 
-// TestApplyBypassUserHeaders_KeepsCleanIdentifier ensures a normal identifier
-// still flows through, and is trimmed/sanitized.
+// A clean identifier passes, trimmed.
 func TestApplyBypassUserHeaders_KeepsCleanIdentifier(t *testing.T) {
 	sm := createTestSessionManager(t)
 

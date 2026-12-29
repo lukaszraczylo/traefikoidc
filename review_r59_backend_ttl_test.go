@@ -6,8 +6,7 @@ import (
 	"time"
 )
 
-// stubBackend implements backends.CacheBackend with a controllable TTL so the
-// UniversalCache.Get re-population path can be tested deterministically.
+// stubBackend has a controllable TTL.
 type stubBackend struct {
 	val    []byte
 	ttl    time.Duration
@@ -27,12 +26,7 @@ func (s *stubBackend) GetStats() map[string]interface{}                     { re
 func (s *stubBackend) Close() error                                         { return nil }
 func (s *stubBackend) Ping(ctx context.Context) error                       { return nil }
 
-// TestUniversalCacheBackendRepopulateKeepsRealTTL guards against Get() re-caching a
-// backend value under the federated DefaultTTL instead of the entry's real
-// remaining TTL. The old code re-populated the local LRU with DefaultTTL
-// (often 1h), so once the distributed backend became unreachable the local
-// fast-path served data whose authoritative TTL had already lapsed (e.g. a
-// 5-minute token served for up to an hour).
+// Get repopulates the local cache with the backend entry's remaining TTL, not DefaultTTL.
 func TestUniversalCacheBackendRepopulateKeepsRealTTL(t *testing.T) {
 	backend := &stubBackend{
 		val:    []byte("42"),

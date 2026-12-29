@@ -7,11 +7,7 @@ import (
 	"time"
 )
 
-// TestGoroutinePoolShutdownDrainsQueuedTasks verifies that a graceful Shutdown
-// runs every already-submitted task and lets Wait() return. Previously a
-// worker that randomly chose the closed shutdownChan over a ready task exited,
-// leaving buffered tasks silently dropped and their pendingTasks count never
-// decremented, so Wait() blocked forever.
+// Shutdown runs every submitted task, so Wait returns.
 func TestGoroutinePoolShutdownDrainsQueuedTasks(t *testing.T) {
 	const iterations = 15
 	for it := 0; it < iterations; it++ {
@@ -32,7 +28,7 @@ func TestGoroutinePoolShutdownDrainsQueuedTasks(t *testing.T) {
 			_ = pool.Shutdown(context.Background())
 			close(done)
 		}()
-		// Release the blocking task after shutdown is signaled.
+		// Release after shutdown is signaled.
 		go func() {
 			time.Sleep(5 * time.Millisecond)
 			close(gate)
@@ -48,7 +44,7 @@ func TestGoroutinePoolShutdownDrainsQueuedTasks(t *testing.T) {
 			t.Fatalf("iter %d: queued task %d was dropped on shutdown (want 1)", it, atomic.LoadInt32(&ran))
 		}
 
-		// Wait() must return now that every counted task completed.
+		// Every counted task completed.
 		waitCh := make(chan struct{})
 		go func() { pool.Wait(); close(waitCh) }()
 		select {

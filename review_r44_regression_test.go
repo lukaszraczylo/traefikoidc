@@ -7,15 +7,8 @@ import (
 	"github.com/gorilla/sessions"
 )
 
-// TestSessionDataRedirectCountConcurrency is a regression test for the redirect
-// counter data race. GetRedirectCount / IncrementRedirectCount /
-// ResetRedirectCount previously read and wrote sd.mainSession.Values without
-// acquiring sd.sessionMutex, while other session methods (SetAuthenticated,
-// SetIDToken, Save) write the same map under that lock. A SessionData can be
-// returned to the object pool (Clear -> returnToPoolSafely) and reused by
-// another goroutine while the original caller still mutates it, so concurrent
-// lock-free map writes could occur. Run under -race: this failed on the old
-// code (concurrent map writes), passes now.
+// The redirect counter methods hold sd.sessionMutex, since other methods write the same map. Run
+// with -race.
 func TestSessionDataRedirectCountConcurrency(t *testing.T) {
 	sd := &SessionData{
 		sessionMutex: sync.RWMutex{},

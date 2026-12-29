@@ -7,12 +7,7 @@ import (
 	"github.com/gorilla/sessions"
 )
 
-// TestProcessChunkedTokenDetectsTrailingTruncation guards against silently
-// trusting a truncated session token. The recombiner previously used
-// len(chunks) as the authoritative total, so losing the trailing chunk(s)
-// (browser cookie eviction, dropped Set-Cookie) reassembled the prefix with
-// no error. Now the write path stores token_total and the reader rejects a
-// count mismatch.
+// A chunked token whose trailing chunk is lost is rejected: token_total records the count.
 func TestProcessChunkedTokenDetectsTrailingTruncation(t *testing.T) {
 	cm := NewChunkManager(NewLogger(DefaultLogLevel))
 	config := TokenConfig{
@@ -23,7 +18,6 @@ func TestProcessChunkedTokenDetectsTrailingTruncation(t *testing.T) {
 		MaxChunkSize: maxCookieSize,
 	}
 
-	// 3 chunks were written (token_total=3), but only 2 remain (trailing lost).
 	chunks := map[int]*sessions.Session{
 		0: {Values: map[interface{}]interface{}{"token_chunk": "aaaa", "token_total": 3}},
 		1: {Values: map[interface{}]interface{}{"token_chunk": "bbbb", "token_total": 3}},
@@ -37,7 +31,7 @@ func TestProcessChunkedTokenDetectsTrailingTruncation(t *testing.T) {
 		t.Fatalf("expected chunk-count-mismatch error, got: %v", res.Error)
 	}
 
-	// Control: complete set still assembles (no truncation error).
+	// A complete set assembles.
 	full := map[int]*sessions.Session{
 		0: {Values: map[interface{}]interface{}{"token_chunk": "aaaa", "token_total": 2}},
 		1: {Values: map[interface{}]interface{}{"token_chunk": "bbbb", "token_total": 2}},

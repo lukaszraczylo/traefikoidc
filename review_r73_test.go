@@ -20,8 +20,6 @@ import (
 	"time"
 )
 
-// ---- jti replay protection (OIDC Back-Channel Logout 1.0 §2.5) ----
-
 type replayJWKCache struct{ jwks *JWKSet }
 
 func (r *replayJWKCache) GetJWKS(ctx context.Context, u string, c *http.Client) (*JWKSet, error) {
@@ -47,11 +45,7 @@ func (r *replayJWKCache) Clear()   {}
 func (r *replayJWKCache) Cleanup() {}
 func (r *replayJWKCache) Close()   {}
 
-// TestBackchannelLogout_RejectsReplayedJTI regresses the missing jti
-// replay protection in validateLogoutToken: per OIDC BCL §2.5 the same
-// logout token must be rejected on a second submission. Before the fix a
-// captured token could be re-applied within its iat window and force-logout
-// a session a user re-established after the genuine logout.
+// A logout token's jti is single-use (Back-Channel Logout 2.5).
 func TestBackchannelLogout_RejectsReplayedJTI(t *testing.T) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -110,19 +104,12 @@ func TestBackchannelLogout_RejectsReplayedJTI(t *testing.T) {
 	}
 }
 
-// ---- expired-token AJAX guard ----
-
-// TestServeHTTP_ExpiredAjaxReturns401 regresses the expired-token branch
-// sending an AJAX/sub-resource request down a 302 to the IdP. It must
-// answer 401 like the sibling branches so sub-resource loads to not
-// overwrite the in-flight session's CSRF/nonce.
+// An expired token on an AJAX request gets 401, not a 302 that would overwrite the CSRF and nonce.
 func TestServeHTTP_ExpiredAjaxReturns401(t *testing.T) {
 	oidc := newTestOIDC(t, func(o *TraefikOidc) {
 		o.logoutURLPath = "/logout"
 		o.audience = "test-client"
-		// Access-token verification reports "token has expired" and the
-		// session has no refresh or ID token -> isUserAuthenticatedRS sets
-		// expired=true, reaching the branch under test.
+		// Verification reports expiry and there is no refresh or ID token.
 		o.tokenVerifier = &EnhancedMockTokenVerifier{VerifyFunc: func(token string) error { return errors.New("token has expired") }}
 	})
 
@@ -150,11 +137,7 @@ func TestServeHTTP_ExpiredAjaxReturns401(t *testing.T) {
 	}
 }
 
-// ---- missing claim renders no '<no value>' ----
-
-// TestHeaderTemplate_MissingClaimNoNoValue regresses optional claims
-// rendering literal "<no value>" into a downstream header when the
-// provider does not emit them (e.g. email, given_name).
+// A missing optional claim renders nothing, not "<no value>".
 func TestHeaderTemplate_MissingClaimNoNoValue(t *testing.T) {
 	oidc := &TraefikOidc{
 		next:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),

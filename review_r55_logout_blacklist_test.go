@@ -8,15 +8,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Review regression: RP user logout must blacklist the session's tokens so a
-// token captured before logout (e.g. a bearer-mode access token) cannot be
-// reused until its natural expiry. Registers the OIDC end-session endpoint
-// so logout completes, then checks the token blacklist was populated.
+// RP logout blacklists the session's tokens, so a captured copy cannot be reused.
 func TestLogoutBlacklistsSessionTokens(t *testing.T) {
 	require := require.New(t)
 
 	tOidc := newTestOIDC(t, func(o *TraefikOidc) {
-		o.endSessionURL = ""          // no provider end-session -> local redirect path
+		o.endSessionURL = ""          // no end-session endpoint: local redirect
 		o.tokenBlacklist = NewCache() // generic cache used as the blacklist
 		o.httpClient = &http.Client{}
 		o.clientID = "test-client-id"
@@ -45,8 +42,7 @@ func TestLogoutBlacklistsSessionTokens(t *testing.T) {
 	tOidc.handleLogout(rr, req)
 	require.Equal(http.StatusFound, rr.Code, "logout should redirect")
 
-	// The access token (and the others) must now be blacklisted so a captured
-	// copy cannot be reused after logout.
+	// Every token is blacklisted.
 	for _, tok := range []string{ValidAccessToken, ValidIDToken, ValidRefreshToken} {
 		if !tOidc.isTokenBlacklisted(tok) {
 			t.Errorf("token %q must be blacklisted after logout", tok)
