@@ -10,7 +10,6 @@ import (
 	"time"
 )
 
-// mockCache implements Cache for testing
 type mockCache struct {
 	data map[string]cacheEntry
 	mu   sync.RWMutex
@@ -464,9 +463,7 @@ func TestFileStore_DirectoryCreation(t *testing.T) {
 	}
 }
 
-// TestFileStore_AtomicWrite guards the temp-file + rename implementation:
-// after a successful Save the committed file is a valid JSON document, no
-// ".tmp" scratch file is left behind, and the file mode is 0600.
+// After Save the file is valid JSON with mode 0600.
 func TestFileStore_AtomicWrite(t *testing.T) {
 	t.Parallel()
 
@@ -487,12 +484,12 @@ func TestFileStore_AtomicWrite(t *testing.T) {
 
 	filePath := store.GetFilePath(providerURL)
 
-	// No scratch file should remain.
+	// WriteFileAtomic uses a random temp name, so this ".tmp" check does not find
+	// a leftover temp file.
 	if _, err := os.Stat(filePath + ".tmp"); !os.IsNotExist(err) {
 		t.Errorf("expected no %q scratch file after Save, stat err=%v", filePath+".tmp", err)
 	}
 
-	// Committed file must be valid JSON.
 	raw, err := os.ReadFile(filePath)
 	if err != nil {
 		t.Fatalf("failed to read committed file: %v", err)
@@ -505,7 +502,6 @@ func TestFileStore_AtomicWrite(t *testing.T) {
 		t.Errorf("committed content mismatch: got %q/%q", parsed.ClientID, parsed.ClientSecret)
 	}
 
-	// Mode should be owner read/write.
 	info, err := os.Stat(filePath)
 	if err != nil {
 		t.Fatalf("failed to stat committed file: %v", err)
@@ -514,7 +510,6 @@ func TestFileStore_AtomicWrite(t *testing.T) {
 		t.Errorf("expected mode 0600, got %v", info.Mode().Perm())
 	}
 
-	// Overwriting an existing file must also be atomic and leave no residue.
 	if err := store.Save(ctx, providerURL, &ClientRegistrationResponse{ClientID: "updated"}); err != nil {
 		t.Fatalf("second Save failed: %v", err)
 	}

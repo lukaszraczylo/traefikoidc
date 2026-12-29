@@ -10,7 +10,6 @@ import (
 	"time"
 )
 
-// TestGetTransportPool_Singleton tests that GetTransportPool returns the same instance
 func TestGetTransportPool_Singleton(t *testing.T) {
 	pool1 := GetTransportPool()
 	pool2 := GetTransportPool()
@@ -24,11 +23,9 @@ func TestGetTransportPool_Singleton(t *testing.T) {
 	}
 }
 
-// TestDefaultTransportConfig tests the default transport configuration
 func TestDefaultTransportConfig(t *testing.T) {
 	config := DefaultTransportConfig()
 
-	// Verify security defaults
 	if config.MinTLSVersion != tls.VersionTLS12 {
 		t.Errorf("Default MinTLSVersion should be TLS 1.2, got %d", config.MinTLSVersion)
 	}
@@ -41,7 +38,6 @@ func TestDefaultTransportConfig(t *testing.T) {
 		t.Error("Default should force HTTP/2")
 	}
 
-	// Verify reasonable timeouts
 	if config.DialTimeout <= 0 {
 		t.Error("DialTimeout should be positive")
 	}
@@ -54,7 +50,6 @@ func TestDefaultTransportConfig(t *testing.T) {
 		t.Error("ResponseHeaderTimeout should be positive")
 	}
 
-	// Verify connection limits
 	if config.MaxIdleConns <= 0 {
 		t.Error("MaxIdleConns should be positive")
 	}
@@ -68,7 +63,6 @@ func TestDefaultTransportConfig(t *testing.T) {
 	}
 }
 
-// TestTransportPool_GetTransport tests transport creation and reuse
 func TestTransportPool_GetTransport(t *testing.T) {
 	pool := &TransportPool{
 		transports: make(map[string]*sharedTransport),
@@ -78,13 +72,11 @@ func TestTransportPool_GetTransport(t *testing.T) {
 
 	config := DefaultTransportConfig()
 
-	// First call should create new transport
 	transport1 := pool.GetTransport(config)
 	if transport1 == nil {
 		t.Error("GetTransport should not return nil")
 	}
 
-	// Second call with same config should return same transport
 	transport2 := pool.GetTransport(config)
 	if transport2 == nil {
 		t.Error("GetTransport should not return nil")
@@ -94,7 +86,6 @@ func TestTransportPool_GetTransport(t *testing.T) {
 		t.Error("GetTransport should return same transport for same config")
 	}
 
-	// Verify reference counting
 	pool.mu.RLock()
 	key := pool.configKey(config)
 	shared := pool.transports[key]
@@ -106,7 +97,6 @@ func TestTransportPool_GetTransport(t *testing.T) {
 	}
 }
 
-// TestTransportPool_GetTransport_DifferentConfigs tests transport creation with different configs
 func TestTransportPool_GetTransport_DifferentConfigs(t *testing.T) {
 	pool := &TransportPool{
 		transports: make(map[string]*sharedTransport),
@@ -126,7 +116,6 @@ func TestTransportPool_GetTransport_DifferentConfigs(t *testing.T) {
 	}
 }
 
-// TestTransportPool_GetTransport_ClientLimit tests client limit enforcement
 func TestTransportPool_GetTransport_ClientLimit(t *testing.T) {
 	pool := &TransportPool{
 		transports:  make(map[string]*sharedTransport),
@@ -137,15 +126,13 @@ func TestTransportPool_GetTransport_ClientLimit(t *testing.T) {
 
 	config := DefaultTransportConfig()
 
-	// Should return existing transport when limit reached
+	// At the limit with an empty pool, no transport can be reused.
 	transport := pool.GetTransport(config)
-	// Transport might be nil if no existing transports
 	if transport != nil && pool.clientCount > pool.maxClients {
 		t.Error("Should not exceed client limit")
 	}
 }
 
-// TestTransportPool_ReleaseTransport tests transport reference counting
 func TestTransportPool_ReleaseTransport(t *testing.T) {
 	pool := &TransportPool{
 		transports: make(map[string]*sharedTransport),
@@ -155,16 +142,13 @@ func TestTransportPool_ReleaseTransport(t *testing.T) {
 
 	config := DefaultTransportConfig()
 
-	// Get transport
 	transport := pool.GetTransport(config)
 	if transport == nil {
 		t.Error("GetTransport should not return nil")
 	}
 
-	// Release transport
 	pool.ReleaseTransport(transport)
 
-	// Verify reference count decreased
 	pool.mu.RLock()
 	key := pool.configKey(config)
 	shared := pool.transports[key]
@@ -176,7 +160,6 @@ func TestTransportPool_ReleaseTransport(t *testing.T) {
 	}
 }
 
-// TestTransportPool_ReleaseTransport_Nil tests releasing nil transport
 func TestTransportPool_ReleaseTransport_Nil(t *testing.T) {
 	pool := &TransportPool{
 		transports: make(map[string]*sharedTransport),
@@ -184,11 +167,9 @@ func TestTransportPool_ReleaseTransport_Nil(t *testing.T) {
 		maxClients: 5,
 	}
 
-	// Should not panic
 	pool.ReleaseTransport(nil)
 }
 
-// TestTransportPool_ReleaseTransport_Unknown tests releasing unknown transport
 func TestTransportPool_ReleaseTransport_Unknown(t *testing.T) {
 	pool := &TransportPool{
 		transports: make(map[string]*sharedTransport),
@@ -196,14 +177,11 @@ func TestTransportPool_ReleaseTransport_Unknown(t *testing.T) {
 		maxClients: 5,
 	}
 
-	// Create a transport not from the pool
 	transport := &http.Transport{}
 
-	// Should not panic
 	pool.ReleaseTransport(transport)
 }
 
-// TestTransportPool_createTransport tests transport creation with different configs
 func TestTransportPool_createTransport(t *testing.T) {
 	pool := &TransportPool{}
 
@@ -247,13 +225,11 @@ func TestTransportPool_createTransport(t *testing.T) {
 				return
 			}
 
-			// Verify TLS config
 			if transport.TLSClientConfig == nil {
 				t.Error("Transport should have TLS config")
 				return
 			}
 
-			// Verify minimum TLS version
 			expectedMinVersion := test.config.MinTLSVersion
 			if expectedMinVersion == 0 {
 				expectedMinVersion = tls.VersionTLS12 // Default
@@ -262,22 +238,18 @@ func TestTransportPool_createTransport(t *testing.T) {
 				t.Errorf("TLS MinVersion should be %d, got %d", expectedMinVersion, transport.TLSClientConfig.MinVersion)
 			}
 
-			// Verify max TLS version
 			if transport.TLSClientConfig.MaxVersion != tls.VersionTLS13 {
 				t.Errorf("TLS MaxVersion should be %d, got %d", tls.VersionTLS13, transport.TLSClientConfig.MaxVersion)
 			}
 
-			// Verify InsecureSkipVerify
 			if transport.TLSClientConfig.InsecureSkipVerify != test.config.InsecureSkipVerify {
 				t.Errorf("InsecureSkipVerify should be %v, got %v", test.config.InsecureSkipVerify, transport.TLSClientConfig.InsecureSkipVerify)
 			}
 
-			// Verify HTTP/2
 			if transport.ForceAttemptHTTP2 != test.config.ForceHTTP2 {
 				t.Errorf("ForceAttemptHTTP2 should be %v, got %v", test.config.ForceHTTP2, transport.ForceAttemptHTTP2)
 			}
 
-			// Verify timeouts
 			if test.config.TLSHandshakeTimeout > 0 && transport.TLSHandshakeTimeout != test.config.TLSHandshakeTimeout {
 				t.Errorf("TLSHandshakeTimeout should be %v, got %v", test.config.TLSHandshakeTimeout, transport.TLSHandshakeTimeout)
 			}
@@ -285,7 +257,6 @@ func TestTransportPool_createTransport(t *testing.T) {
 	}
 }
 
-// TestTransportPool_configKey tests configuration key generation
 func TestTransportPool_configKey(t *testing.T) {
 	pool := &TransportPool{}
 
@@ -299,7 +270,6 @@ func TestTransportPool_configKey(t *testing.T) {
 		t.Error("Same configs should generate same key")
 	}
 
-	// Different config
 	config3 := config1
 	config3.MaxConnsPerHost = 999
 	key3 := pool.configKey(config3)
@@ -309,7 +279,6 @@ func TestTransportPool_configKey(t *testing.T) {
 	}
 }
 
-// TestTransportPool_cleanupIdle tests idle transport cleanup
 func TestTransportPool_cleanupIdle(t *testing.T) {
 	pool := &TransportPool{
 		transports: make(map[string]*sharedTransport),
@@ -320,7 +289,6 @@ func TestTransportPool_cleanupIdle(t *testing.T) {
 	config := DefaultTransportConfig()
 	transport := pool.createTransport(config)
 
-	// Add transport to pool with old timestamp
 	shared := &sharedTransport{
 		transport: transport,
 		refCount:  0,
@@ -331,16 +299,13 @@ func TestTransportPool_cleanupIdle(t *testing.T) {
 	key := pool.configKey(config)
 	pool.transports[key] = shared
 
-	// Run cleanup
 	pool.cleanupIdle()
 
-	// Transport should be removed
 	if _, exists := pool.transports[key]; exists {
 		t.Error("Old idle transport should be cleaned up")
 	}
 }
 
-// TestTransportPool_cleanup tests full cleanup
 func TestTransportPool_cleanup(t *testing.T) {
 	pool := &TransportPool{
 		transports:  make(map[string]*sharedTransport),
@@ -352,7 +317,6 @@ func TestTransportPool_cleanup(t *testing.T) {
 	config := DefaultTransportConfig()
 	transport := pool.createTransport(config)
 
-	// Add transport to pool
 	shared := &sharedTransport{
 		transport: transport,
 		refCount:  1,
@@ -363,21 +327,17 @@ func TestTransportPool_cleanup(t *testing.T) {
 	key := pool.configKey(config)
 	pool.transports[key] = shared
 
-	// Run cleanup
 	pool.cleanup()
 
-	// All transports should be removed
 	if len(pool.transports) != 0 {
 		t.Error("All transports should be cleaned up")
 	}
 
-	// Client count should be reset
 	if pool.clientCount != 0 {
 		t.Error("Client count should be reset")
 	}
 }
 
-// TestTransportPool_Shutdown tests graceful shutdown
 func TestTransportPool_Shutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	pool := &TransportPool{
@@ -388,11 +348,9 @@ func TestTransportPool_Shutdown(t *testing.T) {
 		cancel:     cancel,
 	}
 
-	// Should not panic
 	pool.Shutdown()
 }
 
-// TestTransportPool_GetStats tests statistics
 func TestTransportPool_GetStats(t *testing.T) {
 	pool := &TransportPool{
 		transports:  make(map[string]*sharedTransport),
@@ -403,7 +361,6 @@ func TestTransportPool_GetStats(t *testing.T) {
 
 	config := DefaultTransportConfig()
 
-	// Add some transports
 	for i := 0; i < 3; i++ {
 		transport := pool.createTransport(config)
 		shared := &sharedTransport{
@@ -430,7 +387,6 @@ func TestTransportPool_GetStats(t *testing.T) {
 	}
 }
 
-// TestCreateHTTPClient tests HTTP client creation
 func TestCreateHTTPClient(t *testing.T) {
 	config := DefaultTransportConfig()
 	timeout := 30 * time.Second
@@ -454,11 +410,10 @@ func TestCreateHTTPClient(t *testing.T) {
 		t.Error("Client should have redirect policy")
 	}
 
-	// Test redirect policy
 	req := &http.Request{}
 	var via []*http.Request
 
-	// Should allow up to 9 redirects (10 total requests)
+	// 9 redirects pass, the 10th is refused.
 	for i := 0; i < 9; i++ {
 		via = append(via, &http.Request{})
 		err := client.CheckRedirect(req, via)
@@ -467,7 +422,6 @@ func TestCreateHTTPClient(t *testing.T) {
 		}
 	}
 
-	// Should reject 10th redirect (11th total request)
 	via = append(via, &http.Request{})
 	err := client.CheckRedirect(req, via)
 	if err != http.ErrUseLastResponse {
@@ -475,7 +429,6 @@ func TestCreateHTTPClient(t *testing.T) {
 	}
 }
 
-// TestCreateHTTPClient_Fallback tests fallback when pool is exhausted
 func TestCreateHTTPClient_Fallback(t *testing.T) {
 	// Exhaust the real singleton in place: Once.Do would overwrite a swapped-in pool.
 	resetGlobalTransportPoolForTest()
@@ -508,7 +461,6 @@ func TestCreateHTTPClient_Fallback(t *testing.T) {
 	}
 }
 
-// TestTransportPool_ConcurrentAccess tests concurrent access to transport pool
 func TestTransportPool_ConcurrentAccess(t *testing.T) {
 	pool := &TransportPool{
 		transports: make(map[string]*sharedTransport),
@@ -516,7 +468,6 @@ func TestTransportPool_ConcurrentAccess(t *testing.T) {
 		maxClients: 50, // High limit for concurrent test
 	}
 
-	// Use different configs to reduce contention on single transport
 	baseConfig := DefaultTransportConfig()
 	configs := make([]TransportConfig, 10)
 	for i := range configs {
@@ -538,7 +489,6 @@ func TestTransportPool_ConcurrentAccess(t *testing.T) {
 				if transport == nil {
 					continue
 				}
-				// Use transport briefly
 				time.Sleep(time.Millisecond)
 				pool.ReleaseTransport(transport)
 			}
@@ -547,14 +497,12 @@ func TestTransportPool_ConcurrentAccess(t *testing.T) {
 
 	wg.Wait()
 
-	// Should not panic and should have reasonable stats
 	stats := pool.GetStats()
 	if stats.TotalClients < 0 || stats.TotalClients > int32(numGoroutines) {
 		t.Errorf("Unexpected client count: %d", stats.TotalClients)
 	}
 }
 
-// Benchmark tests for performance verification
 func BenchmarkTransportPool_GetTransport(b *testing.B) {
 	pool := &TransportPool{
 		transports: make(map[string]*sharedTransport),

@@ -53,8 +53,7 @@ func TestRedisStore_NoExpiry_EffectivePermanent(t *testing.T) {
 		t.Fatal("expected credential to be written to cache")
 	}
 
-	// Effective permanence: well beyond any realistic rotation horizon. The
-	// old behavior was a 30-day default, so require >= 1 year.
+	// Far beyond any rotation horizon: require at least 1 year.
 	if ttl < 365*24*time.Hour {
 		t.Fatalf("expected effectively-permanent TTL (>=1y) for exp==0, got %v", ttl)
 	}

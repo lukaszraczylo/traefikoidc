@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-// Mock logger for testing
 type mockLogger struct {
 	logs     []string
 	errLogs  []string
@@ -41,7 +40,6 @@ func (m *mockLogger) getLogCount() int {
 	return len(m.logs)
 }
 
-// BackgroundTask tests
 func TestNewBackgroundTask(t *testing.T) {
 	logger := &mockLogger{}
 	var wg sync.WaitGroup
@@ -82,7 +80,6 @@ func TestBackgroundTask_Start(t *testing.T) {
 		t.Error("Expected task to be running after Start()")
 	}
 
-	// Wait for at least 2 executions
 	time.Sleep(120 * time.Millisecond)
 
 	task.Stop()
@@ -105,7 +102,6 @@ func TestBackgroundTask_Stop(t *testing.T) {
 		t.Error("Expected task to not be running after Stop()")
 	}
 
-	// Calling Stop again should not panic
 	task.Stop()
 }
 
@@ -116,7 +112,6 @@ func TestBackgroundTask_DoubleStart(t *testing.T) {
 	task.Start()
 	logCountBefore := logger.getLogCount()
 
-	// Second start should be ignored
 	task.Start()
 
 	logCountAfter := logger.getLogCount()
@@ -142,7 +137,6 @@ func TestBackgroundTask_ExecuteWithPanic(t *testing.T) {
 	time.Sleep(120 * time.Millisecond)
 	task.Stop()
 
-	// Task should recover from panic and continue
 	finalCount := atomic.LoadInt32(&panicCount)
 	if finalCount < 2 {
 		t.Errorf("Expected task to continue after panic, got %d executions", finalCount)
@@ -173,7 +167,6 @@ func TestBackgroundTask_GetStats(t *testing.T) {
 	}
 
 	if !stats["isRunning"].(bool) == true {
-		// Task should be stopped
 	}
 
 	if stats["runCount"].(int64) < 2 {
@@ -192,10 +185,8 @@ func TestBackgroundTask_WithWaitGroup(t *testing.T) {
 
 	task.Start()
 
-	// Wait for task to start
 	time.Sleep(100 * time.Millisecond)
 
-	// Stop and wait
 	done := make(chan bool)
 	go func() {
 		task.Stop()
@@ -205,13 +196,11 @@ func TestBackgroundTask_WithWaitGroup(t *testing.T) {
 
 	select {
 	case <-done:
-		// Success
 	case <-time.After(2 * time.Second):
 		t.Error("Timeout waiting for task to stop")
 	}
 }
 
-// TaskRegistry tests
 func TestNewTaskRegistry(t *testing.T) {
 	logger := &mockLogger{}
 	registry := NewTaskRegistry(logger, 10)
@@ -394,7 +383,6 @@ func TestTaskRegistry_CreateSingletonTask(t *testing.T) {
 		t.Error("Expected task to be running")
 	}
 
-	// Try to create same task again
 	task2, err2 := registry.CreateSingletonTask("singleton", 50*time.Millisecond, func() {
 		atomic.AddInt32(&runCount, 1)
 	}, logger)
@@ -468,7 +456,6 @@ func TestTaskRegistry_GetStats(t *testing.T) {
 }
 
 func TestGlobalTaskRegistry(t *testing.T) {
-	// Reset before test
 	ResetGlobalTaskRegistry()
 
 	registry1 := GetGlobalTaskRegistry()
@@ -478,7 +465,6 @@ func TestGlobalTaskRegistry(t *testing.T) {
 		t.Error("Expected singleton to return same instance")
 	}
 
-	// Cleanup
 	ResetGlobalTaskRegistry()
 }
 
@@ -495,14 +481,12 @@ func TestResetGlobalTaskRegistry(t *testing.T) {
 
 	ResetGlobalTaskRegistry()
 
-	// Should get a new instance
 	newRegistry := GetGlobalTaskRegistry()
 	if newRegistry.GetTaskCount() != 0 {
 		t.Error("Expected new registry to be empty")
 	}
 }
 
-// TaskCircuitBreaker tests
 func TestNewTaskCircuitBreaker(t *testing.T) {
 	logger := &mockLogger{}
 	cb := NewTaskCircuitBreaker(5, 30*time.Second, logger)
@@ -538,17 +522,14 @@ func TestTaskCircuitBreaker_OnTaskFailure(t *testing.T) {
 	logger := &mockLogger{}
 	cb := NewTaskCircuitBreaker(3, 100*time.Millisecond, logger)
 
-	// Record failures
 	for i := 0; i < 3; i++ {
 		cb.OnTaskFailure("test-task", nil)
 	}
 
-	// Circuit should be open
 	if cb.GetState() != CircuitBreakerOpen {
 		t.Error("Expected circuit breaker to be open after threshold failures")
 	}
 
-	// Should not be able to create task
 	err := cb.CanCreateTask("test-task")
 	if err == nil {
 		t.Error("Expected error when circuit breaker is open")
@@ -564,7 +545,6 @@ func TestTaskCircuitBreaker_OnTaskSuccess(t *testing.T) {
 
 	cb.OnTaskSuccess("test-task")
 
-	// Task-specific failures should be reset
 	err := cb.CanCreateTask("test-task")
 	if err != nil {
 		t.Errorf("Expected no error after success, got %v", err)
@@ -598,7 +578,6 @@ func TestTaskCircuitBreaker_TimeoutRecovery(t *testing.T) {
 	logger := &mockLogger{}
 	cb := NewTaskCircuitBreaker(2, 100*time.Millisecond, logger)
 
-	// Open circuit breaker
 	cb.OnTaskFailure("test-task", nil)
 	cb.OnTaskFailure("test-task", nil)
 
@@ -606,11 +585,9 @@ func TestTaskCircuitBreaker_TimeoutRecovery(t *testing.T) {
 		t.Error("Expected circuit breaker to be open")
 	}
 
-	// Wait for timeout
 	time.Sleep(150 * time.Millisecond)
 
-	// Circuit breaker should reset, but task-specific failures remain
-	// Need to check with a different task name
+	// The breaker resets after the timeout, but per-task failure counts stay.
 	err := cb.CanCreateTask("different-task")
 	if err != nil {
 		t.Errorf("Expected no error for different task after timeout, got %v", err)
@@ -620,14 +597,12 @@ func TestTaskCircuitBreaker_TimeoutRecovery(t *testing.T) {
 		t.Error("Expected circuit breaker to be closed after timeout")
 	}
 
-	// Original task still has too many failures
 	err = cb.CanCreateTask("test-task")
 	if err == nil {
 		t.Error("Expected error for original task with too many failures")
 	}
 }
 
-// TaskMemoryMonitor tests
 func TestNewTaskMemoryMonitor(t *testing.T) {
 	logger := &mockLogger{}
 	registry := NewTaskRegistry(logger, 10)
@@ -671,7 +646,6 @@ func TestTaskMemoryMonitor_StartStop(t *testing.T) {
 		t.Error("Expected monitor to be running")
 	}
 
-	// Double start should be ignored
 	monitor.StartMonitoring()
 
 	monitor.StopMonitoring()
@@ -681,7 +655,6 @@ func TestTaskMemoryMonitor_StartStop(t *testing.T) {
 		t.Error("Expected monitor to be stopped")
 	}
 
-	// Double stop should be safe
 	monitor.StopMonitoring()
 }
 
@@ -705,7 +678,6 @@ func TestTaskMemoryMonitor_GetStats(t *testing.T) {
 	}
 }
 
-// WorkerPool tests
 func TestNewWorkerPool(t *testing.T) {
 	logger := &mockLogger{}
 	pool := NewWorkerPool(4, 10, logger)
@@ -723,7 +695,6 @@ func TestWorkerPool_DefaultWorkers(t *testing.T) {
 	logger := &mockLogger{}
 	pool := NewWorkerPool(0, 0, logger)
 
-	// Should default to NumCPU
 	if pool.workers <= 0 {
 		t.Error("Expected positive number of workers")
 	}
@@ -740,7 +711,6 @@ func TestWorkerPool_StartStop(t *testing.T) {
 		t.Error("Expected worker pool to be running")
 	}
 
-	// Double start should be ignored
 	pool.Start()
 
 	pool.Stop()
@@ -750,7 +720,6 @@ func TestWorkerPool_StartStop(t *testing.T) {
 		t.Error("Expected worker pool to be stopped")
 	}
 
-	// Double stop should be safe
 	pool.Stop()
 }
 
@@ -776,7 +745,6 @@ func TestWorkerPool_Submit(t *testing.T) {
 		}
 	}
 
-	// Wait for tasks to complete
 	done := make(chan bool)
 	go func() {
 		wg.Wait()
@@ -785,7 +753,6 @@ func TestWorkerPool_Submit(t *testing.T) {
 
 	select {
 	case <-done:
-		// Success
 	case <-time.After(2 * time.Second):
 		t.Error("Timeout waiting for tasks to complete")
 	}
@@ -816,19 +783,16 @@ func TestWorkerPool_TaskPanic(t *testing.T) {
 	var wg sync.WaitGroup
 
 	wg.Add(2)
-	// Submit task that panics
 	pool.Submit(func() {
 		defer wg.Done()
 		panic("test panic")
 	})
 
-	// Submit normal task
 	pool.Submit(func() {
 		defer wg.Done()
 		atomic.AddInt32(&executed, 1)
 	})
 
-	// Wait for tasks
 	done := make(chan bool)
 	go func() {
 		wg.Wait()
@@ -837,7 +801,6 @@ func TestWorkerPool_TaskPanic(t *testing.T) {
 
 	select {
 	case <-done:
-		// Success
 	case <-time.After(2 * time.Second):
 		t.Error("Timeout waiting for tasks")
 	}
@@ -928,7 +891,6 @@ func TestWorkerPool_Concurrent(t *testing.T) {
 		}
 	}
 
-	// Wait for all tasks
 	done := make(chan bool)
 	go func() {
 		wg.Wait()
@@ -937,7 +899,6 @@ func TestWorkerPool_Concurrent(t *testing.T) {
 
 	select {
 	case <-done:
-		// Success
 	case <-time.After(5 * time.Second):
 		t.Error("Timeout waiting for concurrent tasks")
 	}

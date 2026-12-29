@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// TestManager_Singleton tests that Get() returns the same instance
 func TestManager_Singleton(t *testing.T) {
 	manager1 := Get()
 	manager2 := Get()
@@ -21,7 +20,6 @@ func TestManager_Singleton(t *testing.T) {
 	}
 }
 
-// TestManager_BufferPools tests buffer pool operations
 func TestManager_BufferPools(t *testing.T) {
 	manager := Get()
 
@@ -48,16 +46,13 @@ func TestManager_BufferPools(t *testing.T) {
 				t.Errorf("Buffer capacity %d is less than size hint %d", buf.Cap(), test.sizeHint)
 			}
 
-			// Write some data
 			buf.WriteString("test data")
 			if buf.String() != "test data" {
 				t.Error("Buffer should contain written data")
 			}
 
-			// Return to pool
 			manager.PutBuffer(buf)
 
-			// Buffer should be reset when returned to pool
 			buf2 := manager.GetBuffer(test.sizeHint)
 			if buf2.Len() != 0 {
 				t.Error("Buffer from pool should be reset")
@@ -66,19 +61,15 @@ func TestManager_BufferPools(t *testing.T) {
 	}
 }
 
-// TestManager_PutBuffer_Nil tests putting nil buffer
 func TestManager_PutBuffer_Nil(t *testing.T) {
 	manager := Get()
-	// Should not panic
 	manager.PutBuffer(nil)
 }
 
-// TestManager_PutBuffer_Oversized tests rejection of oversized buffers
 func TestManager_PutBuffer_Oversized(t *testing.T) {
 	manager := Get()
 	manager.ResetStats()
 
-	// Create oversized buffer
 	buf := bytes.NewBuffer(make([]byte, 0, 40000))
 	manager.PutBuffer(buf)
 
@@ -88,17 +79,14 @@ func TestManager_PutBuffer_Oversized(t *testing.T) {
 	}
 }
 
-// TestManager_GzipPools tests gzip writer and reader pools
 func TestManager_GzipPools(t *testing.T) {
 	manager := Get()
 
-	// Test gzip writer
 	writer := manager.GetGzipWriter()
 	if writer == nil {
 		t.Error("GetGzipWriter should not return nil")
 	}
 
-	// Test that we can use it
 	var buf bytes.Buffer
 	writer.Reset(&buf)
 	writer.Write([]byte("test data"))
@@ -108,10 +96,8 @@ func TestManager_GzipPools(t *testing.T) {
 		t.Error("Gzip writer should have written compressed data")
 	}
 
-	// Return to pool
 	manager.PutGzipWriter(writer)
 
-	// Test gzip reader
 	reader := manager.GetGzipReader()
 	// Reader might be nil from pool initially
 	if reader != nil {
@@ -119,16 +105,13 @@ func TestManager_GzipPools(t *testing.T) {
 	}
 }
 
-// TestManager_GzipPools_Nil tests putting nil gzip objects
 func TestManager_GzipPools_Nil(t *testing.T) {
 	manager := Get()
 
-	// Should not panic
 	manager.PutGzipWriter(nil)
 	manager.PutGzipReader(nil)
 }
 
-// TestManager_StringBuilderPool tests string builder pool
 func TestManager_StringBuilderPool(t *testing.T) {
 	manager := Get()
 
@@ -137,41 +120,33 @@ func TestManager_StringBuilderPool(t *testing.T) {
 		t.Error("GetStringBuilder should not return nil")
 	}
 
-	// Should be reset
 	if sb.Len() != 0 {
 		t.Error("String builder from pool should be reset")
 	}
 
-	// Test writing
 	sb.WriteString("test")
 	sb.WriteString(" data")
 	if sb.String() != "test data" {
 		t.Error("String builder should contain written data")
 	}
 
-	// Return to pool
 	manager.PutStringBuilder(sb)
 
-	// Get another one - should be reset
 	sb2 := manager.GetStringBuilder()
 	if sb2.Len() != 0 {
 		t.Error("String builder from pool should be reset")
 	}
 }
 
-// TestManager_StringBuilderPool_Nil tests putting nil string builder
 func TestManager_StringBuilderPool_Nil(t *testing.T) {
 	manager := Get()
-	// Should not panic
 	manager.PutStringBuilder(nil)
 }
 
-// TestManager_StringBuilderPool_Oversized tests rejection of oversized string builders
 func TestManager_StringBuilderPool_Oversized(t *testing.T) {
 	manager := Get()
 	manager.ResetStats()
 
-	// Create oversized string builder
 	sb := &strings.Builder{}
 	sb.Grow(20000)
 	sb.WriteString("test")
@@ -184,7 +159,6 @@ func TestManager_StringBuilderPool_Oversized(t *testing.T) {
 	}
 }
 
-// TestManager_JWTBufferPool tests JWT buffer pool
 func TestManager_JWTBufferPool(t *testing.T) {
 	manager := Get()
 
@@ -194,44 +168,35 @@ func TestManager_JWTBufferPool(t *testing.T) {
 		return
 	}
 
-	// Check structure
 	if jwtBuf.Header == nil || jwtBuf.Payload == nil || jwtBuf.Signature == nil {
 		t.Error("JWT buffer should have all fields initialized")
 	}
 
-	// Should be empty initially
 	if len(jwtBuf.Header) != 0 || len(jwtBuf.Payload) != 0 || len(jwtBuf.Signature) != 0 {
 		t.Error("JWT buffer from pool should be reset")
 	}
 
-	// Use the buffer
 	jwtBuf.Header = append(jwtBuf.Header, []byte("header")...)
 	jwtBuf.Payload = append(jwtBuf.Payload, []byte("payload")...)
 	jwtBuf.Signature = append(jwtBuf.Signature, []byte("signature")...)
 
-	// Return to pool
 	manager.PutJWTBuffer(jwtBuf)
 
-	// Get another one - should be reset
 	jwtBuf2 := manager.GetJWTBuffer()
 	if len(jwtBuf2.Header) != 0 || len(jwtBuf2.Payload) != 0 || len(jwtBuf2.Signature) != 0 {
 		t.Error("JWT buffer from pool should be reset")
 	}
 }
 
-// TestManager_JWTBufferPool_Nil tests putting nil JWT buffer
 func TestManager_JWTBufferPool_Nil(t *testing.T) {
 	manager := Get()
-	// Should not panic
 	manager.PutJWTBuffer(nil)
 }
 
-// TestManager_JWTBufferPool_Oversized tests rejection of oversized JWT buffers
 func TestManager_JWTBufferPool_Oversized(t *testing.T) {
 	manager := Get()
 	manager.ResetStats()
 
-	// Create oversized JWT buffer
 	jwtBuf := &JWTBuffer{
 		Header:    make([]byte, 0, 3000),  // Over 2048 limit
 		Payload:   make([]byte, 0, 10000), // Over 8192 limit
@@ -246,7 +211,6 @@ func TestManager_JWTBufferPool_Oversized(t *testing.T) {
 	}
 }
 
-// TestManager_HTTPResponsePool tests HTTP response buffer pool
 func TestManager_HTTPResponsePool(t *testing.T) {
 	manager := Get()
 
@@ -255,37 +219,29 @@ func TestManager_HTTPResponsePool(t *testing.T) {
 		t.Error("GetHTTPResponseBuffer should not return nil")
 	}
 
-	// Should be empty initially
 	if len(buf) != 0 {
 		t.Error("HTTP buffer from pool should be empty")
 	}
 
-	// Use the buffer
 	buf = append(buf, []byte("HTTP response data")...)
 
-	// Return to pool
 	manager.PutHTTPResponseBuffer(buf)
 
-	// Get another one - should be reset
 	buf2 := manager.GetHTTPResponseBuffer()
 	if len(buf2) != 0 {
 		t.Error("HTTP buffer from pool should be reset")
 	}
 }
 
-// TestManager_HTTPResponsePool_Nil tests putting nil HTTP buffer
 func TestManager_HTTPResponsePool_Nil(t *testing.T) {
 	manager := Get()
-	// Should not panic
 	manager.PutHTTPResponseBuffer(nil)
 }
 
-// TestManager_HTTPResponsePool_Oversized tests rejection of oversized HTTP buffers
 func TestManager_HTTPResponsePool_Oversized(t *testing.T) {
 	manager := Get()
 	manager.ResetStats()
 
-	// Create oversized buffer
 	buf := make([]byte, 0, 40000)
 	manager.PutHTTPResponseBuffer(buf)
 
@@ -295,7 +251,6 @@ func TestManager_HTTPResponsePool_Oversized(t *testing.T) {
 	}
 }
 
-// TestManager_ByteSlicePool tests byte slice pool with dynamic sizing
 func TestManager_ByteSlicePool(t *testing.T) {
 	manager := Get()
 
@@ -316,20 +271,16 @@ func TestManager_ByteSlicePool(t *testing.T) {
 				t.Errorf("Byte slice capacity %d < requested size %d", cap(slice), size)
 			}
 
-			// Use the slice
 			copy(slice, []byte("test data"))
 
-			// Return to pool
 			manager.PutByteSlice(slice)
 		})
 	}
 }
 
-// TestManager_ByteSlicePool_CustomSize tests byte slice pool with non-standard sizes
 func TestManager_ByteSlicePool_CustomSize(t *testing.T) {
 	manager := Get()
 
-	// Test custom size (should round up to power of 2)
 	slice := manager.GetByteSlice(300)
 	if slice == nil {
 		t.Error("GetByteSlice should not return nil")
@@ -339,7 +290,6 @@ func TestManager_ByteSlicePool_CustomSize(t *testing.T) {
 		t.Errorf("Byte slice length %d != requested size 300", len(slice))
 	}
 
-	// Capacity should be >= 300 (likely 512 as next power of 2)
 	if cap(slice) < 300 {
 		t.Error("Byte slice capacity should be at least 300")
 	}
@@ -347,25 +297,19 @@ func TestManager_ByteSlicePool_CustomSize(t *testing.T) {
 	manager.PutByteSlice(slice)
 }
 
-// TestManager_ByteSlicePool_Nil tests putting nil byte slice
 func TestManager_ByteSlicePool_Nil(t *testing.T) {
 	manager := Get()
-	// Should not panic
 	manager.PutByteSlice(nil)
 }
 
-// TestManager_ByteSlicePool_Oversized tests rejection of oversized byte slices
 func TestManager_ByteSlicePool_Oversized(t *testing.T) {
 	manager := Get()
 
-	// Create oversized slice
 	slice := make([]byte, 100000)
 
-	// Should not panic and should not be pooled
 	manager.PutByteSlice(slice)
 }
 
-// TestManager_Stats tests statistics tracking
 func TestManager_Stats(t *testing.T) {
 	manager := Get()
 	manager.ResetStats()
@@ -375,7 +319,6 @@ func TestManager_Stats(t *testing.T) {
 		t.Error("Stats should be zero after reset")
 	}
 
-	// Perform operations
 	buf := manager.GetBuffer(1024)
 	manager.PutBuffer(buf)
 
@@ -391,7 +334,6 @@ func TestManager_Stats(t *testing.T) {
 	httpBuf := manager.GetHTTPResponseBuffer()
 	manager.PutHTTPResponseBuffer(httpBuf)
 
-	// Check stats
 	stats := manager.GetStats()
 	if stats.BufferGets == 0 || stats.BufferPuts == 0 {
 		t.Error("Buffer stats should be incremented")
@@ -410,31 +352,25 @@ func TestManager_Stats(t *testing.T) {
 	}
 }
 
-// TestManager_ResetStats tests statistics reset
 func TestManager_ResetStats(t *testing.T) {
 	manager := Get()
 
-	// Perform some operations
 	buf := manager.GetBuffer(1024)
 	manager.PutBuffer(buf)
 
-	// Check that stats are non-zero
 	stats := manager.GetStats()
 	if stats.BufferGets == 0 {
 		t.Error("Stats should be non-zero before reset")
 	}
 
-	// Reset stats
 	manager.ResetStats()
 
-	// Check that stats are zero
 	resetStats := manager.GetStats()
 	if resetStats.BufferGets != 0 || resetStats.BufferPuts != 0 {
 		t.Error("Stats should be zero after reset")
 	}
 }
 
-// TestManager_ConcurrentAccess tests concurrent access to pools
 func TestManager_ConcurrentAccess(t *testing.T) {
 	manager := Get()
 	manager.ResetStats()
@@ -448,22 +384,18 @@ func TestManager_ConcurrentAccess(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < operationsPerGoroutine; j++ {
-				// Test buffer pool
 				buf := manager.GetBuffer(1024)
 				buf.WriteString("test")
 				manager.PutBuffer(buf)
 
-				// Test string builder pool
 				sb := manager.GetStringBuilder()
 				sb.WriteString("test")
 				manager.PutStringBuilder(sb)
 
-				// Test JWT buffer pool
 				jwtBuf := manager.GetJWTBuffer()
 				jwtBuf.Header = append(jwtBuf.Header, byte(j))
 				manager.PutJWTBuffer(jwtBuf)
 
-				// Test byte slice pool
 				slice := manager.GetByteSlice(256)
 				slice[0] = byte(j)
 				manager.PutByteSlice(slice)
@@ -473,7 +405,6 @@ func TestManager_ConcurrentAccess(t *testing.T) {
 
 	wg.Wait()
 
-	// Check that operations completed without panic
 	stats := manager.GetStats()
 	expectedOps := uint64(numGoroutines * operationsPerGoroutine)
 	if stats.BufferGets < expectedOps || stats.StringGets < expectedOps || stats.JWTGets < expectedOps {
@@ -481,9 +412,7 @@ func TestManager_ConcurrentAccess(t *testing.T) {
 	}
 }
 
-// TestGlobalConvenienceFunctions tests the global convenience functions
 func TestGlobalConvenienceFunctions(t *testing.T) {
-	// Test buffer functions
 	buf := Buffer(1024)
 	if buf == nil {
 		t.Error("Buffer() should not return nil")
@@ -491,14 +420,12 @@ func TestGlobalConvenienceFunctions(t *testing.T) {
 	buf.WriteString("test")
 	ReturnBuffer(buf)
 
-	// Test gzip functions
 	writer := GzipWriter()
 	if writer == nil {
 		t.Error("GzipWriter() should not return nil")
 	}
 	ReturnGzipWriter(writer)
 
-	// Test string builder functions
 	sb := StringBuilder()
 	if sb == nil {
 		t.Error("StringBuilder() should not return nil")
@@ -506,21 +433,18 @@ func TestGlobalConvenienceFunctions(t *testing.T) {
 	sb.WriteString("test")
 	ReturnStringBuilder(sb)
 
-	// Test JWT buffer functions
 	jwtBuf := JWTBuffers()
 	if jwtBuf == nil {
 		t.Error("JWTBuffers() should not return nil")
 	}
 	ReturnJWTBuffers(jwtBuf)
 
-	// Test HTTP buffer functions
 	httpBuf := HTTPBuffer()
 	if httpBuf == nil {
 		t.Error("HTTPBuffer() should not return nil")
 	}
 	ReturnHTTPBuffer(httpBuf)
 
-	// Test byte slice functions
 	slice := ByteSlice(256)
 	if slice == nil {
 		t.Error("ByteSlice() should not return nil")
@@ -531,7 +455,6 @@ func TestGlobalConvenienceFunctions(t *testing.T) {
 	ReturnByteSlice(slice)
 }
 
-// Benchmark tests for performance verification
 func BenchmarkManager_GetBuffer(b *testing.B) {
 	manager := Get()
 	b.ResetTimer()
