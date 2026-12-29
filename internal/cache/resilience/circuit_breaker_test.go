@@ -72,21 +72,13 @@ func TestCircuitBreaker_StateTransitions(t *testing.T) {
 			return nil
 		})
 		assert.NoError(t, err)
-		state := cb.GetState()
-		assert.True(t, state == StateHalfOpen || state == StateClosed,
-			"After first successful request, should be half-open or potentially closed")
+		assert.Equal(t, StateHalfOpen, cb.GetState(), "one success of two keeps it half-open")
 
-		if state == StateHalfOpen {
-			// The breaker closes after HalfOpenMaxRequests successes.
-			for i := 0; i < config.HalfOpenMaxRequests; i++ {
-				cb.Execute(ctx, func() error {
-					return nil
-				})
-			}
-			finalState := cb.GetState()
-			assert.True(t, finalState == StateClosed || finalState == StateHalfOpen,
-				"After successful requests, circuit should transition towards closed")
-		}
+		err = cb.Execute(ctx, func() error {
+			return nil
+		})
+		assert.NoError(t, err)
+		assert.Equal(t, StateClosed, cb.GetState(), "HalfOpenMaxRequests successes close it")
 	})
 
 	t.Run("HalfOpen to Open on failure", func(t *testing.T) {
