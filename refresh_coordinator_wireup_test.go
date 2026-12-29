@@ -9,8 +9,7 @@ import (
 	"time"
 )
 
-// stubTokenExchanger lets us count how many upstream refresh-token grants
-// happen for a given refresh_token across concurrent middleware-level calls.
+// stubTokenExchanger counts upstream refresh grants per refresh token.
 type stubTokenExchanger struct {
 	calls int32
 	delay time.Duration
@@ -33,11 +32,7 @@ func (s *stubTokenExchanger) RevokeTokenWithProvider(_, _ string) error {
 	return nil
 }
 
-// TestCoordinatedTokenRefresh_SingleUpstreamCall verifies the wireup: many
-// concurrent calls to coordinatedTokenRefresh with the same refresh token
-// must collapse to a single tokenExchanger.GetNewTokenWithRefreshToken call.
-//
-// Without the wireup this assertion fails (one upstream call per goroutine).
+// Concurrent coordinatedTokenRefresh calls with one refresh token make a single upstream call.
 func TestCoordinatedTokenRefresh_SingleUpstreamCall(t *testing.T) {
 	stub := &stubTokenExchanger{
 		delay: 100 * time.Millisecond,
@@ -87,18 +82,13 @@ func TestCoordinatedTokenRefresh_SingleUpstreamCall(t *testing.T) {
 	wg.Wait()
 
 	got := atomic.LoadInt32(&stub.calls)
-	// Up to 2 is acceptable to absorb the documented timing slack in the
-	// existing coordinator tests (e.g. operation just cleaned up before a
-	// late goroutine reads the in-flight map). Anything beyond that means
-	// coalescing is broken.
+	// Up to 2 is accepted: a late goroutine can read the in-flight map after cleanup.
 	if got > 2 {
 		t.Fatalf("expected <=2 upstream refresh calls, got %d", got)
 	}
 }
 
-// TestCoordinatedTokenRefresh_FallsBackWithoutCoordinator verifies the nil
-// coordinator path so existing tests that build TraefikOidc literals stay
-// green.
+// The nil coordinator path, used by hand-built TraefikOidc literals.
 func TestCoordinatedTokenRefresh_FallsBackWithoutCoordinator(t *testing.T) {
 	stub := &stubTokenExchanger{
 		resp: &TokenResponse{AccessToken: "ok"},

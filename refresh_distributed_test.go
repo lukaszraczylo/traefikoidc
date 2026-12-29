@@ -10,9 +10,7 @@ import (
 	"time"
 )
 
-// inMemoryCache is the smallest CacheInterface that satisfies the cross-
-// replica dedup contract: Set/Get with TTL. Used in place of the universal
-// cache singleton so these tests stay hermetic.
+// inMemoryCache is a minimal hermetic CacheInterface for cross-replica dedup tests.
 type inMemoryCache struct {
 	entries map[string]inMemoryCacheEntry
 	mu      sync.Mutex
@@ -68,7 +66,7 @@ func (c *inMemoryCache) Clear() {
 }
 func (c *inMemoryCache) GetStats() map[string]any { return map[string]any{} }
 
-// erroringTokenExchanger always errors - simulates an IdP rejection.
+// erroringTokenExchanger simulates an IdP rejection.
 type erroringTokenExchanger struct {
 	calls int32
 }
@@ -84,9 +82,7 @@ func (e *erroringTokenExchanger) GetNewTokenWithRefreshToken(_ string) (*TokenRe
 
 func (e *erroringTokenExchanger) RevokeTokenWithProvider(_, _ string) error { return nil }
 
-// TestCoordinatedTokenRefresh_CrossReplicaCacheHit simulates a peer Traefik
-// replica having just refreshed: the shared cache already has the result, so
-// this pod must reuse it without ever calling the IdP.
+// A result cached by a peer replica is reused without calling the IdP.
 func TestCoordinatedTokenRefresh_CrossReplicaCacheHit(t *testing.T) {
 	stub := &stubTokenExchanger{
 		resp: &TokenResponse{AccessToken: "should_not_be_called"},
@@ -122,8 +118,7 @@ func TestCoordinatedTokenRefresh_CrossReplicaCacheHit(t *testing.T) {
 	}
 }
 
-// TestCoordinatedTokenRefresh_PopulatesCrossReplicaCache verifies that on a
-// cache miss the leader stores its result for peers to find within the TTL.
+// On a miss the leader stores its result for peers.
 func TestCoordinatedTokenRefresh_PopulatesCrossReplicaCache(t *testing.T) {
 	stub := &stubTokenExchanger{
 		resp: &TokenResponse{AccessToken: "fresh_grant"},
@@ -161,9 +156,7 @@ func TestCoordinatedTokenRefresh_PopulatesCrossReplicaCache(t *testing.T) {
 	}
 }
 
-// TestCoordinatedTokenRefresh_ErrorIsNotCached makes sure we don't poison the
-// dedup cache when the IdP rejects the grant. Peers must run their own
-// refresh; they cannot inherit an error.
+// A rejected grant is not cached: peers run their own refresh.
 func TestCoordinatedTokenRefresh_ErrorIsNotCached(t *testing.T) {
 	failing := &erroringTokenExchanger{}
 	logger := NewLogger("error")

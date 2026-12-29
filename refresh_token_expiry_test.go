@@ -7,9 +7,8 @@ import (
 	"github.com/gorilla/sessions"
 )
 
-// sessionWithIssuedAt builds the smallest SessionData that GetRefreshTokenIssuedAt
-// reads from. We can't reuse sessionPool.Get() here because that requires a
-// fully initialized SessionManager - overkill for this unit-level check.
+// sessionWithIssuedAt builds a minimal SessionData for GetRefreshTokenIssuedAt, without a
+// SessionManager.
 func sessionWithIssuedAt(t *testing.T, issuedAt time.Time) *SessionData {
 	t.Helper()
 	rs := sessions.NewSession(nil, "refresh")
