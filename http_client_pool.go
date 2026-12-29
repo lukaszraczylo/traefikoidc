@@ -44,11 +44,11 @@ func GetGlobalTransportPool() *SharedTransportPool {
 		ctx, cancel := context.WithCancel(context.Background())
 		globalTransportPool = &SharedTransportPool{
 			transports:  make(map[string]*sharedTransport),
-			maxConns:    20, // SECURITY FIX: Reduced from 100 to prevent resource exhaustion
+			maxConns:    20,
 			ctx:         ctx,
 			cancel:      cancel,
 			clientCount: 0,
-			maxClients:  5, // SECURITY FIX: Maximum 5 HTTP clients
+			maxClients:  5,
 		}
 		// Start cleanup goroutine with context cancellation
 		go globalTransportPool.cleanupIdleTransports(ctx)
@@ -58,19 +58,11 @@ func GetGlobalTransportPool() *SharedTransportPool {
 
 // GetOrCreateTransport gets or creates a shared transport with the given config
 func (p *SharedTransportPool) GetOrCreateTransport(config HTTPClientConfig) *http.Transport {
-	// Apply the same zero-value defaults as CreateHTTPClient so a partially
-	// populated config never yields an unbounded client/transport, and so the
-	// pool cache key reflects normalized values (configKey). Bounded here,
-	// before the client-count gate, so both the gate and the key see
-	// normalized timeouts.
+	// Normalize first, so limits and configKey see the effective values.
 	applyHTTPClientDefaults(&config)
-	// SECURITY FIX: Check client limit before creating new transport.
 	if atomic.LoadInt32(&p.clientCount) >= p.maxClients {
-		// At the client limit: only reuse a transport that was built for the
-		// SAME config (same TLS trust store). refCount is mutated under the
-		// write lock to avoid a data race, and a transport created for a
-		// different configuration is never handed back — doing so could apply
-		// the wrong (possibly verification-disabled) TLS settings to a request.
+		// At the limit reuse only a transport with the same TLS settings, never another
+		// trust store. refCount changes under the write lock.
 		want := tlsConfigKey(config)
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -81,12 +73,8 @@ func (p *SharedTransportPool) GetOrCreateTransport(config HTTPClientConfig) *htt
 				return shared.transport
 			}
 		}
-		// No TLS-compatible transport available. Returning nil would make the
-		// caller fall back to http.DefaultTransport, silently dropping the
-		// configured RootCAs / InsecureSkipVerify — custom-CA TLS would
-		// break and self-signed skip-verify would be lost (R95). Build and
-		// return the correctly-configured transport instead; honoring TLS
-		// settings takes precedence over the soft client cap.
+		// Build one anyway: nil would fall back to http.DefaultTransport and drop
+		// RootCAs and InsecureSkipVerify.
 		t := newSharedTransport(config)
 		p.transports[p.configKey(config)] = &sharedTransport{
 			transport: t,
@@ -109,7 +97,6 @@ func (p *SharedTransportPool) GetOrCreateTransport(config HTTPClientConfig) *htt
 		return shared.transport
 	}
 
-	// Increment client count
 	atomic.AddInt32(&p.clientCount, 1)
 
 	transport := newSharedTransport(config)
@@ -124,12 +111,7 @@ func (p *SharedTransportPool) GetOrCreateTransport(config HTTPClientConfig) *htt
 	return transport
 }
 
-// newSharedTransport builds a properly-configured *http.Transport from the
-// given config, enforcing TLS 1.2+ and secure cipher suites. Shared by the
-// normal acquisition path and the at-cap fallback so the TLS settings are
-// NEVER silently dropped (the at-cap fallback previously returned nil,
-// making the caller fall back to http.DefaultTransport and lose the
-// configured RootCAs / InsecureSkipVerify — R95).
+// newSharedTransport builds a transport from config, TLS 1.2 or newer.
 func newSharedTransport(config HTTPClientConfig) *http.Transport {
 	return &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
@@ -140,7 +122,7 @@ func newSharedTransport(config HTTPClientConfig) *http.Transport {
 			}
 			return dialer.DialContext(ctx, network, addr)
 		},
-		// SECURITY FIX: Enforce TLS 1.2+ and secure cipher suites
+		// TLS 1.2 or newer with strong suites.
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			MaxVersion: tls.VersionTLS13,
@@ -245,14 +227,8 @@ func (p *SharedTransportPool) performCleanup() {
 
 // configKey generates a unique key for a config
 func (p *SharedTransportPool) configKey(config HTTPClientConfig) string {
-	// Pool transports by every parameter the built *http.Transport actually
-	// consumes. RootCAs and InsecureSkipVerify MUST be part of the key:
-	// otherwise a middleware configured with a custom CA would share a
-	// transport with one using the system store, silently bypassing its
-	// CA configuration. The remaining fields affect connection behavior
-	// (HTTP version, compression, keep-alives, timeouts, buffer sizes,
-	// dial settings); omitting them would hand a caller a transport built
-	// with different settings than it requested (e.g. wrong compression).
+	// The key holds every field the transport uses; without RootCAs and
+	// InsecureSkipVerify instances would share trust settings.
 	skip := "0"
 	if config.InsecureSkipVerify {
 		skip = "1"
@@ -289,12 +265,8 @@ func tlsConfigKey(config HTTPClientConfig) string {
 	return fmt.Sprintf("%p|%s", config.RootCAs, skip)
 }
 
-// Cleanup closes all transports, resets the pool, and restarts the cleanup
-// goroutine so the (singleton) pool remains fully usable afterwards. Prior
-// to R125, Cleanup canceled the cleanup goroutine but never restarted it
-// and left clientCount unreset: a reused singleton then had a permanently
-// dead cleaner (idle conns never pruned) and a stale count (the soft
-// maxClients cap keyed off it was wrong after reuse).
+// Cleanup closes all transports, resets the count and restarts the cleanup
+// goroutine so the singleton stays usable.
 func (p *SharedTransportPool) Cleanup() {
 	p.mu.Lock()
 	for _, shared := range p.transports {
@@ -318,8 +290,7 @@ func (p *SharedTransportPool) Cleanup() {
 
 // CreatePooledHTTPClient creates an HTTP client using the shared transport pool
 func CreatePooledHTTPClient(config HTTPClientConfig) *http.Client {
-	// Apply the same zero-value defaults as CreateHTTPClient so a partially
-	// populated config still gets a bounded overall request Timeout.
+	// Bound the request timeout.
 	applyHTTPClientDefaults(&config)
 	pool := GetGlobalTransportPool()
 	transport := pool.GetOrCreateTransport(config)
@@ -329,13 +300,7 @@ func CreatePooledHTTPClient(config HTTPClientConfig) *http.Client {
 		Transport: transport,
 	}
 
-	// Attach a jar only for callers that opt in via UseCookieJar, matching
-	// CreateHTTPClient (http_client_factory.go). TokenHTTPClientConfig and
-	// OIDCProviderHTTPClientConfig deliberately leave UseCookieJar false:
-	// a client built through this pool from either config is one instance
-	// shared across every user, so a jar would leak one user's cookies
-	// (e.g. Set-Cookie on a token/refresh response) into another user's
-	// requests to the same host (FIX-12).
+	// Jar only on opt-in; token and provider clients are shared by all users.
 	if config.UseCookieJar {
 		jar, _ := cookiejar.New(nil) // Safe to ignore: nil options rarely fail
 		client.Jar = jar

@@ -41,18 +41,18 @@ type HTTPClientConfig struct {
 // DefaultHTTPClientConfig returns the default configuration for general use
 func DefaultHTTPClientConfig() HTTPClientConfig {
 	return HTTPClientConfig{
-		Timeout:               10 * time.Second, // SECURITY FIX: Reduced from 30s to prevent slowloris attacks
-		MaxRedirects:          5,                // SECURITY FIX: Reduced from 10 to prevent redirect loops
+		Timeout:               10 * time.Second,
+		MaxRedirects:          5,
 		UseCookieJar:          false,
-		DialTimeout:           3 * time.Second, // SECURITY FIX: Reduced from 5s
+		DialTimeout:           3 * time.Second,
 		KeepAlive:             15 * time.Second,
 		TLSHandshakeTimeout:   2 * time.Second,
 		ResponseHeaderTimeout: 3 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
-		IdleConnTimeout:       30 * time.Second, // OPTIMIZATION: Increased for better connection reuse
-		MaxIdleConns:          50,               // OPTIMIZATION: Increased from 20 for better connection pooling
-		MaxIdleConnsPerHost:   10,               // OPTIMIZATION: Increased from 2 for better connection reuse
-		MaxConnsPerHost:       20,               // OPTIMIZATION: Increased from 5 while maintaining security
+		IdleConnTimeout:       30 * time.Second,
+		MaxIdleConns:          50,
+		MaxIdleConnsPerHost:   10,
+		MaxConnsPerHost:       20,
 		WriteBufferSize:       4096,
 		ReadBufferSize:        4096,
 		ForceHTTP2:            true,
@@ -66,14 +66,8 @@ func TokenHTTPClientConfig() HTTPClientConfig {
 	config := DefaultHTTPClientConfig()
 	config.Timeout = 10 * time.Second // Shorter timeout for token operations
 	config.MaxRedirects = 50          // Token endpoints may redirect more
-	// UseCookieJar stays false (DefaultHTTPClientConfig's default). This
-	// config builds the single per-plugin-instance pooled token client
-	// (main.go, CreateTokenHTTPClient), shared by every user's token and
-	// refresh exchange. A jar on a shared client stores whatever
-	// Set-Cookie the IdP returns for one user's exchange and replays it on
-	// the next user's request to the same host - cross-user state
-	// confusion at the IdP (FIX-12; R70 had turned this on). Token/refresh
-	// calls are stateless back-channel requests and need no jar.
+	// No cookie jar: one client serves every user, so a jar would replay one user's
+	// IdP cookies on another's exchange.
 	return config
 }
 
@@ -85,10 +79,7 @@ func OIDCProviderHTTPClientConfig() HTTPClientConfig {
 	config.MaxIdleConnsPerHost = 25           // More connections per OIDC provider
 	config.MaxConnsPerHost = 50               // Allow more concurrent requests to OIDC provider
 	config.IdleConnTimeout = 90 * time.Second // Keep connections alive longer for reuse
-	// UseCookieJar stays false, for the same cross-user reason as
-	// TokenHTTPClientConfig above (FIX-12): any client built from this
-	// config through the shared transport pool is one instance shared by
-	// every user, so a jar would leak cookies between them.
+	// No cookie jar, for the reason in TokenHTTPClientConfig.
 	return config
 }
 
@@ -148,12 +139,8 @@ func (f *HTTPClientFactory) ValidateHTTPClientConfig(config *HTTPClientConfig) e
 	return nil
 }
 
-// applyHTTPClientDefaults fills zero-valued fields in cfg with the standard
-// conservative defaults so that a partially-populated config never yields an
-// unbounded HTTP client (zero overall Timeout or ResponseHeaderTimeout would make
-// a stalled upstream hang forever). All construction paths MUST converge on this
-// helper so behavior is identical: CreateHTTPClient and the shared transport
-// pool (CreatePooledHTTPClient / GetOrCreateTransport).
+// applyHTTPClientDefaults fills zero fields so that no client is unbounded. Every
+// construction path must use it.
 func applyHTTPClientDefaults(config *HTTPClientConfig) {
 	if config.Timeout == 0 {
 		config.Timeout = 30 * time.Second
@@ -199,10 +186,8 @@ func (f *HTTPClientFactory) CreateHTTPClient(config HTTPClientConfig) *http.Clie
 	// Set defaults for zero values before validation
 	applyHTTPClientDefaults(&config)
 
-	// Validate configuration - only fail on critical errors
 	if err := f.ValidateHTTPClientConfig(&config); err != nil {
-		// Only use default config for critical validation failures
-		// For example, if timeout is negative or extremely high
+		// Fall back to defaults only for a critical value.
 		if config.Timeout <= 0 || config.Timeout > 5*time.Minute {
 			config.Timeout = 30 * time.Second
 		}
@@ -217,7 +202,7 @@ func (f *HTTPClientFactory) CreateHTTPClient(config HTTPClientConfig) *http.Clie
 			}
 			return dialer.DialContext(ctx, network, addr)
 		},
-		// SECURITY FIX: Enforce TLS 1.2+ and secure cipher suites
+		// TLS 1.2 or newer with strong suites.
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12, // Enforce TLS 1.2 minimum
 			MaxVersion: tls.VersionTLS13, // Support up to TLS 1.3

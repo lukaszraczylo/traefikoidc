@@ -1,6 +1,4 @@
-// Package traefikoidc provides OIDC authentication middleware for Traefik.
-// This file contains URL-related helper methods for building, validating, and processing URLs
-// used in the OIDC authentication flow.
+// Package traefikoidc: URL building and validation.
 package traefikoidc
 
 import (
@@ -14,11 +12,8 @@ import (
 	"unicode/utf8"
 )
 
-// ErrDiscoveredEndpointSchemeDowngrade is returned (wrapped) by
-// validateDiscoveredEndpoint when a provider served over https advertises a
-// plaintext http endpoint (R146). A named sentinel lets updateMetadataEndpoints
-// detect this specific rejection with errors.Is and escalate it beyond the
-// generic per-endpoint log line (FIX-26; see CHANGELOG.md).
+// ErrDiscoveredEndpointSchemeDowngrade is wrapped when an https provider
+// advertises an http endpoint.
 var ErrDiscoveredEndpointSchemeDowngrade = errors.New("discovered endpoint uses plaintext http while the provider is https; refusing scheme downgrade")
 
 // lookalikes are runes that some upstreams fold to ".", "/", "\\", "%" or ";".
@@ -46,13 +41,7 @@ func ambiguousPath(u *url.URL) bool {
 	return false
 }
 
-// determineExcludedURL checks if a URL path should bypass OIDC authentication.
-// It compares the request path against configured excluded URL prefixes.
-// Parameters:
-//   - currentRequest: The request path to check.
-//
-// Returns:
-//   - true if the URL should be excluded from authentication, false otherwise.
+// determineExcludedURL reports whether the request path skips authentication.
 func (t *TraefikOidc) determineExcludedURL(currentRequest string) bool {
 	for excludedURL := range t.excludedURLs {
 		if pathExcluded(currentRequest, excludedURL) {
@@ -63,18 +52,12 @@ func (t *TraefikOidc) determineExcludedURL(currentRequest string) bool {
 	return false
 }
 
-// pathExcluded reports whether requestPath is covered by an excluded prefix at a
-// natural boundary: an exact match, a sub-path ("/public" → "/public/x"), or a
-// file extension on the last segment ("/favicon" → "/favicon.ico"). It deliberately does NOT match
-// an unrelated sibling such as "/publicsecret", so a configured exclusion can no
-// longer be widened into an authentication bypass on a different resource.
+// pathExcluded reports whether an excluded prefix covers requestPath at a
+// boundary: exact, sub-path or file extension ("/favicon.ico"), never a sibling
+// such as "/publicsecret".
 func pathExcluded(requestPath, excluded string) bool {
-	// Normalize dot segments and redundant slashes so an exclusion cannot be
-	// escaped by traversal. Go's server leaves ".." in req.URL.Path (verified:
-	// url.ParseRequestURI keeps dot segments), so "/public/../admin" would match
-	// an "/public" exclusion even though the real resource is "/admin". path.Clean
-	// resolves this to "/admin" before the boundary check. "." (empty or bare)
-	// maps back to "" preserving the original root-match semantics.
+	// Clean dot segments: Go keeps ".." in req.URL.Path, so "/public/../admin" would
+	// otherwise match "/public".
 	directory := strings.HasSuffix(requestPath, "/")
 	requestPath = path.Clean(requestPath)
 	if requestPath == "." {
@@ -101,19 +84,10 @@ func pathExcluded(requestPath, excluded string) bool {
 	}
 }
 
-// buildAuthURL constructs the OIDC provider authorization URL.
-// It builds the URL with all necessary parameters including client_id, scopes,
-// PKCE parameters, and provider-specific parameters for Google and Azure.
-// Parameters:
-//   - redirectURL: The callback URL for after authentication.
-//   - state: The CSRF token for state validation.
-//   - nonce: The nonce for replay protection.
-//   - codeChallenge: The PKCE code challenge (if PKCE is enabled).
-//
-// Returns:
-//   - The fully constructed authorization URL string.
+// buildAuthURL builds the authorization request URL, with Google and Azure
+// specifics.
 func (t *TraefikOidc) buildAuthURL(redirectURL, state, nonce, codeChallenge string) string {
-	// Snapshot clientID under metadataMu: DCR rewrites it at runtime (R137).
+	// DCR rewrites clientID at runtime.
 	clientID, _, _, _, _ := t.clientCredentials()
 	params := url.Values{}
 	params.Set("client_id", clientID)
@@ -122,19 +96,14 @@ func (t *TraefikOidc) buildAuthURL(redirectURL, state, nonce, codeChallenge stri
 	params.Set("state", state)
 	params.Set("nonce", nonce)
 
-	// Non-standard `audience` param for custom API audiences (e.g. Auth0).
-	// Keyed on explicitAudience, not audience — see TraefikOidc.explicitAudience.
-	// Only add if configured and different from client_id; ID tokens always
-	// have aud=client_id per OIDC spec. clientID comes from the metadataMu
-	// snapshot above, because DCR rewrites it at runtime (R137).
+	// Non-standard audience parameter for custom API audiences (Auth0). Keyed on
+	// explicitAudience, see TraefikOidc.explicitAudience.
 	if t.explicitAudience != "" && t.explicitAudience != clientID {
 		params.Set("audience", t.explicitAudience)
 		t.logger.Debugf("Adding audience parameter to authorize URL: %s", t.explicitAudience)
 	}
 
-	// RFC 8707 resource indicator — see Config.Resource. Runs before
-	// extraAuthParams so an operator-configured "resource" key there cannot
-	// override or duplicate it.
+	// RFC 8707 resource; set before extraAuthParams so those cannot override it.
 	if t.resource != "" {
 		params.Set("resource", t.resource)
 		t.logger.Debugf("Adding resource parameter to authorize URL: %s", t.resource)
@@ -148,8 +117,6 @@ func (t *TraefikOidc) buildAuthURL(redirectURL, state, nonce, codeChallenge stri
 	scopes := make([]string, len(t.scopes))
 	copy(scopes, t.scopes)
 
-	// Apply discovery-based scope filtering if available
-	// Read scopesSupported with RLock
 	t.metadataMu.RLock()
 	scopesSupported := t.scopesSupported
 	t.metadataMu.RUnlock()
@@ -159,7 +126,6 @@ func (t *TraefikOidc) buildAuthURL(redirectURL, state, nonce, codeChallenge stri
 		t.logger.Debugf("TraefikOidc.buildAuthURL: After discovery filtering: %v", scopes)
 	}
 
-	// Then apply provider-specific modifications
 	if t.isGoogleProvider() {
 		// Google: Remove offline_access if present, add access_type=offline
 		filteredScopes := make([]string, 0, len(scopes))
@@ -214,8 +180,6 @@ func (t *TraefikOidc) buildAuthURL(redirectURL, state, nonce, codeChallenge stri
 		}
 	}
 
-	// Final filtering pass to remove anything the provider doesn't support
-	// Read scopesSupported with RLock
 	t.metadataMu.RLock()
 	scopesSupported = t.scopesSupported
 	t.metadataMu.RUnlock()
@@ -224,14 +188,9 @@ func (t *TraefikOidc) buildAuthURL(redirectURL, state, nonce, codeChallenge stri
 		scopes = t.scopeFilter.FilterSupportedScopes(scopes, scopesSupported, t.providerURL)
 		t.logger.Debugf("TraefikOidc.buildAuthURL: After final filtering: %v", scopes)
 
-		// OIDC Core §3.1.2.1 requires the 'openid' scope for an authorization
-		// (ID-token) request, even when scopes_supported is optional and happens
-		// to omit it. FilterSupportedScopes only restores openid when EVERY
-		// requested scope is dropped, so openid can be absent here if the
-		// provider omits openid from scopes_supported while leaving other
-		// configured scopes supported. Guarantee its presence. (When the
-		// filter is inactive — no discovery scopes_supported — an explicit
-		// operator scope override, e.g. omitting openid, is respected as-is.)
+		// An authorization request needs openid, which the scope filter can drop when
+		// scopes_supported omits it. Without scopes_supported, an operator override
+		// stands.
 		scopes = t.scopeFilter.EnsureOpenIDScope(scopes)
 	}
 
@@ -241,12 +200,7 @@ func (t *TraefikOidc) buildAuthURL(redirectURL, state, nonce, codeChallenge stri
 		t.logger.Debugf("TraefikOidc.buildAuthURL: Final scope string being sent to OIDC provider: %s", finalScopeString)
 	}
 
-	// Apply operator-configured extra authorization parameters (e.g.
-	// screen_hint, login_hint, ui_locales, prompt). These are added last but
-	// can never override parameters the plugin itself manages (client_id,
-	// state, nonce, redirect_uri, code_challenge, scope, response_type, ...):
-	// a key already present in params is left untouched, so this cannot
-	// weaken security-critical parameters.
+	// extraAuthParams cannot override parameters the plugin sets.
 	for key, value := range t.extraAuthParams {
 		if params.Get(key) == "" {
 			params.Set(key, value)
@@ -256,7 +210,6 @@ func (t *TraefikOidc) buildAuthURL(redirectURL, state, nonce, codeChallenge stri
 		}
 	}
 
-	// Read authURL with RLock
 	t.metadataMu.RLock()
 	authURL := t.authURL
 	t.metadataMu.RUnlock()
@@ -264,21 +217,8 @@ func (t *TraefikOidc) buildAuthURL(redirectURL, state, nonce, codeChallenge stri
 	return t.buildURLWithParams(authURL, params)
 }
 
-// buildURLWithParams constructs a URL by combining a base URL with query parameters.
-// It handles both relative and absolute URLs, validates URL security,
-// and properly encodes query parameters.
-// Parameters:
-//   - baseURL: The base URL to append parameters to.
-//   - params: The query parameters to append.
-//
-// Returns:
-//   - The fully constructed URL string with appended query parameters.
-//
-// preserveBaseQuery seeds url parameters from the base URL's pre-existing
-// query string, without overriding authoritative plugin-supplied params.
-// Some IdPs embed client_id or template params in their discovered
-// authorization/end-session endpoints; overwriting RawQuery dropped them
-// (R101).
+// preserveBaseQuery adds the query of the discovered endpoint to params without
+// overriding them; some IdPs put client_id there.
 func (t *TraefikOidc) preserveBaseQuery(u *url.URL, params url.Values) {
 	for k, vs := range u.Query() {
 		if params.Get(k) == "" {
@@ -289,6 +229,7 @@ func (t *TraefikOidc) preserveBaseQuery(u *url.URL, params url.Values) {
 	}
 }
 
+// buildURLWithParams resolves baseURL, validates it and appends params.
 func (t *TraefikOidc) buildURLWithParams(baseURL string, params url.Values) string {
 	if baseURL != "" {
 		if strings.HasPrefix(baseURL, "http://") || strings.HasPrefix(baseURL, "https://") {
@@ -300,7 +241,6 @@ func (t *TraefikOidc) buildURLWithParams(baseURL string, params url.Values) stri
 	}
 
 	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
-		// Read issuerURL with RLock
 		t.metadataMu.RLock()
 		issuerURL := t.issuerURL
 		t.metadataMu.RUnlock()
@@ -345,13 +285,7 @@ func (t *TraefikOidc) buildURLWithParams(baseURL string, params url.Values) stri
 	return u.String()
 }
 
-// validateURL performs security validation on URLs to prevent SSRF attacks.
-// It checks for allowed schemes, validates hosts, and prevents access to private networks.
-// Parameters:
-//   - urlStr: The URL string to validate.
-//
-// Returns:
-//   - An error if the URL is invalid or poses security risks, nil if valid.
+// validateURL checks a URL against SSRF rules.
 func (t *TraefikOidc) validateURL(urlStr string) error {
 	if urlStr == "" {
 		return fmt.Errorf("empty URL")
@@ -365,13 +299,7 @@ func (t *TraefikOidc) validateURL(urlStr string) error {
 	return t.validateParsedURL(u)
 }
 
-// validateParsedURL validates a parsed URL structure for security.
-// It checks schemes, hosts, and paths to prevent malicious URLs.
-// Parameters:
-//   - u: The parsed URL to validate.
-//
-// Returns:
-//   - An error if the URL is invalid or dangerous, nil if safe.
+// validateParsedURL checks scheme and host of a URL.
 func (t *TraefikOidc) validateParsedURL(u *url.URL) error {
 	allowedSchemes := map[string]bool{
 		"https": true,
@@ -401,20 +329,11 @@ func (t *TraefikOidc) validateParsedURL(u *url.URL) error {
 	return nil
 }
 
-// validateDiscoveredEndpoint validates an endpoint URL obtained from the
-// provider's OIDC/OAuth2 discovery document before the plugin issues any
-// outbound request to it. A discovery document is attacker-influenced if the
-// provider is malicious or its TLS is broken, so an unvalidated endpoint is an
-// SSRF vector (e.g. jwks_uri or introspection_endpoint pointed at the cloud
-// metadata service 169.254.169.254 or an internal host).
-//
-// Empty endpoints are allowed (they are optional). Link-local (which covers the
-// 169.254.0.0/16 metadata range), multicast and unspecified addresses are
-// always rejected. Private addresses are rejected unless allowPrivateIPAddresses
-// is set. Loopback is rejected unless allowLoopback is true — which the caller
-// sets only when the operator-configured providerURL is itself loopback (local
-// development, in-cluster sidecars, tests), so production deployments pointed at
-// a real provider still block loopback SSRF.
+// validateDiscoveredEndpoint checks a discovery endpoint before any request to
+// it, as a bad document is an SSRF vector (cloud metadata). Empty is allowed.
+// Link-local, multicast and unspecified are always rejected; private unless
+// allowPrivateIPAddresses; loopback unless allowLoopback, which is set only for a
+// loopback providerURL.
 func (t *TraefikOidc) validateDiscoveredEndpoint(urlStr string, allowLoopback bool) error {
 	if urlStr == "" {
 		return nil
@@ -426,11 +345,8 @@ func (t *TraefikOidc) validateDiscoveredEndpoint(urlStr string, allowLoopback bo
 	if u.Scheme != "https" && u.Scheme != "http" {
 		return fmt.Errorf("disallowed URL scheme: %q", u.Scheme)
 	}
-	// Pin the discovered endpoint's scheme to the provider's own scheme. A
-	// provider served over HTTPS must hand out HTTPS endpoints; a legacy or
-	// poisoned discovery document that downgrades a credential-bearing
-	// endpoint (client_secret, tokens) to plaintext HTTP would otherwise be
-	// used as-is, shipping secrets over an unauthenticated channel (R146).
+	// An https provider must not hand out http endpoints: secrets would go in
+	// plaintext.
 	if u.Scheme == "http" && t.providerUsesHTTPS() {
 		return ErrDiscoveredEndpointSchemeDowngrade
 	}
@@ -447,13 +363,8 @@ func (t *TraefikOidc) validateDiscoveredEndpoint(urlStr string, allowLoopback bo
 			return fmt.Errorf("endpoint host is a private address: %s", ip)
 		}
 	} else if err := t.validateHost(u.Hostname()); err != nil && !(allowLoopback && isLoopbackHost(u.Hostname())) {
-		// Name-based hosts (localhost, metadata.google.internal, any
-		// hostname) bypass the IP-literal checks above; run the hostname
-		// SSRF guard so a discovery doc pointing at such a host is
-		// rejected (R97). Loopback names (localhost) are permitted when
-		// allowLoopback is set, mirroring the IP-literal branch; hard
-		// metadata-service names (metadata.google.internal) are never
-		// allowed because they are not loopback.
+		// Hostnames skip the IP checks; validateHost catches localhost (unless
+		// allowLoopback) and metadata names.
 		return fmt.Errorf("discovered endpoint host is not allowed: %w", err)
 	}
 	if strings.Contains(u.Path, "..") {
@@ -462,18 +373,14 @@ func (t *TraefikOidc) validateDiscoveredEndpoint(urlStr string, allowLoopback bo
 	return nil
 }
 
-// sameHost reports whether two URLs share the same host:port (case-insensitive).
-// Used to pin the credential-bearing introspection endpoint to the operator-
-// configured provider so a poisoned discovery document cannot redirect the
-// client secret to an attacker-controlled host.
-// providerUsesHTTPS reports whether the operator-configured provider URL is
-// served over HTTPS. Used to pin discovered endpoint schemes.
+// providerUsesHTTPS reports an https providerURL.
 func (t *TraefikOidc) providerUsesHTTPS() bool {
 	t.metadataMu.RLock()
 	defer t.metadataMu.RUnlock()
 	return t.providerURL != "" && strings.HasPrefix(strings.ToLower(t.providerURL), "https://")
 }
 
+// sameHost reports whether two URLs share host and port, ignoring case.
 func sameHost(a, b string) bool {
 	ua, erra := url.Parse(a)
 	ub, errb := url.Parse(b)
@@ -483,8 +390,8 @@ func sameHost(a, b string) bool {
 	return strings.EqualFold(ua.Host, ub.Host)
 }
 
-// canonicalHost drops the root dot ("localhost." is localhost) and an IPv6
-// zone id so the blocklists see one spelling per host.
+// canonicalHost drops the root dot ("localhost.") and IPv6 zone so blocklists see
+// one spelling.
 func canonicalHost(host string) string {
 	if i := strings.IndexByte(host, '%'); i > 0 && net.ParseIP(host[:i]) != nil {
 		host = host[:i]
@@ -492,14 +399,8 @@ func canonicalHost(host string) string {
 	return strings.TrimRight(host, ".")
 }
 
-// validateHost validates a hostname or IP address for security.
-// It prevents access to localhost, private networks, and known metadata endpoints.
-// When allowPrivateIPAddresses is enabled, private IP checks are skipped.
-// Parameters:
-//   - host: The host string to validate (may include port).
-//
-// Returns:
-//   - An error if the host is dangerous or not allowed, nil if safe.
+// validateHost rejects loopback, private (unless allowPrivateIPAddresses),
+// link-local, multicast and metadata hosts.
 func (t *TraefikOidc) validateHost(host string) error {
 	hostname := canonicalHost(host)
 	if net.ParseIP(hostname) == nil && strings.Contains(hostname, ":") {
@@ -513,19 +414,15 @@ func (t *TraefikOidc) validateHost(host string) error {
 
 	ip := net.ParseIP(hostname)
 	if ip != nil {
-		// Loopback addresses are blocked by default, but allowed when the
-		// plugin was constructed with a loopback providerURL (local
-		// development) — see allowLoopbackHosts.
+		// Loopback is allowed only for a loopback providerURL.
 		if ip.IsLoopback() && !t.allowLoopbackHosts {
 			return fmt.Errorf("access to loopback/link-local IP addresses is not allowed: %s", ip.String())
 		}
 
-		// Link-local and multicast addresses are always blocked.
 		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 			return fmt.Errorf("access to loopback/link-local IP addresses is not allowed: %s", ip.String())
 		}
 
-		// Skip private IP check if allowPrivateIPAddresses is enabled
 		if !t.allowPrivateIPAddresses && ip.IsPrivate() {
 			return fmt.Errorf("access to private/internal IP addresses is not allowed: %s", ip.String())
 		}
@@ -535,9 +432,7 @@ func (t *TraefikOidc) validateHost(host string) error {
 		}
 	}
 
-	// Always blocked regardless of allowLoopbackHosts: these have no IP-branch
-	// backstop (net.ParseIP returns nil for hostnames), so bypassing them
-	// would open an SSRF path to the cloud metadata service.
+	// Hostnames have no IP check behind them, so these are always blocked.
 	alwaysDangerousHosts := map[string]bool{
 		"0.0.0.0":                  true,
 		"169.254.169.254":          true,
@@ -548,8 +443,6 @@ func (t *TraefikOidc) validateHost(host string) error {
 		return fmt.Errorf("access to dangerous hostname is not allowed: %s", hostname)
 	}
 
-	// localhost/loopback literals are blocked unless allowLoopbackHosts
-	// permits them (see allowLoopbackHosts doc comment on TraefikOidc).
 	if !t.allowLoopbackHosts && isLoopbackHost(hostname) {
 		return fmt.Errorf("access to dangerous hostname is not allowed: %s", hostname)
 	}
@@ -557,12 +450,8 @@ func (t *TraefikOidc) validateHost(host string) error {
 	return nil
 }
 
-// redactCallbackURL returns the callback URL with the one-time
-// authorization code (and state) query values redacted. The single-use
-// code is a quiet credential: logging the full callback URL (as the
-// per-request Debug line and the CSRF-failure Error line did) would
-// publish it into the log pipeline (R153). Malformed URLs are returned
-// unchanged.
+// redactCallbackURL hides the single-use code and state before logging. Malformed
+// URLs come back unchanged.
 func redactCallbackURL(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
